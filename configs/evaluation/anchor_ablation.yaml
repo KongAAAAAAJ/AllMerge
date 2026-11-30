@@ -1,4 +1,4 @@
-trajectory_source: polynomial
+trajectory_source: trucksim_closed_loop # polynomial or trucksim_closed_loop
 # TRACE paper-aligned A0/A1/A2 Anchor Ablation evaluation.
 stage: all              # anchors: 4 metrics | feasibility: 2 metrics | all: 6 metrics; no iterative projection
 methods: [A0, A1, A2]   # Select one or several methods

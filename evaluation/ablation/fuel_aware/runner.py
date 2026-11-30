@@ -149,14 +149,14 @@ def eval_payload_ablation(checkpoints, *, yaml_config, dataset_root,
                 check_checkpoint_compatibility(reference,meta,f'{method}@{tr}')
             else:
                 reference=meta
-                if meta['mode_selection']!='candidate_score':
-                    raise ValueError('Expected candidate_score mode selection')
+                check_checkpoint_compatibility(reference,meta,f'{method}@{tr}')
             if method != 'F0':
                 minimum=float(model.loss_config['progress']['minimum_progress_m'])
                 if not math.isclose(minimum,progress_threshold_m,abs_tol=1e-7):
                     raise ValueError(f'{method}@{tr} progress threshold {minimum} differs from {progress_threshold_m}')
             checkpoint_info[f'{method}@{tr}']=dict(checkpoint=str(cp),sha256=checkpoint_hash(cp),
-                epoch=payload.get('epoch'),training_loss_config=model.loss_config)
+                epoch=payload.get('epoch'),training_loss_config=model.loss_config,
+                mode_selection=meta['mode_selection'])
             del model
     out=resolve_repo_file(output_dir)
     out.mkdir(parents=True,exist_ok=True)

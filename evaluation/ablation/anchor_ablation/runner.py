@@ -109,7 +109,8 @@ def _strategy(model) -> str:
 
 
 def _load_models(checkpoints: Mapping[str, Path], device: torch.device,
-                 expected_num_modes: int | None = None, trajectory_source='polynomial'):
+                 expected_num_modes: int | None = None, trajectory_source='polynomial',
+                 allow_trajectory_source_mismatch: bool = False):
     """Load requested methods and validate shared architecture, K, and K2 weights."""
     from highway_env.planner.diffusion.training.control import load_control_checkpoint
 
@@ -122,8 +123,13 @@ def _load_models(checkpoints: Mapping[str, Path], device: torch.device,
         if not path.is_file():
             raise FileNotFoundError(f"{method} diffusion checkpoint not found: {path}")
         model, payload = load_control_checkpoint(path, device="cpu")
-        if payload['trajectory_source'] != trajectory_source:
-            raise ValueError(f'{method} checkpoint trajectory_source differs from evaluation')
+        source_mismatch = payload['trajectory_source'] != trajectory_source
+        if source_mismatch:
+            message = (f"{method} checkpoint trajectory_source={payload['trajectory_source']!r} "
+                       f"differs from evaluation trajectory_source={trajectory_source!r}")
+            if not allow_trajectory_source_mismatch:
+                raise ValueError(message + '; use --allow-trajectory-source-mismatch for exploratory evaluation')
+            print(f'[TRAJECTORY SOURCE WARNING] {message}; proceeding with evaluation reference.', flush=True)
         scene_config = getattr(model, "scene_config", None)
         checkpoint_num_modes = getattr(scene_config, "num_modes", None)
         if checkpoint_num_modes is None:
@@ -188,6 +194,9 @@ def _load_models(checkpoints: Mapping[str, Path], device: torch.device,
             "strategy": strategy,
             "epoch": payload.get("epoch"),
             "trajectory_source": payload["trajectory_source"],
+            "evaluation_trajectory_source": trajectory_source,
+            "trajectory_source_mismatch": source_mismatch,
+            "trajectory_source_mismatch_allowed": allow_trajectory_source_mismatch,
             "k2_state_sha256": k2_hash,
             "anchors_config": payload.get("anchors_config", {}),
             "num_modes": int(checkpoint_num_modes) if checkpoint_num_modes is not None else None,
@@ -614,6 +623,8 @@ def run(args=None):
         "--diffusion-config", default=None,
         help="Shared diffusion YAML; control.model.num_modes is the sole anchor-count source.",
     )
+    parser.add_argument("--allow-trajectory-source-mismatch", action="store_true",
+                        help="Allow exploratory evaluation against a different expert trajectory source; records the mismatch")
     parser.add_argument("--checkpoint-a0")
     parser.add_argument("--checkpoint-a1")
     parser.add_argument("--checkpoint-a2")
@@ -772,7 +783,8 @@ def run(args=None):
                 scorer_path = info["scorer_path"]
     else:
         models, checkpoint_info = _load_models(
-            checkpoint_paths, device, expected_num_modes=num_modes, trajectory_source=trajectory_source
+            checkpoint_paths, device, expected_num_modes=num_modes, trajectory_source=trajectory_source,
+            allow_trajectory_source_mismatch=parsed.allow_trajectory_source_mismatch
         )
         if parsed.a2_scorer and "A2" in models:
             from highway_env.planner.anchor_scoring.manager import AdaptiveAnchorManager

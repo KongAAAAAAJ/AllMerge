@@ -30,7 +30,7 @@ from evaluation.ablation.fuel_aware.runner import eval_payload_ablation
 SMALL = dict(d_model=32, d_ffn=64, num_heads=4, num_modes=3,
              num_scene_layers=0, num_denoiser_layers=1, dropout=0.0)
 CTRL = dict(horizon_steps=40, dt=0.1, inference_steps=2,
-            num_train_timesteps=12)
+            num_train_timesteps=12, max_steer_rad=0.61)
 FUEL = dict(empty_mass_kg=8000., rolling_resistance=.007,
             drag_coefficient=.6, frontal_area_m2=9.,
             drivetrain_efficiency=.9, alpha0=.00156,
@@ -328,3 +328,30 @@ def test_koopman_signature_mismatch_blocks_comparison():
              k2_signature='abc',mode_selection='goal_endpoint')
     with pytest.raises(ValueError,match='frozen K2'):
         check_checkpoint_compatibility(ref,{**ref,'k2_signature':'def'},'F3')
+
+
+@pytest.mark.parametrize('label', ['F0', 'F1', 'F2', 'F3'])
+@pytest.mark.parametrize('fuel_weight,progress_weight', [(200., .02), (0., 0.)])
+def test_comparison_labels_do_not_constrain_weights(label, fuel_weight, progress_weight):
+    from evaluation.ablation.fuel_aware.validation import check_ablation_objectives
+    cfg = dict(trajectory=dict(weight=1.), ltr=dict(weight=0.),
+               fuel=dict(weight=fuel_weight, parameters=FUEL),
+               progress=dict(weight=progress_weight))
+    check_ablation_objectives(label, cfg, FuelParameters(**FUEL))
+    cfg['trajectory']['weight'] = .5
+    with pytest.raises(ValueError, match='trajectory.weight'):
+        check_ablation_objectives(label, cfg, FuelParameters(**FUEL))
+    cfg['trajectory']['weight'] = 1.
+    cfg['ltr']['weight'] = .1
+    with pytest.raises(ValueError, match='ltr.weight'):
+        check_ablation_objectives(label, cfg, FuelParameters(**FUEL))
+
+
+@pytest.mark.parametrize('policy', ['candidate_score', 'goal_endpoint', 'unknown'])
+def test_reference_checkpoint_policy_validation(policy):
+    meta = dict(model_config={}, control_config={}, k2_signature='same', mode_selection=policy)
+    if policy == 'unknown':
+        with pytest.raises(ValueError, match='unsupported candidate selection'):
+            check_checkpoint_compatibility(meta, meta, 'F0@single')
+    else:
+        check_checkpoint_compatibility(meta, meta, 'F0@single')

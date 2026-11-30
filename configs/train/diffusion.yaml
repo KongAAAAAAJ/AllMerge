@@ -21,7 +21,7 @@ control:
     inference_start_timestep: 8
     inference_noise_scale: 1.0
   training:
-    trajectory_source: polynomial
+    trajectory_source: trucksim_closed_loop
     dataset_root: outputs/expert_dataset/expert_trucksim_dual_100k
     output_dir: outputs/anchor_ablation/safety_diffusion_ckpt/A1
     train_split: train
