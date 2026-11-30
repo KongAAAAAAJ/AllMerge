@@ -91,3 +91,84 @@ def compute_planning_minade(candidate_xy: torch.Tensor, expert_xy: torch.Tensor,
     distance = torch.linalg.vector_norm(candidate_xy - expert_xy[:, None], dim=-1)
     ade = distance.mean(dim=-1)
     return ade.masked_fill(~valid_modes.bool(), torch.inf).min(dim=1).values
+
+
+def trajectory_safety(model, features, targets, prediction, valid, teacher):
+    """Identical hard labels and per-trajectory training losses for both sets."""
+    from highway_env.planner.anchor_scoring.safety import anchor_safety_cost
+    from highway_env.planner.diffusion.common.safety_losses import (
+        background_constant_velocity_poses, pairwise_vehicle_safety, road_boundary_safety_loss)
+    poses = prediction['poses']
+    batch, modes = poses.shape[:2]
+    cfg = model.loss_config['safety']
+    args = {key: float(cfg[key]) for key in (
+        'collision_margin_m', 'ttc_threshold_s', 'softplus_temperature_m',
+        'collision_distance_scale_m', 'ttc_distance_scale_m')}
+    args['dt'] = model.ctrl_cfg.dt
+    bg, dimensions, bg_valid = background_constant_velocity_poses(
+        features['agent_states'], features['agent_valid_mask'], features['ego_state'],
+        model.ctrl_cfg.horizon_steps, model.ctrl_cfg.dt)
+    repeat = lambda value: value[:, None].expand(batch, modes, *value.shape[1:]).reshape(batch*modes, *value.shape[1:])
+    flat = poses.flatten(0, 1)
+    body = poses.new_tensor([cfg['vehicle_length_m'], cfg['vehicle_width_m']]).expand(batch*modes, 2)
+    background = pairwise_vehicle_safety(flat, body, repeat(bg), repeat(dimensions), repeat(bg_valid), **args)
+    partners = targets['platoon_reference_poses'].to(poses)
+    platoon = pairwise_vehicle_safety(
+        flat, body, repeat(partners), body[:, None].expand(-1, 2, -1),
+        torch.ones((batch*modes, 2), device=poses.device, dtype=torch.bool), **args)
+    road = road_boundary_safety_loss(flat, body, *[repeat(features[key]) for key in (
+        'road_lane_geometry', 'road_lane_point_mask', 'road_lane_mask',
+        'road_lane_connections', 'road_current_lane_slot', 'road_target_lane_slot')],
+        softplus_temperature_m=float(cfg['softplus_temperature_m']), distance_scale_m=float(cfg['road_distance_scale_m']))
+    losses = {
+        'background_collision': background['collision_loss_per_sample'].reshape(batch, modes),
+        'intertruck_collision': platoon['collision_loss_per_sample'].reshape(batch, modes),
+        'ttc_background': background['ttc_loss_per_sample'].reshape(batch, modes),
+        'ttc_intertruck': platoon['ttc_loss_per_sample'].reshape(batch, modes),
+        'road_boundary': road['loss_per_sample'].reshape(batch, modes),
+        'ltr': poses.new_zeros((batch, modes)),
+    }
+    losses['ttc'] = .5 * (losses['ttc_background'] + losses['ttc_intertruck'])
+    if model._weight('ltr') > 0:
+        losses['ltr'] = torch.relu(prediction['ltr'][:, :, 1:].abs() - model.loss_config['ltr']['limit']).square().mean(-1)
+    total = sum(model._weight(key) * losses[key] for key in (
+        'background_collision', 'intertruck_collision', 'ttc', 'road_boundary', 'ltr'))
+    hard = anchor_safety_cost(features, poses[:, :, 5::5, :2], valid=valid, **teacher)
+    return dict(hard=hard, losses=losses, loss=total, scores=torch.exp(-total))
+
+
+def safety_record(safety, valid, index):
+    """CSV diagnostics retain all mode slots alongside their availability mask."""
+    return {
+        'valid_modes': valid[index].cpu().tolist(),
+        'valid_mode_count': int(valid[index].sum().cpu()),
+        'per_mode_hard_safe': safety['hard']['hard_safe'][index].cpu().tolist(),
+        'per_mode_safe_score': safety['scores'][index].cpu().tolist(),
+        'per_mode_safe_loss': safety['loss'][index].cpu().tolist(),
+        **{f'per_mode_{key}_loss': value[index].cpu().tolist() for key, value in safety['losses'].items()},
+    }
+
+
+def compute_planning_metrics(anchor_xy, generated_xy, expert_xy, valid, safety, selector_scores):
+    from scipy.optimize import linear_sum_assignment
+    if not torch.all(valid.sum(1) == valid.shape[1]):
+        raise ValueError('W1 evaluation requires K valid anchor/generated modes per scene')
+    top = selector_scores.masked_fill(~valid, -torch.inf).argsort(dim=1, descending=True, stable=True)[:, :3]
+    if top.shape[1] != 3:
+        raise ValueError('Top-3 evaluation requires at least three modes')
+    top_xy = generated_xy.gather(1, top[:, :, None, None].expand(-1, -1, 8, 2))
+    distance = torch.linalg.vector_norm(anchor_xy[:, :, None] - generated_xy[:, None], dim=-1).mean(-1)
+    w1 = []
+    for matrix in distance.cpu().numpy():
+        rows, cols = linear_sum_assignment(matrix)
+        w1.append(float(matrix[rows, cols].mean()))
+    return {
+        'planning_minade_m': compute_planning_minade(generated_xy, expert_xy, valid),
+        'planning_safe_ratio': (safety['hard']['hard_safe'] & valid).sum(1) / valid.sum(1),
+        'planning_safe_score': (safety['scores'] * valid).sum(1) / valid.sum(1),
+        'anchor_generation_w1_m': generated_xy.new_tensor(w1),
+        'generated_diversity_m': _pairwise_mean_distance(generated_xy, valid),
+        'top3_mean_safe_score': safety['scores'].gather(1, top).mean(1),
+        'top3_diversity_m': _pairwise_mean_distance(top_xy, torch.ones_like(top, dtype=torch.bool)),
+        'top3_mode_indices': top,
+    }

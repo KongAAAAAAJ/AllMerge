@@ -79,7 +79,7 @@ def select_safety_improvement_scenes(payloads, *, count: int, planning_payloads=
         planning = ()
         if planning_payloads is not None:
             p = row['planning']
-            planning = (-int(row['unsafe_anchor_reduction'] > 0), -int(p['a2_ready']),
+            planning = (-int(p['a2_ready']),
                         -int(p['joint_advantage']), -p['top3_score_gap'],
                         -p['diversity_gap_m'], -p['best_score_gap'])
         return (*planning, -row['unsafe_anchor_reduction'], -row['road_unsafe_reduction'],

@@ -15,28 +15,19 @@ import yaml
 from learning.config import load_yaml_config
 from torch.utils.data import Subset
 
-from highway_env.planner.anchor_scoring.safety import anchor_safety_cost
 from highway_env.planner.diffusion.common.execution import K2_CONTEXT
 from highway_env.planner.diffusion.config.experiment import resolve_repo_file
 
 from .data import build_complete_frame_subset, make_loader, read_subset_metadata, select_figure_samples
 from .figure_selection import sample_figure_candidates, select_safety_improvement_scenes
-from .paper_safety import (
-    drivable_area_compliance,
-    external_collision_free,
-    external_min_ttc_s,
-    expert_cr_valid_pose_count,
-    intertruck_collision_free,
-    intertruck_group_min_ttc_s,
-    local_to_world_poses,
-    road_geometry_from_features,
-)
 from .paper_metrics import (
     compute_anchor_metrics,
-    compute_planning_minade,
+    compute_planning_metrics,
+    trajectory_safety,
+    safety_record,
     geometry_valid_mask,
 )
-from .reporting import summarize, write_csv, write_json, write_latex_table
+from .reporting import PAPER_METRIC_KEYS, summarize, write_csv, write_json, write_latex_table
 from .visualization import draw_anchor_ablation, draw_diffusion_planning
 
 
@@ -359,281 +350,81 @@ def _filter_a1_valid_samples(subset, *, expected_anchor_count: int, prepare_anch
     }
 
 
-def _anchor_pass(method, model, loader, device, teacher_cfg, expected_count, figure_metas):
-    rows, figure_payload = [], {}
+def _evaluate_method(method, model, loader, device, teacher, expected_count, figure_metas, stage, seeds):
+    """One anchor rollout per batch, shared by metrics and both figures."""
+    anchor_rows, planning_rows, anchor_figures, planning_figures = [], [], {}, {}
+    generators = [torch.Generator(device=device).manual_seed(int(seed)) for seed in seeds]
     figure_keys = set(figure_metas)
-    if hasattr(model, "eval"):
-        model.eval()
+    started = time.perf_counter()
     with torch.no_grad():
-        for batch_index, (features_cpu, targets_cpu, metadata) in enumerate(loader, start=1):
+        for batch_index, (features_cpu, targets, metadata) in enumerate(loader, 1):
             features = _features_to_device(features_cpu, device)
-            expert_xy = targets_cpu["trajectory"].to(device)
-            context = _context_to_device(targets_cpu, device) if method == "A3" else None
+            context = _context_to_device(targets, device)
+            expert = targets['trajectory'].to(device)
             prepared = model._prepare_anchors(features, context)
-            xy = prepared["coarse_trajectories"]
-            controls = prepared["coarse_controls"]
-            valid = geometry_valid_mask(_strategy(model), prepared, targets_cpu, xy)
-            safety = anchor_safety_cost(features, xy, valid=valid, **teacher_cfg)
-            metrics = compute_anchor_metrics(
-                xy=xy,
-                controls=controls,
-                expert_xy=expert_xy,
-                valid=valid,
-                safety=safety,
-                expected_anchor_count=expected_count,
-            )
+            controls = prepared['coarse_controls']
+            anchor_pred = model._all_predictions(controls, prepared, context)
+            anchor_xy = anchor_pred['poses'][:, :, 5::5, :2]
+            valid = geometry_valid_mask(_strategy(model), prepared, targets, prepared['coarse_trajectories'])
+            anchor_safety = trajectory_safety(model, features, targets, anchor_pred, valid, teacher)
+            anchor_metrics = compute_anchor_metrics(
+                xy=anchor_xy, controls=controls, expert_xy=expert, valid=valid,
+                safety=anchor_safety['hard'], expected_anchor_count=expected_count)
+            anchor_metrics['anchor_safe_score'] = (anchor_safety['scores'] * valid).sum(1) / valid.sum(1)
+            identities = []
             for index, meta in enumerate(metadata):
-                key = (
-                    _meta_int(meta, "episode_index"),
-                    _meta_int(meta, "frame_index"),
-                    _meta_int(meta, "ego_index"),
-                )
-                rows.append({
-                    "method": method,
-                    "episode_index": key[0],
-                    "frame_index": key[1],
-                    "ego_index": key[2],
-                    "dataset_seed": _meta_int(meta, "seed", -1),
-                    "anchor_minade_m": float(metrics["anchor_minade_m"][index].cpu()),
-                    "safe_ratio": float(metrics["safe_ratio"][index].cpu()),
-                    "safe_anchor_count": int(metrics["safe_anchor_count"][index].cpu()),
-                    "valid_anchor_count": int(metrics["valid_anchor_count"][index].cpu()),
-                    "trajectory_diversity_m": float(metrics["trajectory_diversity_m"][index].cpu()),
-                    "control_diversity_normalized": float(metrics["control_diversity_normalized"][index].cpu()),
-                })
+                key = tuple(_meta_int(meta, name) for name in ('episode_index', 'frame_index', 'ego_index'))
+                identity = dict(method=method, episode_index=key[0], frame_index=key[1],
+                                ego_index=key[2], dataset_seed=_meta_int(meta, 'seed'))
+                identities.append(identity)
+                if stage != 'feasibility':
+                    anchor_rows.append({**identity,
+                        **{name: float(value[index].cpu()) for name, value in anchor_metrics.items()
+                           if not name.startswith('per_anchor')},
+                        **safety_record(anchor_safety, valid, index)})
                 if key in figure_keys:
-                    figure_payload[key] = {
-                        "features": _extract_features_numpy(features, index),
-                        "expert_xy": expert_xy[index].detach().cpu().numpy(),
-                        "anchors_xy": xy[index].detach().cpu().numpy(),
-                        "valid": valid[index].detach().cpu().numpy(),
-                        "hard_safe": safety['hard_safe'][index].detach().cpu().numpy(),
-                        "safety": {
-                            "valid_count": int(metrics["valid_anchor_count"][index].cpu()),
-                            "safe_count": int(metrics["safe_anchor_count"][index].cpu()),
-                            "unsafe_count": int((valid[index] & ~safety['hard_safe'][index]).sum().cpu()),
-                            "collision_unsafe_count": int(safety['collision_unsafe'][index].sum().cpu()),
-                            "road_unsafe_count": int(safety['road_unsafe'][index].sum().cpu()),
-                        },
-                    }
-            if batch_index == 1 or batch_index % 20 == 0 or batch_index == len(loader):
-                processed = min(batch_index * loader.batch_size, len(loader.dataset))
-                print(f"[ANCHOR METRICS] method={method} batch={batch_index}/{len(loader)} samples={processed}/{len(loader.dataset)}", flush=True)
-    if not rows:
-        raise RuntimeError(f"{method} anchor evaluation produced no samples")
-    return rows, figure_payload
-
-
-def _cr_frame_windows(loader, dt, trajectory_source='polynomial'):
-    """Compute one shared CR prefix per frame from raw labels, before model inference."""
-    windows = {}
-    names = ('ego_state', 'road_lane_geometry', 'road_lane_point_mask',
-             'road_lane_mask', 'road_lane_meta')
-    for features, targets, metadata in loader:
-        dense = targets['trajectory_dense'].numpy()
-        for index, meta in enumerate(metadata):
-            key = tuple(_meta_int(meta, name) for name in ('episode_index', 'frame_index', 'seed'))
-            window = windows.setdefault(key, {
-                'cr_valid_future_steps': len(dense[index]),
-                'cr_valid_until_s': len(dense[index]) * dt,
-                'cr_truncation_reason': None,
-            })
-            count = (expert_cr_valid_pose_count(
-                dense[index], {name: features[name][index].numpy() for name in names}, dt)
-                if trajectory_source == 'polynomial' else len(dense[index]) + 1)
-            steps = max(0, count - 1)
-            if count < len(dense[index]) + 1 and steps <= window['cr_valid_future_steps']:
-                window.update(cr_valid_future_steps=steps,
-                              cr_valid_until_s=steps * dt if steps else None,
-                              cr_truncation_reason='expert_terminal_clipping')
-    print(f"[CR WINDOW] frames={len(windows)} "
-          f"truncated={sum(w['cr_truncation_reason'] is not None for w in windows.values())}", flush=True)
-    return windows
-
-
-def _trajectory_safety_record(method, seed, meta, features, local_poses, pose0,
-                              planning_minade, vehicle_cfg, planning_safety_cfg, cr_windows):
-    """Common geometry and safety protocol for model and expert trajectories."""
-    world = local_to_world_poses(local_poses, pose0)
-    road = road_geometry_from_features(features, pose0)
-    window = cr_windows[tuple(_meta_int(meta, name) for name in ('episode_index', 'frame_index', 'seed'))]
-    steps = window['cr_valid_future_steps']
-    external_ok = (external_collision_free(local_poses[:steps + 1], features, vehicle_cfg)
-                   if steps else None)
-    external_ttc = external_min_ttc_s(
-        local_poses, features, vehicle_cfg,
-        closing_speed_epsilon_mps=float(planning_safety_cfg.get('closing_speed_epsilon_mps', 0.1)))
-    dac = drivable_area_compliance(
-        world, road, vehicle_cfg,
-        tolerance_m=float(planning_safety_cfg.get('drivable_area_tolerance_m', 1e-6)))
-    return {
-        'method': method, 'seed': seed,
-        **{key: _meta_int(meta, key) for key in ('episode_index', 'frame_index', 'ego_index')},
-        'dataset_seed': _meta_int(meta, 'seed', -1),
-        **window,
-        'planning_minade_m': float(planning_minade),
-        'external_collision_free': external_ok, 'external_min_ttc_s': float(external_ttc),
-        'intertruck_collision_free': True, 'intertruck_min_ttc_s': float('inf'),
-        'collision': not external_ok if steps else None, **dac,
-        'min_ttc_s': float(external_ttc),
-        'ttc_compliant': bool(external_ttc >= float(planning_safety_cfg.get('ttc_threshold_s', 1.0))),
-        '_raw_world_poses': world,
-    }
-
-
-def _expert_pass(loader, vehicle_cfg, planning_safety_cfg, cr_windows):
-    """Evaluate each synchronized expert scene once, independently of seeds."""
-    rows = []
-    for batch_index, (features, targets, metadata) in enumerate(loader, start=1):
-        dense = targets['trajectory_dense'].detach().cpu().numpy()
-        if dense.shape[1:] != (40, 2):
-            raise ValueError('Expert reference requires 40 future XY nodes at 0.1 s')
-        for index, meta in enumerate(metadata):
-            poses = targets['trajectory_poses'][index].detach().cpu().numpy()
-            pose0 = targets['koopman_pose0_si'][index].detach().cpu().numpy()
-            rows.append(_trajectory_safety_record(
-                'Expert', None, meta, _extract_features_numpy(features, index), poses, pose0,
-                0.0, vehicle_cfg, planning_safety_cfg, cr_windows))
-        if batch_index == 1 or batch_index % 20 == 0 or batch_index == len(loader):
-            print(f'[EXPERT METRICS] batch={batch_index}/{len(loader)} '
-                  f'samples={len(rows)}/{len(loader.dataset)}', flush=True)
-    if not rows:
-        raise RuntimeError('Expert reference evaluation produced no samples')
-    _apply_synchronized_intertruck(rows, vehicle_cfg, planning_safety_cfg)
-    return rows
-
-
-def _planning_seed_pass(method, model, loader, device, seed,
-                        vehicle_cfg, planning_safety_cfg, figure_metas, cr_windows, teacher_cfg=None):
-    """Evaluate planning metrics on the selected raw K2 trajectory, before JTP."""
-    generator = torch.Generator(device=device)
-    generator.manual_seed(int(seed))
-    rows, figure_payload = [], {}
-    figure_keys = set(figure_metas)
-    started = last_progress = time.perf_counter()
-    print(f"[PLANNING METRICS] method={method} seed={seed} samples=0/{len(loader.dataset)}", flush=True)
-    model.eval()
-    with torch.no_grad():
-        for batch_index, (features_cpu, targets_cpu, metadata) in enumerate(loader, start=1):
-            features = _features_to_device(features_cpu, device)
-            context = _context_to_device(targets_cpu, device)
-            expert_xy = targets_cpu["trajectory"].to(device)
-            prepared = model._prepare_anchors(features, context)
-            controls_all = model._sample_controls(prepared, generator=generator)
-            prediction = model._all_predictions(controls_all, prepared, context)
-            poses_all = prediction["poses"]
-            if poses_all.ndim != 4 or poses_all.shape[-1] != 3:
-                raise ValueError(f"Expected diffusion K2 poses [B,M,H+1,3], got {tuple(poses_all.shape)}")
-
-            selection = model._select_candidate_mode(controls_all, prediction, prepared, context)
-            selected = selection["selected_mode"]
-            sample_indices = torch.arange(controls_all.shape[0], device=device)
-            selected_poses = poses_all[sample_indices, selected]
-            candidate_xy = poses_all[:, :, 5::5, :2]
-            if candidate_xy.shape[-2:] != (8, 2):
-                raise ValueError(
-                    f"Expected eight 0.5-s diffusion trajectory points, got {tuple(candidate_xy.shape)}"
-                )
-            valid_modes = geometry_valid_mask(
-                _strategy(model), prepared, targets_cpu, prepared["coarse_trajectories"]
-            )
-            planning_minade = compute_planning_minade(candidate_xy, expert_xy, valid_modes)
-            if teacher_cfg is not None:
-                anchor_xy = model._all_predictions(prepared['coarse_controls'], prepared, context)['poses'][:, :, 5::5, :2]
-                raw_safe = anchor_safety_cost(features, prepared['coarse_trajectories'], valid=valid_modes, **teacher_cfg)['hard_safe']
-                anchor_safe = anchor_safety_cost(features, anchor_xy, valid=valid_modes, **teacher_cfg)['hard_safe']
-                generated_safe = anchor_safety_cost(features, candidate_xy, valid=valid_modes, **teacher_cfg)['hard_safe']
-                unsafe = valid_modes & ~anchor_safe
-                diagnostic_counts = torch.stack((valid_modes.sum(1), raw_safe.sum(1), anchor_safe.sum(1),
-                    generated_safe.sum(1), (anchor_safe & generated_safe).sum(1),
-                    (unsafe & generated_safe).sum(1), generated_safe[sample_indices, selected].long()), dim=1).cpu().tolist()
-
-            for index, meta in enumerate(metadata):
-                key = (
-                    _meta_int(meta, "episode_index"),
-                    _meta_int(meta, "frame_index"),
-                    _meta_int(meta, "ego_index"),
-                )
-                features_np = _extract_features_numpy(features, index)
-                pose0 = context["koopman_pose0_si"][index].detach().cpu().numpy()
-                raw_local = selected_poses[index].detach().cpu().numpy()
-                record = _trajectory_safety_record(
-                    method, int(seed), meta, features_np, raw_local, pose0,
-                    float(planning_minade[index].cpu()), vehicle_cfg, planning_safety_cfg, cr_windows)
-                if teacher_cfg is not None:
-                    record.update(dict(zip(('propagation_valid_count', 'raw_anchor_safe_count',
-                        'k2_anchor_safe_count', 'generated_safe_count', 'retained_safe_count',
-                        'recovered_safe_count', 'selected_teacher_safe'), diagnostic_counts[index])))
-                rows.append(record)
-                now = time.perf_counter()
-                if len(rows) == 1 or now - last_progress >= 10 or len(rows) == len(loader.dataset):
-                    elapsed = now - started
-                    remaining = elapsed / len(rows) * (len(loader.dataset) - len(rows))
-                    print(f"[PLANNING METRICS] method={method} seed={seed} "
-                          f"batch={batch_index}/{len(loader)} samples={len(rows)}/{len(loader.dataset)} "
-                          f"elapsed={elapsed:.1f}s eta={remaining:.1f}s", flush=True)
-                    last_progress = now
-
-                if key in figure_keys:
-                    raw_local_sampled = raw_local[5::5, :2]
-                    figure_payload[key] = {
-                        "features": features_np,
-                        "expert_xy": expert_xy[index].detach().cpu().numpy(),
-                        "anchors_xy": prepared["coarse_trajectories"][index].detach().cpu().numpy(),
-                        "valid": valid_modes[index].detach().cpu().numpy(),
-                        "diffusion_candidates": candidate_xy[index].detach().cpu().numpy(),
-                        "diffusion_valid": valid_modes[index].detach().cpu().numpy(),
-                        "selected_raw_xy": raw_local_sampled,
-                        "selected_mode": int(selected[index].cpu()),
-                        "candidate_safe": selection['candidate_safe_mask'][index].cpu().numpy(),
-                        "fuel": selection['candidate_fuel_total'][index].cpu().numpy(),
-                        "progress": selection['candidate_progress_m'][index].cpu().numpy(),
-                        "efficiency_weights": (
-                            float(model.loss_config['candidate_scoring'].get('efficiency', {}).get('fuel_weight', 1.0))
-                            if model.vehicle_model.kind == 'koopman_k2' else 0.0,
-                            float(model.loss_config['candidate_scoring'].get('efficiency', {}).get('progress_weight', 1.0))),
-                    }
-    if not rows:
-        raise RuntimeError(f"{method} diffusion planning-safety evaluation produced no samples")
-    return rows, figure_payload
-
-
-def _apply_synchronized_intertruck(rows, vehicle_cfg, planning_safety_cfg):
-    """Add synchronized controlled-truck collision/TTC for model or expert rows."""
-    groups = defaultdict(list)
-    for row in rows:
-        key = (
-            row["method"], row["seed"], row["episode_index"], row["frame_index"], row["dataset_seed"]
-        )
-        groups[key].append(row)
-
-    closing_speed_epsilon_mps = float(
-        planning_safety_cfg.get("closing_speed_epsilon_mps", 0.1)
-    )
-    ttc_threshold_s = float(planning_safety_cfg.get("ttc_threshold_s", 1.0))
-    for group in groups.values():
-        records = [{"raw_world_poses": item["_raw_world_poses"]} for item in group]
-        collision_free = intertruck_collision_free([
-            {'raw_world_poses': item['_raw_world_poses'][:item['cr_valid_future_steps'] + 1]}
-            for item in group
-        ], vehicle_cfg)
-        intertruck_ttc = intertruck_group_min_ttc_s(
-            records, vehicle_cfg,
-            closing_speed_epsilon_mps=closing_speed_epsilon_mps,
-        )
-        for index, item in enumerate(group):
-            steps = item['cr_valid_future_steps']
-            item["intertruck_collision_free"] = bool(collision_free[index]) if steps else None
-            item["intertruck_min_ttc_s"] = float(intertruck_ttc[index])
-            item["collision"] = bool(
-                (not item["external_collision_free"]) or (not collision_free[index])
-            ) if steps else None
-            item["min_ttc_s"] = float(
-                min(item["external_min_ttc_s"], item["intertruck_min_ttc_s"])
-            )
-            item["ttc_compliant"] = bool(item["min_ttc_s"] >= ttc_threshold_s)
-            item.pop("_raw_world_poses", None)
-
+                    hard = anchor_safety['hard']
+                    anchor_figures[key] = dict(
+                        features=_extract_features_numpy(features, index), expert_xy=expert[index].cpu().numpy(),
+                        anchors_xy=anchor_xy[index].cpu().numpy(), valid=valid[index].cpu().numpy(),
+                        hard_safe=hard['hard_safe'][index].cpu().numpy(),
+                        safety=dict(valid_count=int(valid[index].sum().cpu()),
+                            safe_count=int((hard['hard_safe'][index] & valid[index]).sum().cpu()),
+                            unsafe_count=int((valid[index] & ~hard['hard_safe'][index]).sum().cpu()),
+                            collision_unsafe_count=int(hard['collision_unsafe'][index].sum().cpu()),
+                            road_unsafe_count=int(hard['road_unsafe'][index].sum().cpu())))
+            if stage == 'anchors':
+                print(f'[ANCHOR METRICS] method={method} batch={batch_index}/{len(loader)}', flush=True)
+                continue
+            for seed_index, (seed, generator) in enumerate(zip(seeds, generators)):
+                generated_controls = model._sample_controls(prepared, generator=generator)
+                prediction = model._all_predictions(generated_controls, prepared, context)
+                selection = model._select_candidate_mode(generated_controls, prediction, prepared, context)
+                generated_xy = prediction['poses'][:, :, 5::5, :2]
+                safety = trajectory_safety(model, features, targets, prediction, valid, teacher)
+                metrics = compute_planning_metrics(anchor_xy, generated_xy, expert, valid, safety, selection['candidate_scores'])
+                for index, identity in enumerate(identities):
+                    planning_rows.append({**identity, 'seed': int(seed),
+                        **{name: value[index].cpu().tolist() for name, value in metrics.items()},
+                        **safety_record(safety, valid, index)})
+                    key = tuple(identity[name] for name in ('episode_index', 'frame_index', 'ego_index'))
+                    if seed_index == 0 and key in figure_keys:
+                        selected = int(selection['selected_mode'][index].cpu())
+                        efficiency = model.loss_config['candidate_scoring'].get('efficiency', {})
+                        planning_figures[key] = {**anchor_figures[key],
+                            'diffusion_candidates': generated_xy[index].cpu().numpy(),
+                            'diffusion_valid': valid[index].cpu().numpy(),
+                            'selected_raw_xy': generated_xy[index, selected].cpu().numpy(),
+                            'selected_mode': selected,
+                            'candidate_safe': selection['candidate_safe_mask'][index].cpu().numpy(),
+                            'fuel': selection['candidate_fuel_total'][index].cpu().numpy(),
+                            'progress': selection['candidate_progress_m'][index].cpu().numpy(),
+                            'efficiency_weights': (float(efficiency.get('fuel_weight', 1.0)),
+                                                   float(efficiency.get('progress_weight', 1.0)))}
+            elapsed = time.perf_counter() - started
+            print(f'[ABLATION METRICS] method={method} batch={batch_index}/{len(loader)} '
+                  f'elapsed={elapsed:.1f}s eta={elapsed / batch_index * (len(loader)-batch_index):.1f}s', flush=True)
+    return anchor_rows, planning_rows, anchor_figures, planning_figures
 
 
 def _parse_seeds(text: str) -> list[int]:
@@ -659,7 +450,7 @@ def run(args=None):
     parser.add_argument("--checkpoint-a2")
     parser.add_argument("--checkpoint-a3")
     parser.add_argument("--stage", choices=("anchors", "feasibility", "all"), default=None,
-                        help="feasibility is the legacy stage name for the four planning metrics")
+                        help="feasibility computes the six planning metrics")
     parser.add_argument("--methods", nargs="+", choices=("A0", "A1", "A2", "A3"), default=None)
     parser.add_argument("--a0-bank", default=None)
     parser.add_argument("--a2-scorer", default=None)
@@ -684,7 +475,7 @@ def run(args=None):
     parser.add_argument("--device", default=None)
     parser.add_argument("--output-dir", default=None)
     parser.add_argument("--jtp-config", default=None,
-                        help="Vehicle footprint and time-step config for raw-K2 CR/DAC/TTC; JTP is not invoked")
+                        help="Accepted for command compatibility; metrics use checkpoint training safety parameters")
     parser.add_argument("--feasibility-config", default=None,
                         help="Deprecated alias for --jtp-config")
     parser.add_argument("--skip-feasibility", action="store_true",
@@ -732,12 +523,11 @@ def run(args=None):
         parser.error("methods must be selected from A0/A1/A2/A3")
 
     checkpoint_paths = {}
-    if stage != "anchors":
-        for method in methods:
-            value = getattr(parsed, f"checkpoint_{method.lower()}")
-            if not value:
-                parser.error(f"--checkpoint-{method.lower()} is required for stage={stage}")
-            checkpoint_paths[method] = Path(value)
+    for method in methods:
+        value = getattr(parsed, f"checkpoint_{method.lower()}")
+        if not value:
+            parser.error(f"--checkpoint-{method.lower()} is required for stage={stage}")
+        checkpoint_paths[method] = Path(value)
 
     dataset_root = resolve_repo_file(parsed.dataset_root or cfg["dataset_root"])
     split = parsed.split or cfg.get("split", "test")
@@ -771,87 +561,54 @@ def run(args=None):
     ))
     output_dir = base_output if parsed.output_dir else base_output / stage / "_".join(methods)
 
-    jtp_path = None
-    vehicle_cfg = None
-    planning_safety_cfg = dict(cfg.get("planning_safety") or {})
-    planning_safety_cfg.setdefault("ttc_threshold_s", 1.0)
-    planning_safety_cfg.setdefault("closing_speed_epsilon_mps", 0.1)
-    planning_safety_cfg.setdefault("drivable_area_tolerance_m", 1e-6)
-    if float(planning_safety_cfg["ttc_threshold_s"]) <= 0:
-        parser.error("planning_safety.ttc_threshold_s must be positive")
-    if float(planning_safety_cfg["closing_speed_epsilon_mps"]) < 0:
-        parser.error("planning_safety.closing_speed_epsilon_mps must be nonnegative")
-    if float(planning_safety_cfg["drivable_area_tolerance_m"]) < 0:
-        parser.error("planning_safety.drivable_area_tolerance_m must be nonnegative")
-    if stage != "anchors":
-        jtp_path = resolve_repo_file(
-            parsed.jtp_config or cfg.get("jtp_config", "configs/projection/jtp.yaml")
-        )
-        if not jtp_path.is_file():
-            raise FileNotFoundError(f"Vehicle geometry config not found: {jtp_path}")
-        vehicle_cfg = yaml.safe_load(jtp_path.read_text(encoding="utf-8"))
-        if not isinstance(vehicle_cfg, dict):
-            raise ValueError("Vehicle geometry config must be a YAML mapping")
-        vehicle_cfg['body_dimensions_m'] = json.loads(
-            (dataset_root / 'reports/manifest.json').read_text(encoding='utf-8'))['vehicle_dimensions_m']
-
     if 'a1_dataset_root' in cfg:
         raise ValueError('a1_dataset_root is removed; A1 is generated online from dataset_root')
     checkpoint_info, source_info = {}, {}
     scorer_path = None
-    if stage == "anchors":
-        from .sources import build_sources
-        models, teacher_cfg, source_info = build_sources(
-            methods, cfg,
-            bank_path=parsed.a0_bank,
-            scorer_path=parsed.a2_scorer,
-            scorer_config=parsed.scorer_config,
-            a3_scorer_path=parsed.a3_scorer, a3_scorer_config=parsed.a3_scorer_config,
-            diffusion_config=str(diffusion_config_path),
-            device=device,
-        )
-        for info in source_info.values():
-            if info.get("scorer_path"):
-                info["scorer_sha256"] = _sha256(Path(info["scorer_path"]))
-                scorer_path = info["scorer_path"]
+    models, checkpoint_info = _load_models(
+        checkpoint_paths, device, expected_num_modes=num_modes, trajectory_source=trajectory_source,
+        allow_trajectory_source_mismatch=parsed.allow_trajectory_source_mismatch
+    )
+    if parsed.a2_scorer and "A2" in models:
+        from highway_env.planner.anchor_scoring.manager import AdaptiveAnchorManager
+        model = models["A2"]
+        model.anchors_config = dict(model.anchors_config, scorer_checkpoint=parsed.a2_scorer)
+        model.anchor_manager = AdaptiveAnchorManager(
+            model.anchors_config, device=device, num_selected=num_modes)
+        checkpoint_info["A2"]["scorer_override"] = str(resolve_repo_file(parsed.a2_scorer))
+        checkpoint_info["A2"]["diffusion_retrained"] = False
+    if 'A3' in models and parsed.a3_scorer:
+        raise ValueError('A3 planning must use the scorer recorded in its diffusion checkpoint')
+    scored = [method for method in ('A2', 'A3') if method in models]
+    if scored:
+        teacher_cfg, scorer_path = _teacher_config_from_a2(models[scored[0]])
+        for method in scored[1:]:
+            if _teacher_config_from_a2(models[method])[0] != teacher_cfg:
+                raise ValueError('A2/A3 safety teacher configurations differ')
     else:
-        models, checkpoint_info = _load_models(
-            checkpoint_paths, device, expected_num_modes=num_modes, trajectory_source=trajectory_source,
-            allow_trajectory_source_mismatch=parsed.allow_trajectory_source_mismatch
-        )
-        if parsed.a2_scorer and "A2" in models:
-            from highway_env.planner.anchor_scoring.manager import AdaptiveAnchorManager
-            model = models["A2"]
-            model.anchors_config = dict(model.anchors_config, scorer_checkpoint=parsed.a2_scorer)
-            model.anchor_manager = AdaptiveAnchorManager(
-                model.anchors_config, device=device, num_selected=num_modes)
-            checkpoint_info["A2"]["scorer_override"] = str(resolve_repo_file(parsed.a2_scorer))
-            checkpoint_info["A2"]["diffusion_retrained"] = False
-        if 'A3' in models and parsed.a3_scorer:
-            raise ValueError('A3 planning must use the scorer recorded in its diffusion checkpoint')
-        scored = [method for method in ('A2', 'A3') if method in models]
-        if scored:
-            teacher_cfg, scorer_path = _teacher_config_from_a2(models[scored[0]])
-            for method in scored[1:]:
-                if _teacher_config_from_a2(models[method])[0] != teacher_cfg:
-                    raise ValueError('A2/A3 safety teacher configurations differ')
-        else:
-            scorer_cfg_path = resolve_repo_file(parsed.scorer_config)
-            from highway_env.planner.anchor_scoring.config import load_scorer_config
-            scorer_cfg = load_scorer_config(scorer_cfg_path)
-            teacher_cfg = scorer_cfg["teacher"]
-        for method, model in models.items():
-            source_info[method] = {
-                "strategy": _strategy(model),
-                "anchors_config": getattr(model, "anchors_config", {}),
-            }
-            if method == "A0" and getattr(model, "anchor_manager", None) is not None:
-                source_info[method]["fixed_anchor_metadata"] = getattr(
-                    model.anchor_manager, "metadata", {}
-                )
+        scorer_cfg_path = resolve_repo_file(parsed.scorer_config)
+        from highway_env.planner.anchor_scoring.config import load_scorer_config
+        scorer_cfg = load_scorer_config(scorer_cfg_path)
+        teacher_cfg = scorer_cfg["teacher"]
+    for method, model in models.items():
+        source_info[method] = {
+            "strategy": _strategy(model),
+            "anchors_config": getattr(model, "anchors_config", {}),
+        }
+        if method == "A0" and getattr(model, "anchor_manager", None) is not None:
+            source_info[method]["fixed_anchor_metadata"] = getattr(
+                model.anchor_manager, "metadata", {}
+            )
+
+    def safety_signature(model):
+        return (model.loss_config['safety'], model.loss_config['ltr'], model.ctrl_cfg.dt,
+                tuple(model._weight(key) for key in
+                      ('background_collision', 'intertruck_collision', 'ttc', 'road_boundary', 'ltr')))
+    if any(safety_signature(model) != safety_signature(models[methods[0]]) for model in models.values()):
+        raise ValueError('All methods must share training safety parameters and weights')
 
     if {'A2', 'A3'} <= set(models):
-        a2, a3 = (models[m].manager if stage == 'anchors' else models[m].anchor_manager
+        a2, a3 = (models[m].anchor_manager
                   for m in ('A2', 'A3'))
         def policy(manager):
             return (manager.builder.resolved_config, manager.num_selected, manager.top_r,
@@ -862,7 +619,7 @@ def run(args=None):
 
     if stage == "anchors":
         from data_pipeline.raw_expert_dataset import RawExpertDataset
-        raw_dataset = RawExpertDataset(dataset_root, split=split, max_samples=cfg.get("max_samples"), trajectory_source=trajectory_source)
+        raw_dataset = RawExpertDataset(dataset_root, split=split, max_samples=cfg.get("max_samples"), trajectory_source=trajectory_source, include_platoon_reference=True)
         subset, data_manifest = _select_raw_sample_subset(
             raw_dataset, num_samples=anchor_num_samples, seed=sample_seed, split=split
         )
@@ -891,8 +648,6 @@ def run(args=None):
         data_manifest['anchor_generation'] = 'raw scenes; shared control candidate sampling; synchronized frame filter'
 
     loader = make_loader(subset, batch_size=batch_size, num_workers=workers)
-    cr_windows = (_cr_frame_windows(loader, float(vehicle_cfg['execution']['dt_s']), trajectory_source)
-                  if stage != 'anchors' else {})
     all_metadata = read_subset_metadata(subset)
     rank_figure_safety = 'A3' not in methods and 'A1' in methods and 'A2' in methods
     figure_selection = {'strategy': 'random distinct frames', 'candidate_samples': 0}
@@ -908,49 +663,14 @@ def run(args=None):
 
     anchor_rows, planning_rows = [], []
     anchor_figures, planning_figures = {}, {}
-    safety_info = {}
-
     for method in methods:
-        model = models[method]
-        if stage != "feasibility":
-            print(f"[ANCHOR ABLATION] anchor quality: {method}", flush=True)
-            method_anchor_rows, anchor_figure = _anchor_pass(
-                method, model, loader, device, teacher_cfg,
-                num_modes, figure_metas,
-            )
-            anchor_rows.extend(method_anchor_rows)
-            if set(anchor_figure) != set(figure_metas):
-                raise RuntimeError(f"{method} did not produce all common representative anchor scenes")
-            anchor_figures[method] = anchor_figure
-
-        if stage != "anchors":
-            print(f"[ANCHOR ABLATION] raw-K2 planning safety metrics: {method}", flush=True)
-            safety_info[method] = {
-                "trajectory_source": "selected raw K2 prediction before JTP",
-                "background_actor_prediction": "constant velocity",
-                "controlled_vehicle_prediction": "synchronized raw K2 prediction",
-                "jtp_projector_invoked": False,
-                "vehicle_geometry_config": str(jtp_path),
-            }
-            for seed_index, seed in enumerate(seeds):
-                print(f"[ANCHOR ABLATION] planning method={method}, seed={seed}", flush=True)
-                method_rows, planning_figure = _planning_seed_pass(
-                    method, model, loader, device, seed,
-                    vehicle_cfg, planning_safety_cfg,
-                    figure_metas if seed_index == 0 else [], cr_windows,
-                    teacher_cfg=teacher_cfg if "A3" in methods else None,
-                )
-                _apply_synchronized_intertruck(method_rows, vehicle_cfg, planning_safety_cfg)
-                planning_rows.extend(method_rows)
-                if seed_index == 0:
-                    planning_figures[method] = planning_figure
-
-    summary_methods = list(methods)
-    if stage != 'anchors':
-        print('[ANCHOR ABLATION] expert trajectory reference', flush=True)
-        planning_rows.extend(_expert_pass(loader, vehicle_cfg, planning_safety_cfg, cr_windows))
-        summary_methods.append('Expert')
-    summary = summarize(anchor_rows, planning_rows, methods=summary_methods)
+        arows, prows, afigures, pfigures = _evaluate_method(
+            method, models[method], loader, device, teacher_cfg, num_modes, figure_metas, stage, seeds)
+        anchor_rows.extend(arows)
+        planning_rows.extend(prows)
+        anchor_figures[method] = afigures
+        planning_figures[method] = pfigures
+    summary = summarize(anchor_rows, planning_rows, methods=methods)
     output_dir.mkdir(parents=True, exist_ok=True)
 
     if stage != "feasibility":
@@ -959,8 +679,9 @@ def run(args=None):
                 anchor_figures, count=figure_count,
                 planning_payloads=planning_figures if stage == 'all' else None)
             figure_selection.update({
-                'strategy': ('A2 anchor safety improvement tier, safe selected planning trajectory and three safe modes, '
-                             'common-score Top-3 and diversity advantage; unique frames'
+                'strategy': ('A2 safe selected planning trajectory and three safe modes; joint Top-3 score/diversity advantage; '
+                             'descending minimum Top-3 score gap, diversity gap, best-mode score gap; '
+                             'anchor safety improvement; scene IDs; unique frames'
                              if stage == 'all' else 'descending A1-minus-A2 unsafe anchor count; unique frames'),
                 'planning_score_protocol': 'pooled valid candidates per scene; A2 fuel/progress weights; safe Top-3',
                 'candidate_samples_requested': figure_candidates,
@@ -993,102 +714,32 @@ def run(args=None):
                           for i, key in enumerate(figure_metas)],
         )
 
-    if 'A3' in methods and stage != 'anchors':
-        propagation = []
-        for method in methods:
-            records = [row for row in planning_rows if row['method'] == method]
-            counts = {key: sum(row[key] for row in records) for key in (
-                'propagation_valid_count', 'raw_anchor_safe_count', 'k2_anchor_safe_count',
-                'generated_safe_count', 'retained_safe_count', 'recovered_safe_count', 'selected_teacher_safe')}
-            total, safe = counts['propagation_valid_count'], counts['k2_anchor_safe_count']
-            ratio = lambda n, d: 100.0 * n / d if d else None
-            propagation.append({'method': method, **counts,
-                'raw_anchor_safe_pct': ratio(counts['raw_anchor_safe_count'], total),
-                'k2_anchor_safe_pct': ratio(safe, total),
-                'generated_safe_pct': ratio(counts['generated_safe_count'], total),
-                'safety_retention_pct': ratio(counts['retained_safe_count'], safe),
-                'safety_recovery_pct': ratio(counts['recovered_safe_count'], total - safe),
-                'selected_teacher_safe_pct': ratio(counts['selected_teacher_safe'], len(records))})
-        write_csv(output_dir / 'safety_propagation_summary.csv', propagation)
-        write_json(output_dir / 'safety_propagation_summary.json', {
-            'teacher': teacher_cfg, 'sampling': '8 future XY points at 0.5 s; same CV/road teacher for every stage',
-            'aggregation': 'pooled valid candidate counts over matched samples and seeds', 'methods': propagation})
     write_csv(output_dir / "anchor_ablation_summary.csv", summary)
     write_latex_table(output_dir / "anchor_ablation_table.tex", summary)
 
-    completed_metrics = []
-    if stage != "feasibility":
-        completed_metrics.extend([
-            "anchor_minade_m", "safe_ratio_pct",
-            "trajectory_diversity_m", "control_diversity_normalized",
-        ])
-    if stage != "anchors":
-        completed_metrics.extend([
-            "planning_minade_m", "collision_rate_pct",
-            "drivable_area_compliance_pct", "ttc_compliance_pct",
-        ])
-
+    completed_metrics = list(PAPER_METRIC_KEYS[:5] if stage == 'anchors' else
+                             PAPER_METRIC_KEYS[5:] if stage == 'feasibility' else PAPER_METRIC_KEYS)
+    reference_model = models[methods[0]]
     manifest = {
-        "study": "TRACE Adaptive Anchor Ablation",
-        "trajectory_source": trajectory_source,
-        "road_definition": "raw lane-edge polygon union; DAC alone fills closed sub-2-mm seams and excludes unknown end-cap steps",
-        "stage": stage,
-        "selected_methods": methods,
-        "expert_reference": {
-            "evaluated": stage != 'anchors',
-            "trajectory_source": trajectory_source,
-            "heading_source": "Polynomial path tangent" if trajectory_source == "polynomial" else "TruckSim body yaw",
-            "planning_minade_definition": "zero by definition: expert reference compared with itself",
-            "seed_independent": True,
-            "sampling": "same synchronized scenes as model planning metrics; each scene evaluated once",
-            "safety_protocol": "same vehicle footprint, road, CV background and synchronized truck checks",
+        'study': 'TRACE Adaptive Anchor Ablation',
+        'trajectory_source': trajectory_source,
+        'stage': stage, 'selected_methods': methods,
+        'evaluation_protocol': 'Frozen-K2 anchor and generated execution trajectories; no JTP; no Expert row',
+        'paper_metrics': list(PAPER_METRIC_KEYS), 'completed_metrics': completed_metrics,
+        'definitions': {
+            'anchor': 'coarse_controls executed by the shared frozen K2 using observed context',
+            'sampling': '8 future XY points at 0.5 s for ADE, hard safety, diversity, W1 and figures; full poses for training safety losses',
+            'safe_ratio': 'anchor_safety_cost hard collision/road labels, identical teacher for both sets',
+            'safe_score': 'mean of per-mode exp(-weighted training safety loss) over valid modes',
+            'w1': 'mean ADE under optimal one-to-one anchor/generated matching, metres, lower is better',
+            'top3': 'three valid modes ranked by actual selector score; mean per-mode Safe Score',
+            'control_diversity': 'pairwise controls normalized by [2.5, 0.08]',
         },
-        "evaluation_protocol": (
-            "staged: anchors computes four anchor-quality metrics on independent raw ego samples; "
-            "feasibility computes planning minADE, collision rate, drivable-area compliance and TTC compliance "
-            "on complete synchronized frames using the selected raw K2 trajectory before JTP; "
-            "all computes all eight paper metrics; the JTP projector is never invoked"
-        ),
-        "methods": {
-            "A0": "Fixed anchors generated from the configured fixed control-anchor bank and kinematic rollout",
-            "A1": "Dynamic control samples paired with expert data and kinematic propagation",
-            "A2": "Kinematic rollout, safety scoring, Top-R and joint diversity selection",
-            "A3": "Same control pool and safety teacher as A2; frozen K2 rollout before scoring and selection",
-        },
-        "paper_metrics": [
-            "anchor_minade_m", "safe_ratio_pct", "trajectory_diversity_m",
-            "control_diversity_normalized", "planning_minade_m",
-            "collision_rate_pct", "drivable_area_compliance_pct", "ttc_compliance_pct",
-        ],
-        "completed_metrics": completed_metrics,
-        "definitions": {
-            "anchor_minADE": f"Minimum average displacement error over {num_modes} geometrically instantiated anchors",
-            "safe_ratio": f"Hard-safe anchors divided by {num_modes}, using the common A2 safety teacher's constant-velocity collision and raw road-union center-point labels",
-            "trajectory_diversity": "Mean pairwise pointwise XY distance across anchor trajectories, in metres",
-            "control_diversity": "Mean pairwise pointwise control distance after channel normalization by [2.5 m/s^2, 0.08 rad]",
-            "planning_minADE": "Minimum ADE over valid diffusion-generated eight-point K2 execution trajectories",
-            "collision_rate": "Percentage of CR-eligible trajectories with zero-margin oriented body-rectangle overlap against CV background actors or synchronized controlled-truck predictions; all methods and Expert use the same prefix before the earliest expert terminal clipping in each frame; no valid future nodes means exclusion from the CR denominator",
-            "drivable_area_compliance": "Mean per-trajectory percentage of valid future steps without confirmed lateral road-boundary violations; closed seams erased by 1-mm hole erosion are filled, end-cap unknown steps excluded unless a local side violation is confirmed; zero-valid trajectories omitted",
-            "ttc_compliance": "Percentage of selected raw K2 trajectories whose minimum predicted TTC to uncontrolled actors or synchronized controlled trucks is no less than the configured threshold",
-        },
-        "planning_safety": {
-            "trajectory_source": "selected raw K2 prediction before JTP",
-            "background_actor_prediction": "constant velocity",
-            "controlled_vehicle_prediction": "synchronized raw K2 prediction",
-            "cr_body_dimensions_m": vehicle_cfg['body_dimensions_m'] if vehicle_cfg else None,
-            "cr_rectangle_overlap_tolerance_m": 1e-6,
-            "cr_terminal_clipping_rule": "At least two repeated tail nodes (step <= 0.001 m), approach speed > 1 m/s, endpoint within 0.05 m of the actual lane-end cross-section and inside lane width; preview end must reach lane length",
-            "cr_frame_windows": [
-                dict(episode_index=key[0], frame_index=key[1], dataset_seed=key[2], **window)
-                for key, window in sorted(cr_windows.items())
-            ],
-            "ttc_threshold_s": float(planning_safety_cfg["ttc_threshold_s"]),
-            "closing_speed_epsilon_mps": float(planning_safety_cfg["closing_speed_epsilon_mps"]),
-            "drivable_area_tolerance_m": float(planning_safety_cfg["drivable_area_tolerance_m"]),
-            "jtp_projector_invoked": False,
-        },
-        "jtp": {"invoked": False, "role": "not used by Anchor Ablation evaluation"},
-        "jtp_config": str(jtp_path) if jtp_path else None,
+        'soft_safety_config': reference_model.loss_config['safety'],
+        'soft_safety_weights': {key: reference_model._weight(key) for key in
+            ('background_collision', 'intertruck_collision', 'ttc', 'road_boundary', 'ltr')},
+        'ltr_config': reference_model.loss_config['ltr'],
+        'platoon_reference': 'dataset expert reference poses, same as training',
         "dataset": {"root": str(dataset_root), **data_manifest},
         "split": split,
         "num_modes": num_modes,

@@ -16,7 +16,7 @@ def build_complete_frame_subset(dataset_root: Path, split: str, *, num_frames: i
                                 seed: int = 2026, max_samples: int | None = None,
                                 trajectory_source: str = 'polynomial'):
     """Build a reproducible subset containing complete synchronized ego groups."""
-    ds = RawExpertDataset(dataset_root, split=split, max_samples=max_samples, trajectory_source=trajectory_source)
+    ds = RawExpertDataset(dataset_root, split=split, max_samples=max_samples, trajectory_source=trajectory_source, include_platoon_reference=True)
     by_shard = defaultdict(list)
     for global_i, (shard_idx, sample_i) in enumerate(ds._index):
         by_shard[int(shard_idx)].append((global_i, int(sample_i)))

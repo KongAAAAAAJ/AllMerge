@@ -10,14 +10,10 @@ import numpy as np
 
 
 PAPER_METRIC_KEYS = (
-    "anchor_minade_m",
-    "safe_ratio_pct",
-    "trajectory_diversity_m",
-    "control_diversity_normalized",
-    "planning_minade_m",
-    "collision_rate_pct",
-    "drivable_area_compliance_pct",
-    "ttc_compliance_pct",
+    'anchor_minade_m', 'anchor_safe_ratio_pct', 'anchor_safe_score',
+    'trajectory_diversity_m', 'control_diversity_normalized',
+    'planning_minade_m', 'planning_safe_ratio_pct', 'planning_safe_score',
+    'anchor_generation_w1_m', 'generated_diversity_m', 'top3_mean_safe_score',
 )
 
 
@@ -71,92 +67,48 @@ def _mean(rows, key):
     return float(np.mean(values)) if values else None
 
 
-def _rate_pct(rows, key):
-    values = [row[key] for row in rows if key in row and row[key] is not None]
-    return 100.0 * float(np.mean([bool(value) for value in values])) if values else None
-
-
 def summarize(anchor_rows: Sequence[dict], planning_rows: Sequence[dict],
-              methods: Sequence[str] = ("A0", "A1", "A2")):
-    """Summarize model metrics and the optional raw expert trajectory reference."""
+              methods: Sequence[str] = ('A0', 'A1', 'A2')):
     output = []
     for method in methods:
-        anchors = [row for row in anchor_rows if row.get("method") == method]
-        plans = [row for row in planning_rows if row.get("method") == method]
-        row = {
-            "method": method,
-            "anchor_minade_m": _mean(anchors, "anchor_minade_m"),
-            "safe_ratio_pct": (100.0 * _mean(anchors, "safe_ratio")) if anchors else None,
-            "trajectory_diversity_m": _mean(anchors, "trajectory_diversity_m"),
-            "control_diversity_normalized": _mean(anchors, "control_diversity_normalized"),
-            "planning_minade_m": _mean(plans, "planning_minade_m"),
-            "collision_rate_pct": _rate_pct(plans, "collision"),
-            "drivable_area_compliance_pct": _mean(plans, "drivable_area_compliance_pct"),
-            "ttc_compliance_pct": _rate_pct(plans, "ttc_compliant"),
-            # Diagnostics are retained in CSV/JSON, but are not paper-table columns.
-            "mean_min_ttc_s": _mean(plans, "min_ttc_s"),
-            "mean_external_min_ttc_s": _mean(plans, "external_min_ttc_s"),
-            "num_anchor_scenes": len(anchors),
-            "num_planning_runs": len(plans),
-            "dac_valid_steps": sum(x['dac_valid_steps'] for x in plans),
-            "dac_endpoint_excluded_steps": sum(x['dac_endpoint_excluded_steps'] for x in plans),
-            "dac_side_failure_steps": sum(x['dac_side_failure_steps'] for x in plans),
-            "num_collision_runs": sum(bool(x.get("collision")) for x in plans),
-            "num_cr_evaluated_runs": sum(x['collision'] is not None for x in plans),
-            "num_cr_excluded_runs": sum(x['collision'] is None for x in plans),
-            "num_cr_truncated_runs": sum(
-                x.get('cr_truncation_reason') == 'expert_terminal_clipping' for x in plans),
-            "num_ttc_noncompliant_runs": sum(
-                not bool(x.get("ttc_compliant")) for x in plans if "ttc_compliant" in x
-            ),
-        }
+        anchors = [row for row in anchor_rows if row['method'] == method]
+        plans = [row for row in planning_rows if row['method'] == method]
+        row = {'method': method}
+        for key in PAPER_METRIC_KEYS:
+            records = anchors if key in PAPER_METRIC_KEYS[:5] else plans
+            source = {'anchor_safe_ratio_pct': 'safe_ratio',
+                      'planning_safe_ratio_pct': 'planning_safe_ratio'}.get(key, key)
+            value = _mean(records, source)
+            row[key] = value * 100 if key.endswith('ratio_pct') and value is not None else value
+        row.update(num_anchor_scenes=len(anchors), num_planning_runs=len(plans))
         output.append(row)
     return output
 
 
 def write_latex_table(path: Path, summary: Sequence[dict]):
-    lookup = {row["method"]: row for row in summary}
-    lines = [
-        r"\begin{table*}[!t]",
-        r"\centering",
-        r"\caption{Adaptive Anchor Ablation Results}",
-        r"\label{tab:anchor_ablation}",
-        r"\renewcommand{\arraystretch}{1.15}",
-        r"\setlength{\tabcolsep}{4.5pt}",
-        r"\begin{tabular}{@{}lcccccccc@{}}",
-        r"\hline",
-        r" & \multicolumn{4}{c}{\textbf{Anchor Quality}} & \multicolumn{4}{c}{\textbf{Planning Performance}} \\",
-        r"\cline{2-5} \cline{6-9}",
-        r"\textbf{Method} & \shortstack{\textbf{minADE}\\(m)$\downarrow$} & "
-        r"\shortstack{\textbf{Safe Ratio}\\(\%)$\uparrow$} & "
-        r"\shortstack{\textbf{Trajectory Div.}\\(m)$\uparrow$} & "
-        r"\shortstack{\textbf{Control Div.}\\($-$)$\uparrow$} & "
-        r"\shortstack{\textbf{minADE}\\(m)$\downarrow$} & "
-        r"\shortstack{\textbf{CR}\\(\%)$\downarrow$} & "
-        r"\shortstack{\textbf{DAC}\\(\%)$\uparrow$} & "
-        r"\shortstack{\textbf{TTC}\\(\%)$\uparrow$} \\",
-        r"\hline",
-    ]
-    keys = PAPER_METRIC_KEYS
-    for method, label in (("A0", "Fixed Anchors"), ("A1", "Dynamic Anchors"),
-                          ("A2", "Kinematic Adaptive"), ("A3", "Dynamics-aware Adaptive"), ("Expert", "Expert trajectory")):
-        row = lookup.get(method)
-        if row is None:
-            continue
-        values = []
-        for key in keys:
-            if method == 'Expert' and key in PAPER_METRIC_KEYS[:4]:
-                values.append('-')
-                continue
-            value = row.get(key)
-            if value is None or not math.isfinite(float(value)):
-                values.append("--")
-            else:
-                values.append(f"{float(value):.3f}")
-        lines.append(label + " & " + " & ".join(values) + r" \\")
-    lines.extend([r"\hline", r"\end{tabular}", r"\end{table*}"])
+    labels = ('minADE', 'Safe Ratio', 'Safe Score', 'Trajectory Div.', 'Control Div.',
+              'minADE', 'Safe Ratio', 'Safe Score', 'Anchor--Gen. W1', 'Generated Div.', 'Top-3 Safe Score')
+    units = ('m', r'\%', '-', 'm', '-', 'm', r'\%', '-', 'm', 'm', '-')
+    down = {0, 5, 8}
+    columns = [r'\shortstack{\textbf{' + label + r'}\\(' + unit + ')$' +
+               (r'\downarrow' if index in down else r'\uparrow') + '$}'
+               for index, (label, unit) in enumerate(zip(labels, units))]
+    lines = [r'\begin{table*}[!t]', r'\centering',
+             r'\caption{Adaptive Anchor Ablation Results}', r'\label{tab:anchor_ablation}',
+             r'\renewcommand{\arraystretch}{1.15}', r'\setlength{\tabcolsep}{3pt}',
+             r'\begin{tabular}{@{}lccccccccccc@{}}', r'\hline',
+             r' & \multicolumn{5}{c}{\textbf{Anchor Quality}} & \multicolumn{6}{c}{\textbf{Planning Performance}} \\',
+             r'\cline{2-6} \cline{7-12}',
+             r'\textbf{Method} & ' + ' & '.join(columns) + r' \\', r'\hline']
+    names = {'A0': 'Fixed Anchors', 'A1': 'Dynamic Anchors',
+             'A2': 'Kinematic Adaptive', 'A3': 'Dynamics-aware Adaptive'}
+    for row in summary:
+        values = [f"{float(row[key]):.3f}" if row[key] is not None and math.isfinite(float(row[key]))
+                  else '--' for key in PAPER_METRIC_KEYS]
+        lines.append(names[row['method']] + ' & ' + ' & '.join(values) + r' \\')
+    lines.extend([r'\hline', r'\end{tabular}', r'\end{table*}'])
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
 
 
 def write_json(path: Path, payload: dict):

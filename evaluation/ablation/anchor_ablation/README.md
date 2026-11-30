@@ -1,24 +1,139 @@
-# TRACE Anchor Ablation (eight metrics, raw K2 safety evaluation)
+# TRACE Anchor Ablation: unified K2 metrics
 
-This evaluator compares A0 Fixed Anchors, A1 Dynamic Anchors and A2 Ours.
-It uses the current anchor-independent raw expert dataset and the online
-A1AnchorManager/A1AnchorBuilder interface.
+All A0/A1/A2/A3 anchor trajectories are `coarse_controls` executed through the
+shared frozen K2 with observed context, exactly as in anchor-consistent training.
+These execution trajectories supply every anchor trajectory metric, both PDFs,
+and anchor safety labels used for scene selection. Control Diversity still uses
+the original control sequences. Generated trajectories and actual selection are unchanged.
 
 ## Paper metrics
 
-### Anchor quality (4 metrics)
+| Anchor Quality | Direction |
+| --- | --- |
+| minADE (m) | lower |
+| Safe Ratio (%) | higher |
+| Safe Score | higher |
+| Trajectory Diversity (m) | higher |
+| Control Diversity | higher |
 
-1. **Anchor minADE (m) ↓**: minimum ADE between the K online anchors and the
-   8-point expert trajectory.
-2. **Safe Ratio (%) ↑**: hard-safe anchors divided by K, using the common A2
-   safety teacher's constant-velocity external-actor collision and
-   raw road-union center-point checks.
-3. **Trajectory Diversity (m) ↑**: mean pairwise pointwise XY distance among
-   the K anchor trajectories.
-4. **Control Diversity (-) ↑**: mean pairwise pointwise control distance after
-   channel normalization by `[2.5 m/s^2, 0.08 rad]`.
+| Planning Performance | Direction |
+| --- | --- |
+| minADE (m) | lower |
+| Safe Ratio (%) | higher |
+| Safe Score | higher |
+| Anchor-Generation W1 Distance (m) | lower |
+| Generated Diversity (m) | higher |
+| Top-3 Mean Safe Score | higher |
 
-### Diffusion planning performance (4 metrics)
+Both sets use identical `anchor_safety_cost` collision/road hard labels for Safe
+Ratio. Safe Score averages per-mode `exp(-L_safe)`, using checkpoint training
+weights and losses for background collision, platoon collision, half the sum of
+background/platoon TTC losses, road footprint loss and enabled LTR loss. All
+methods must share safety parameters. LTR contributes nothing when its weight
+is zero. Classifier cross-entropy and Selector scores are not Safe Score.
+
+Platoon reference poses and CV background actors follow training. Eight future
+XY points at 0.5 s are used for minADE, hard safety, diversity, W1 and figures;
+soft losses use full K2 poses with training reductions. Anchor/Generated safety
+are evaluated through one shared function. W1 is optimal one-to-one matching of
+trajectory ADE costs; all K modes must be valid. Diversity is mean pairwise ADE.
+
+Top-3 uses the actual Candidate Selector scores to rank valid modes, including
+unsafe modes. It averages their Safe Scores. Top-3 indices and diversity are
+CSV diagnostics, not additional main-table columns. Per-mode loss components,
+hard labels, scores and validity masks are also recorded.
+
+CR, DAC and TTC are no longer independent metrics. Their old evaluation-only
+statistics and expert clipping windows are removed; training safety constraints
+remain. The Expert row is removed, but experts remain the ADE/platoon reference.
+
+## Stages and invocation
+
+Every stage requires the selected methods' diffusion checkpoints:
+
+```bash
+python evaluation/ablation/run_anchor.py --stage all --methods A0 A1 A2 --checkpoint-a0 PATH_A0 --checkpoint-a1 PATH_A1 --checkpoint-a2 PATH_A2 --num-workers 0
+```
+
+- `anchors`: five Anchor Quality metrics; `num_samples` controls ego sampling.
+- `feasibility`: six Planning metrics, including K2 anchor rollout for W1;
+  `num_frames` controls complete-frame sampling.
+- `all`: all eleven metrics and both PDFs, using `num_frames`.
+
+Anchor rollout is shared across seeds within a batch. Each seed has its own
+generator; anchor metrics are counted once. All stages load platoon references.
+`--jtp-config` remains accepted for command compatibility; JTP is never invoked,
+and metric safety parameters come from the checkpoint, not that YAML.
+
+## Outputs
+
+- `anchor_quality_per_sample.csv`, `planning_per_sample.csv` for applicable stages.
+- `anchor_ablation_summary.csv`, `anchor_ablation_table.tex`: 5+6 metrics.
+- `evaluation_manifest.json`, `evaluation_summary.json`: provenance and definitions.
+- `anchor_ablation.pdf`, `anchor_planning_ablation.pdf` for applicable stages.
+- `anchor_figure_selection.json`: ranked selection diagnostics when enabled.
+
+Existing outputs are not migrated; rerun evaluation to obtain the new metrics.
+
+## Anchor figure selection
+
+When both A1 and A2 are evaluated, `figure_candidate_samples: 100` randomly
+samples up to 100 observed ego scenes from the evaluated subset, using
+`figure_seed`. It reuses the K2 anchor/generated evaluation payloads. `figure_scenes: 3` controls the final number of rows.
+Increase the candidate count with `--figure-candidate-samples 200`; the pool
+cannot exceed the number of evaluated samples.
+
+For `all`, selection prioritizes safe selected A2 planning with at least three
+safe modes, then joint Top-3 score/diversity advantage, descending minimum
+pointwise Top-3 score gap, Top-3 diversity gap and best-mode score gap. Anchor
+safety improvement follows these planning criteria; scene IDs resolve ties.
+Selection scores retain their existing
+common fuel/progress normalization; these are distinct from the quantitative
+Top-3 Safe Score, which uses actual Selector ordering and training safety loss.
+For `anchors`, selection ranks K2 anchor safety improvement. Frames are unique.
+Runs including A3 retain their existing random scene selection.
+
+These are **selected A2 advantage examples**, not a random illustration of
+overall performance. Quantitative averages still use every evaluation sample.
+`anchor_figure_selection.json` and `evaluation_manifest.json` record the
+selection rule, all candidate safety counts, ranks and selected scene IDs.
+Runs without both A1 and A2 retain random scene selection.
+
+In `anchor_ablation.pdf`, unsafe A0/A1 anchors (collision or road violation)
+use translucent red dashed lines from the same per-anchor safety labels used
+for Safe Ratio. Safe anchors and A2 curves retain their normal colors. The
+legend identifies the A0/A1 highlighting explicitly. Each subplot shows its
+method name in a rectangular label with a translucent method-specific fill.
+Style constants at the top of `visualization.py` control the unsafe-line color
+and opacity, label position in axes fractions, and label fill colors/opacity.
+
+The figure omits Target markers and uses thinner expert lines. Axis names are
+shared across the figure; each row keeps its own tick values in the first
+column because scene limits can differ. Row and column gaps are set in inches
+inside `_finish_anchor_grid`.
+
+A1/A2 panels include zoom insets with selection rectangles and connecting
+lines. Both columns in the same row always use identical zoom limits:
+
+```python
+ANCHOR_INSET_DEFAULTS = {
+    'enabled': True,
+    'bounds': (0.055, 0.15, 0.48, 0.48),  # left, bottom, width, height; axes fractions
+}
+ANCHOR_INSET_ROW_LIMITS = {
+    0: {'xlim': None, 'ylim': None},  # first row; None = automatic
+    1: {'xlim': None, 'ylim': None},
+    2: {'xlim': None, 'ylim': None},
+}
+```
+
+For example, set row `0` to `{'xlim': (40, 85), 'ylim': (-3, 12)}` to apply that
+range in metres to both A1/A2 panels. Change individual inset positions/sizes
+with `ANCHOR_INSET_OVERRIDES = {(0, 'A1'): {'bounds': (0.03, 0.08, 0.50, 0.50)}}`.
+Set `enabled` to `False` globally or in an override to hide insets. Insets
+reuse the plotted trajectories and safety labels without additional evaluation.
+
+## Diffusion planning performance (4 metrics)
 
 5. **Planning minADE (m) ↓**: minimum ADE among valid diffusion-generated
    8-point K2 execution trajectories.
