@@ -49,7 +49,8 @@ def main(argv=None):
         prepare_split_cache(
             dataset_root, split, cfg, cache_root, rebuild=args.rebuild_cache
         )
-    print(f"[A2-cache] ready: {cache_root}")
+    method = "A3" if cfg.get("trajectory_model") == "koopman_k2" else "A2"
+    print(f"[{method}-cache] ready: {cache_root}")
 
 
 if __name__ == "__main__":

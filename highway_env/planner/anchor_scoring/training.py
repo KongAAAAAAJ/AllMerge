@@ -149,6 +149,7 @@ def train(args):
     """Train, resume, evaluate or prepare A2 caches from parsed entry arguments."""
 
     cfg = load_scorer_config(args.config)
+    method = "A3" if cfg.get("trajectory_model") == "koopman_k2" else "A2"
     candidate_builder = AdaptiveCandidateBuilder(cfg.get("candidate_generation"))
     cfg['num_selected'] = _resolve_num_selected(cfg)
     cfg['top_r'] = max(cfg['num_selected'], int(round(
@@ -195,12 +196,13 @@ def train(args):
     if not args.evaluate_only:
         needed_splits.insert(0, cfg.get("train_split", "train"))
     cache_dirs = {}
+    cache_manifests = {}
     for split in needed_splits:
-        cache_dirs[split], _ = prepare_split_cache(
+        cache_dirs[split], cache_manifests[split] = prepare_split_cache(
             dataset_root, split, cfg, cache_root, rebuild=args.rebuild_cache
         )
     if args.prepare_cache_only:
-        print("[A2-cache] preprocessing completed; training was not started.")
+        print(f"[{method}-cache] preprocessing completed; training was not started.")
         return
 
     train_loader = None
@@ -236,6 +238,11 @@ def train(args):
             raise ValueError("Incompatible checkpoint")
         model.load_state_dict(saved["model_state"], strict=True)
 
+    if cfg.get('trajectory_model') == 'koopman_k2' and (args.resume or args.checkpoint):
+        previous = saved_resume if args.resume else saved
+        if (previous['trajectory_model'] != 'koopman_k2' or previous['k2_sha256'] !=
+                cache_manifests[needed_splits[0]]['fingerprint_payload']['k2_sha256']):
+            raise ValueError('A3 scorer checkpoint uses different trajectory model or K2')
     if args.evaluate_only:
         metrics = run_epoch(
             model, val_loader, cfg, device, max_batches=args.max_batches, epoch=0
@@ -291,9 +298,14 @@ def train(args):
             "optimizer_state_dict": optimizer.state_dict(),
             "best_val_loss": min(best, float(val_metrics["loss"])),
             "history": history,
-            "training_pipeline": "TRACE_A2_SCORER_TRAINING_V3_SHARED_POOL",
+            "training_pipeline": f"TRACE_{method}_SCORER_TRAINING_V3_SHARED_POOL",
             "road_definition": "raw lane-edge polygon union; center-point checks",
         }
+        if cfg.get('trajectory_model') == 'koopman_k2':
+            ckpt.update(trajectory_model='koopman_k2',
+                        k2_sha256=cache_manifests[needed_splits[0]]['fingerprint_payload']['k2_sha256'],
+                        cache_fingerprints={split: manifest['fingerprint']
+                                            for split, manifest in cache_manifests.items()})
         torch.save(ckpt, output_dir / "last.pt")
         if val_metrics["loss"] < best:
             best = float(val_metrics["loss"])
@@ -302,7 +314,7 @@ def train(args):
         _save_history(output_dir / "history.csv", history)
 
         print(
-            f"[A2] epoch={epoch}/{epochs} "
+            f"[{method}] epoch={epoch}/{epochs} "
             f"train_CE={train_metrics['loss']:.5f} "
             f"val_CE={val_metrics['loss']:.5f} "
             f"val_safe={val_metrics['safe_ratio']:.3f} "
@@ -315,4 +327,4 @@ def train(args):
     (output_dir / "resolved_config.yaml").write_text(
         yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False), encoding="utf-8"
     )
-    print(f"[A2] best scorer: {output_dir / 'best.pt'}")
+    print(f"[{method}] best scorer: {output_dir / 'best.pt'}")

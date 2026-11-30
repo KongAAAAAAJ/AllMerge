@@ -282,7 +282,7 @@ def test_planning_pass_uses_raw_k2_and_never_invokes_jtp(monkeypatch):
         def eval(self):
             return self
 
-        def _prepare_anchors(self, features):
+        def _prepare_anchors(self, features, context=None):
             calls['prepare'] += 1
             # Online A1 consumes raw geometry without returning it.
             return dict(

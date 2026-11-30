@@ -256,18 +256,18 @@ class ControlDiffusionRuntime:
             result["a1_valid_counts"] = np.asarray(
                 anchor_manager.last_valid_counts, dtype=np.int16
             )
-        if anchor_kind == "a2":
-            result["a2_candidate_count"] = np.asarray(
+        if anchor_kind in ("a2", "a3"):
+            result[f"{anchor_kind}_candidate_count"] = np.asarray(
                 int(anchor_manager.builder.num_candidates), dtype=np.int16
             )
-            result["a2_selection_latency_ms"] = np.asarray(
+            result[f"{anchor_kind}_selection_latency_ms"] = np.asarray(
                 float(anchor_manager.last_latency_ms), dtype=np.float32
             )
-            result["a2_valid_candidate_counts"] = np.asarray(
+            result[f"{anchor_kind}_valid_candidate_counts"] = np.asarray(
                 anchor_manager.last_valid_counts, dtype=np.int16
             )
-            result["a2_scores"] = anchor_manager.last_scores.detach().cpu().numpy()
-            result["a2_selected_indices"] = (
+            result[f"{anchor_kind}_scores"] = anchor_manager.last_scores.detach().cpu().numpy()
+            result[f"{anchor_kind}_selected_indices"] = (
                 anchor_manager.last_selected_indices.detach().cpu().numpy()
             )
         return result

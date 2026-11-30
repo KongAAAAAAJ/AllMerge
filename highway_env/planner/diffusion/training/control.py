@@ -41,7 +41,7 @@ SAFETY_ARCHITECTURE = 'TRACE_control_diffusion_safety_v1'
 
 def unpack(batch, device):
     features, targets = batch[:2]
-    features = {key: value if key.startswith("a2_candidate_") else value.to(device, non_blocking=True)
+    features = {key: value if key.startswith(("a2_candidate_", "a3_candidate_")) else value.to(device, non_blocking=True)
                 for key, value in features.items()}
     context = {
         key: value.to(device, non_blocking=True)
@@ -57,13 +57,17 @@ def unpack(batch, device):
 
 
 def _make_loader(dataset_root, split, batch_size, workers, max_samples, shuffle,
-                 include_platoon_reference=False, anchor_cache_dir=None, candidate_config=None, trajectory_source='polynomial'):
+                 include_platoon_reference=False, anchor_cache_dir=None, candidate_config=None, trajectory_source='polynomial', dynamics_cache=None):
     dataset = RawExpertDataset(
         Path(dataset_root), split=split,
         max_samples=(int(max_samples) if max_samples else None),
         include_platoon_reference=include_platoon_reference, trajectory_source=trajectory_source,
     )
-    if anchor_cache_dir is not None:
+    if dynamics_cache is not None:
+        from highway_env.planner.anchor_scoring.training_data import CachedDynamicsCandidateDataset
+        directory, k2_sha256 = dynamics_cache
+        dataset = CachedDynamicsCandidateDataset(dataset, directory, candidate_config, k2_sha256)
+    elif anchor_cache_dir is not None:
         from highway_env.planner.candidate_cache import CachedCandidateDataset
         dataset = CachedCandidateDataset(dataset, anchor_cache_dir, split, candidate_config)
     return DataLoader(
@@ -224,7 +228,18 @@ def train(cfg, *, root, output_dir, train_split=None, val_split=None,
     batch_size = int(training_cfg.get('batch_size', 8))
     workers = int(training_cfg.get('num_workers', 0))
     candidate_config = None
-    if anchor_cache_dir is not None:
+    dynamics_caches = {}
+    if cfg['anchors']['strategy'] == 'a3':
+        manager = model.anchor_manager
+        manager.validate_execution()
+        candidate_config = manager.builder.resolved_config
+        if anchor_cache_dir is None:
+            raise ValueError('A3 training requires --anchor-cache-dir pointing to the scorer cache root')
+        for split in (train_split or training_cfg.get('train_split', 'train'),
+                      val_split or training_cfg.get('val_split', 'val')):
+            dynamics_caches[split] = (Path(anchor_cache_dir) / manager.cache_fingerprints[split] / split,
+                                      manager.k2_sha256)
+    elif anchor_cache_dir is not None:
         kind = model.anchor_manager.runtime_kind
         if kind == 'a1':
             candidate_config = model.anchor_manager.builder.candidate_builder.resolved_config
@@ -237,12 +252,14 @@ def train(cfg, *, root, output_dir, train_split=None, val_split=None,
         batch_size, workers, limit_samples, True, include_platoon_reference=True,
         anchor_cache_dir=anchor_cache_dir, candidate_config=candidate_config,
         trajectory_source=training_cfg.get("trajectory_source", "polynomial"),
+        **({"dynamics_cache": dynamics_caches[train_split or training_cfg.get("train_split", "train")]} if dynamics_caches else {}),
     )
     val_loader = _make_loader(
         root, val_split or training_cfg.get('val_split', 'val'),
         batch_size, workers, limit_samples, False, include_platoon_reference=True,
         anchor_cache_dir=anchor_cache_dir, candidate_config=candidate_config,
         trajectory_source=training_cfg.get("trajectory_source", "polynomial"),
+        **({"dynamics_cache": dynamics_caches[val_split or training_cfg.get("val_split", "val")]} if dynamics_caches else {}),
     )
 
     from highway_env.planner.diffusion.common.execution import K2_CONTEXT
@@ -364,6 +381,8 @@ def load_control_checkpoint(checkpoint, device='cpu'):
         anchors_config=payload.get('anchors_config'),
     )
     model.load_state_dict(payload['model_state'], strict=True)
+    if model.anchor_manager.runtime_kind == 'a3':
+        model.anchor_manager.validate_execution()
     return model.to(device).eval(), payload
 
 

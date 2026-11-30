@@ -14,7 +14,7 @@ UNSAFE_ANCHOR_COLOR = '#d62728'
 UNSAFE_ANCHOR_ALPHA = 0.45
 METHOD_LABEL_POSITION = (0.025, 0.94)  # Axes fractions: left, bottom.
 METHOD_LABEL_ALPHA = 0.55
-METHOD_LABEL_COLORS = {'A0': '#EAD8C4', 'A1': '#CCDDE8', 'A2': '#D4E5D5'}
+METHOD_LABEL_COLORS = {'A0': '#EAD8C4', 'A1': '#CCDDE8', 'A2': '#D4E5D5', 'A3': '#D9D5EB'}
 ANCHOR_INSET_DEFAULTS = {
     'enabled': True,
     'bounds': (0.055, 0.15, 0.48, 0.48),  # left, bottom, width, height; axes fractions
@@ -27,7 +27,7 @@ ANCHOR_INSET_ROW_LIMITS = {
 }
 # Example: (0, 'A1'): {'bounds': (0.03, 0.08, 0.50, 0.50)}
 ANCHOR_INSET_OVERRIDES = {}
-_METHODS = (("A0", "Fixed Anchors"), ("A1", "Dynamic Anchors"), ("A2", "Ours"))
+_METHODS = (("A0", "Fixed Anchors"), ("A1", "Dynamic Anchors"), ("A2", "Kinematic Adaptive"), ("A3", "Dynamics-aware Adaptive"))
 
 
 def _draw_vehicle(ax, x, y, heading, length, width, color, label=None):
@@ -88,7 +88,7 @@ def _draw_anchor_curves(ax, item, method):
     xy = np.asarray(item['anchors_xy'])
     valid = np.asarray(item.get('valid', np.ones(len(xy), dtype=bool)), dtype=bool)
     hard_safe = np.ones(len(xy), dtype=bool)
-    if method in ('A0', 'A1'):
+    if method in ('A0', 'A1', 'A2', 'A3'):
         if 'hard_safe' not in item:
             raise ValueError(f'{method} figure requires per-anchor hard_safe labels')
         hard_safe = np.asarray(item['hard_safe'], dtype=bool)
@@ -99,7 +99,7 @@ def _draw_anchor_curves(ax, item, method):
     for index in np.flatnonzero(valid):
         trajectory = xy[index]
         unsafe = not hard_safe[index]
-        label = 'Unsafe anchors (A0/A1)' if unsafe else 'Anchor trajectories'
+        label = 'Unsafe anchors' if unsafe else 'Anchor trajectories'
         ax.plot(np.r_[0.0, trajectory[:, 0]], np.r_[0.0, trajectory[:, 1]],
                 color=UNSAFE_ANCHOR_COLOR if unsafe else colors[index % len(colors)],
                 linestyle='--' if unsafe else '-', linewidth=1.0,
@@ -110,7 +110,7 @@ def _draw_anchor_curves(ax, item, method):
 
 def _anchor_inset_limits(scene, row):
     trajectories = []
-    for method in ('A1', 'A2'):
+    for method in ('A1', 'A2', 'A3'):
         if method in scene:
             item = scene[method]
             xy = np.asarray(item['anchors_xy'])
@@ -158,7 +158,7 @@ def _add_anchor_insets(grid, scenes, methods):
         if limits is None:
             continue
         for col, (method, _) in enumerate(methods):
-            if method not in ('A1', 'A2'):
+            if method not in ('A1', 'A2', 'A3'):
                 continue
             settings = {**ANCHOR_INSET_DEFAULTS, **ANCHOR_INSET_OVERRIDES.get((row, method), {})}
             if not settings['enabled']:
@@ -320,6 +320,15 @@ def draw_diffusion_planning(path: Path, scenes, *, scene_labels):
                 ax.plot(np.r_[0.0, trajectory[:, 0]], np.r_[0.0, trajectory[:, 1]],
                         color="#f2a541", linewidth=0.85, alpha=0.36,
                         label="Diffusion candidates" if index == 0 else None)
+
+            if 'planning_comparison' in item:
+                comparison = item['planning_comparison']
+                scores = ', '.join(f"{score:.2f}" for score in comparison['top_scores'])
+                ax.text(0.98, 0.02,
+                        f"Common top-3: {scores}\nSafe modes: {comparison['safe_count']} | "
+                        f"Top-3 diversity: {comparison['top3_diversity_m']:.2f} m",
+                        transform=ax.transAxes, ha='right', va='bottom', fontsize=7,
+                        bbox={'facecolor': 'white', 'alpha': 0.8, 'edgecolor': 'none'})
 
             raw = np.asarray(item["selected_raw_xy"])
             ax.plot(np.r_[0.0, raw[:, 0]], np.r_[0.0, raw[:, 1]],

@@ -1,0 +1,8 @@
+# Same A2 scorer policy, labels evaluated on K2-propagated candidates.
+extends: a2_scorer.yaml
+trajectory_model: koopman_k2
+dataset_root: outputs/expert_dataset/expert_trucksim_dual_100k
+output_dir: outputs/anchor_ablation/ckpt/A3_anchors
+cache_dir: outputs/anchor_ablation/cache_A3
+# K2 is loaded from this planner configuration; only observed context is used.
+diffusion_config: configs/train/ablation/diffusion_a3_dynamic.yaml

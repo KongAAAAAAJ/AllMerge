@@ -10,8 +10,8 @@ python evaluation/ablation/run_anchor.py ^
   --checkpoint-a1 outputs/anchor_ablation/diffusion_ckpt/dual/A1_anchor_assignment_new/best_through_epoch_0045.pt ^
   --checkpoint-a2 outputs/anchor_ablation/diffusion_ckpt/dual/A2_anchor_assignment_new/best_through_epoch_0045.pt ^
   --jtp-config configs/projection/jtp.yaml ^
-  --num-workers 0 ^
-  --allow-trajectory-source-mismatch
+  --num-workers 0
+  <!-- --allow-trajectory-source-mismatch -->
 
   --stage anchors 前四项指标      --stage feasibility Planning minADE 和 Pre-proj. Feas.      --stage all 六项指标；不执行迭代投影，Proj. Corr. 为 --
 

@@ -12,6 +12,13 @@ def resolve_a2_config(config):
     policy = load_yaml_config(resolve_repo_file(path)).get('a2')
     if not isinstance(policy, dict):
         raise ValueError('A2 anchor config must contain an a2 mapping')
+    # A2 YAML stores shared candidate-generation/selection policy. A scorer
+    # SHA256 identifies one concrete checkpoint artifact and must come from the
+    # explicit planner/checkpoint config, never from this shared policy file.
+    # Otherwise a stale A2/A3 digest can be inherited when the scorer path is
+    # intentionally changed for a new experiment.
+    policy = dict(policy)
+    policy.pop('scorer_checkpoint_sha256', None)
     return {**policy, **settings}
 
 

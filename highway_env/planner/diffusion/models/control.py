@@ -137,14 +137,15 @@ class ControlDiffusionPlanner(nn.Module):
         )
         self.anchors_config = dict(anchors_config or {'strategy': 'a1'})
         anchor_strategy = self.anchors_config.get('strategy', 'a1')
-        if anchor_strategy not in ('adaptive', 'fixed', 'a0', 'a1', 'a2'):
-            raise ValueError('Control anchor strategy must be a0/fixed, a1 or a2/adaptive')
+        if anchor_strategy not in ('adaptive', 'fixed', 'a0', 'a1', 'a2', 'a3'):
+            raise ValueError('Control anchor strategy must be a0/fixed, a1, a2/adaptive or a3')
         self.anchors_config["num_selected"] = int(self.scene_config.num_modes)
         self.anchor_manager = None
-        if anchor_strategy in ('adaptive', 'a2'):
+        if anchor_strategy in ('adaptive', 'a2', 'a3'):
             from highway_env.planner.anchor_scoring.manager import AdaptiveAnchorManager
             self.anchor_manager = AdaptiveAnchorManager(
-                self.anchors_config, num_selected=self.scene_config.num_modes
+                self.anchors_config, num_selected=self.scene_config.num_modes,
+                vehicle_model=self.vehicle_model
             )
             self.anchors_config = dict(self.anchor_manager.config)
         elif anchor_strategy in ('fixed', 'a0'):
@@ -215,9 +216,11 @@ class ControlDiffusionPlanner(nn.Module):
                 setattr(self.adapter, attr, val.to(device))
         return self.scene_encoder(features)
 
-    def _prepare_anchors(self, features):
+    def _prepare_anchors(self, features, context=None):
         """Generate current-scene anchors and retain road geometry for scoring."""
-        prepared = self.anchor_manager.select(features)
+        prepared = (self.anchor_manager.select(features, context)
+                    if self.anchor_manager.runtime_kind == 'a3'
+                    else self.anchor_manager.select(features))
         for key in (
             'road_lane_geometry', 'road_lane_point_mask', 'road_lane_mask',
             'road_lane_connections', 'road_current_lane_slot', 'road_target_lane_slot',
@@ -553,7 +556,7 @@ class ControlDiffusionPlanner(nn.Module):
                 'road_lane_connections', 'road_current_lane_slot', 'road_target_lane_slot',
             )
         }
-        features = self._prepare_anchors(features)
+        features = self._prepare_anchors(features, context)
         controls_all = self._sample_controls(features, generator=generator)
         pred = self._all_predictions(controls_all, features, context)
         poses_all, speeds_all = pred['poses'], pred['speeds']
@@ -723,7 +726,7 @@ class ControlDiffusionPlanner(nn.Module):
                 'road_lane_connections', 'road_current_lane_slot', 'road_target_lane_slot',
             )
         }
-        features = self._prepare_anchors(features)
+        features = self._prepare_anchors(features, context)
         controls_all = self._sample_controls(features, generator=generator)
         pred = self._all_predictions(controls_all, features, context)
         poses_all, speeds_all = pred['poses'], pred['speeds']
@@ -876,7 +879,7 @@ class ControlDiffusionPlanner(nn.Module):
     def infer_multimodal(self, features, generator: Optional[torch.Generator] = None,
                          num_steps: Optional[int] = None, context=None, *, anchors_prepared=False):
         cfg = self.ctrl_cfg
-        features = features if anchors_prepared else self._prepare_anchors(features)
+        features = features if anchors_prepared else self._prepare_anchors(features, context)
         controls_all = self._sample_controls(features, generator=generator,
                                              num_steps=num_steps)
         pred = self._all_predictions(controls_all, features, context)

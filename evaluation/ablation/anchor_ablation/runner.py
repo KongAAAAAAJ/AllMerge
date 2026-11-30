@@ -114,7 +114,7 @@ def _load_models(checkpoints: Mapping[str, Path], device: torch.device,
     """Load requested methods and validate shared architecture, K, and K2 weights."""
     from highway_env.planner.diffusion.training.control import load_control_checkpoint
 
-    expected = {"A0": ("fixed", "a0"), "A1": ("a1",), "A2": ("adaptive", "a2")}
+    expected = {"A0": ("fixed", "a0"), "A1": ("a1",), "A2": ("adaptive", "a2"), "A3": ("a3",)}
     models, checkpoint_info = {}, {}
     reference_signature = None
     reference_k2_hash = None
@@ -122,7 +122,14 @@ def _load_models(checkpoints: Mapping[str, Path], device: torch.device,
         path = resolve_repo_file(checkpoint)
         if not path.is_file():
             raise FileNotFoundError(f"{method} diffusion checkpoint not found: {path}")
-        model, payload = load_control_checkpoint(path, device="cpu")
+        try:
+            model, payload = load_control_checkpoint(path, device="cpu")
+        except Exception as exc:
+            raise RuntimeError(
+                f"Failed to load {method} diffusion checkpoint {path}. "
+                f"Check its anchors_config.scorer_checkpoint provenance. "
+                f"Original error: {exc}"
+            ) from exc
         source_mismatch = payload['trajectory_source'] != trajectory_source
         if source_mismatch:
             message = (f"{method} checkpoint trajectory_source={payload['trajectory_source']!r} "
@@ -184,7 +191,7 @@ def _load_models(checkpoints: Mapping[str, Path], device: torch.device,
         if reference_k2_hash is None:
             reference_k2_hash = k2_hash
         elif k2_hash != reference_k2_hash:
-            raise ValueError("Selected A0/A1/A2 checkpoints use different frozen K2 weights")
+            raise ValueError("Selected A0/A1/A2/A3 checkpoints use different frozen K2 weights")
 
         model.to(device).eval()
         models[method] = model
@@ -361,7 +368,8 @@ def _anchor_pass(method, model, loader, device, teacher_cfg, expected_count, fig
         for batch_index, (features_cpu, targets_cpu, metadata) in enumerate(loader, start=1):
             features = _features_to_device(features_cpu, device)
             expert_xy = targets_cpu["trajectory"].to(device)
-            prepared = model._prepare_anchors(features)
+            context = _context_to_device(targets_cpu, device) if method == "A3" else None
+            prepared = model._prepare_anchors(features, context)
             xy = prepared["coarse_trajectories"]
             controls = prepared["coarse_controls"]
             valid = geometry_valid_mask(_strategy(model), prepared, targets_cpu, xy)
@@ -496,7 +504,7 @@ def _expert_pass(loader, vehicle_cfg, planning_safety_cfg, cr_windows):
 
 
 def _planning_seed_pass(method, model, loader, device, seed,
-                        vehicle_cfg, planning_safety_cfg, figure_metas, cr_windows):
+                        vehicle_cfg, planning_safety_cfg, figure_metas, cr_windows, teacher_cfg=None):
     """Evaluate planning metrics on the selected raw K2 trajectory, before JTP."""
     generator = torch.Generator(device=device)
     generator.manual_seed(int(seed))
@@ -510,7 +518,7 @@ def _planning_seed_pass(method, model, loader, device, seed,
             features = _features_to_device(features_cpu, device)
             context = _context_to_device(targets_cpu, device)
             expert_xy = targets_cpu["trajectory"].to(device)
-            prepared = model._prepare_anchors(features)
+            prepared = model._prepare_anchors(features, context)
             controls_all = model._sample_controls(prepared, generator=generator)
             prediction = model._all_predictions(controls_all, prepared, context)
             poses_all = prediction["poses"]
@@ -530,6 +538,15 @@ def _planning_seed_pass(method, model, loader, device, seed,
                 _strategy(model), prepared, targets_cpu, prepared["coarse_trajectories"]
             )
             planning_minade = compute_planning_minade(candidate_xy, expert_xy, valid_modes)
+            if teacher_cfg is not None:
+                anchor_xy = model._all_predictions(prepared['coarse_controls'], prepared, context)['poses'][:, :, 5::5, :2]
+                raw_safe = anchor_safety_cost(features, prepared['coarse_trajectories'], valid=valid_modes, **teacher_cfg)['hard_safe']
+                anchor_safe = anchor_safety_cost(features, anchor_xy, valid=valid_modes, **teacher_cfg)['hard_safe']
+                generated_safe = anchor_safety_cost(features, candidate_xy, valid=valid_modes, **teacher_cfg)['hard_safe']
+                unsafe = valid_modes & ~anchor_safe
+                diagnostic_counts = torch.stack((valid_modes.sum(1), raw_safe.sum(1), anchor_safe.sum(1),
+                    generated_safe.sum(1), (anchor_safe & generated_safe).sum(1),
+                    (unsafe & generated_safe).sum(1), generated_safe[sample_indices, selected].long()), dim=1).cpu().tolist()
 
             for index, meta in enumerate(metadata):
                 key = (
@@ -543,6 +560,10 @@ def _planning_seed_pass(method, model, loader, device, seed,
                 record = _trajectory_safety_record(
                     method, int(seed), meta, features_np, raw_local, pose0,
                     float(planning_minade[index].cpu()), vehicle_cfg, planning_safety_cfg, cr_windows)
+                if teacher_cfg is not None:
+                    record.update(dict(zip(('propagation_valid_count', 'raw_anchor_safe_count',
+                        'k2_anchor_safe_count', 'generated_safe_count', 'retained_safe_count',
+                        'recovered_safe_count', 'selected_teacher_safe'), diagnostic_counts[index])))
                 rows.append(record)
                 now = time.perf_counter()
                 if len(rows) == 1 or now - last_progress >= 10 or len(rows) == len(loader.dataset):
@@ -563,6 +584,14 @@ def _planning_seed_pass(method, model, loader, device, seed,
                         "diffusion_candidates": candidate_xy[index].detach().cpu().numpy(),
                         "diffusion_valid": valid_modes[index].detach().cpu().numpy(),
                         "selected_raw_xy": raw_local_sampled,
+                        "selected_mode": int(selected[index].cpu()),
+                        "candidate_safe": selection['candidate_safe_mask'][index].cpu().numpy(),
+                        "fuel": selection['candidate_fuel_total'][index].cpu().numpy(),
+                        "progress": selection['candidate_progress_m'][index].cpu().numpy(),
+                        "efficiency_weights": (
+                            float(model.loss_config['candidate_scoring'].get('efficiency', {}).get('fuel_weight', 1.0))
+                            if model.vehicle_model.kind == 'koopman_k2' else 0.0,
+                            float(model.loss_config['candidate_scoring'].get('efficiency', {}).get('progress_weight', 1.0))),
                     }
     if not rows:
         raise RuntimeError(f"{method} diffusion planning-safety evaluation produced no samples")
@@ -616,7 +645,7 @@ def _parse_seeds(text: str) -> list[int]:
 
 def run(args=None):
     parser = argparse.ArgumentParser(
-        description="TRACE A0/A1/A2 Adaptive Anchor Ablation (anchors / planning / all)"
+        description="TRACE A0/A1/A2/A3 Adaptive Anchor Ablation (anchors / planning / all)"
     )
     parser.add_argument("--config", default="configs/evaluation/anchor_ablation.yaml")
     parser.add_argument(
@@ -628,11 +657,14 @@ def run(args=None):
     parser.add_argument("--checkpoint-a0")
     parser.add_argument("--checkpoint-a1")
     parser.add_argument("--checkpoint-a2")
+    parser.add_argument("--checkpoint-a3")
     parser.add_argument("--stage", choices=("anchors", "feasibility", "all"), default=None,
                         help="feasibility is the legacy stage name for the four planning metrics")
-    parser.add_argument("--methods", nargs="+", choices=("A0", "A1", "A2"), default=None)
+    parser.add_argument("--methods", nargs="+", choices=("A0", "A1", "A2", "A3"), default=None)
     parser.add_argument("--a0-bank", default=None)
     parser.add_argument("--a2-scorer", default=None)
+    parser.add_argument("--a3-scorer", default=None)
+    parser.add_argument("--a3-scorer-config", default="configs/train/a3_scorer.yaml")
     parser.add_argument("--scorer-config", default="configs/train/a2_scorer.yaml")
     parser.add_argument("--dataset-root", default=None)
     parser.add_argument("--split", choices=("train", "val", "test"), default=None)
@@ -696,8 +728,8 @@ def run(args=None):
     methods = parsed.methods or cfg.get("methods", ["A0", "A1", "A2"])
     if not methods or len(set(methods)) != len(methods):
         parser.error("--methods must contain one or more unique methods")
-    if any(method not in ("A0", "A1", "A2") for method in methods):
-        parser.error("methods must be selected from A0/A1/A2")
+    if any(method not in ("A0", "A1", "A2", "A3") for method in methods):
+        parser.error("methods must be selected from A0/A1/A2/A3")
 
     checkpoint_paths = {}
     if stage != "anchors":
@@ -774,6 +806,7 @@ def run(args=None):
             bank_path=parsed.a0_bank,
             scorer_path=parsed.a2_scorer,
             scorer_config=parsed.scorer_config,
+            a3_scorer_path=parsed.a3_scorer, a3_scorer_config=parsed.a3_scorer_config,
             diffusion_config=str(diffusion_config_path),
             device=device,
         )
@@ -794,15 +827,19 @@ def run(args=None):
                 model.anchors_config, device=device, num_selected=num_modes)
             checkpoint_info["A2"]["scorer_override"] = str(resolve_repo_file(parsed.a2_scorer))
             checkpoint_info["A2"]["diffusion_retrained"] = False
-        if stage == "all" and "A2" in models:
-            teacher_cfg, scorer_path = _teacher_config_from_a2(models["A2"])
-        elif stage == "all":
+        if 'A3' in models and parsed.a3_scorer:
+            raise ValueError('A3 planning must use the scorer recorded in its diffusion checkpoint')
+        scored = [method for method in ('A2', 'A3') if method in models]
+        if scored:
+            teacher_cfg, scorer_path = _teacher_config_from_a2(models[scored[0]])
+            for method in scored[1:]:
+                if _teacher_config_from_a2(models[method])[0] != teacher_cfg:
+                    raise ValueError('A2/A3 safety teacher configurations differ')
+        else:
             scorer_cfg_path = resolve_repo_file(parsed.scorer_config)
             from highway_env.planner.anchor_scoring.config import load_scorer_config
             scorer_cfg = load_scorer_config(scorer_cfg_path)
             teacher_cfg = scorer_cfg["teacher"]
-        else:
-            teacher_cfg = None
         for method, model in models.items():
             source_info[method] = {
                 "strategy": _strategy(model),
@@ -812,6 +849,16 @@ def run(args=None):
                 source_info[method]["fixed_anchor_metadata"] = getattr(
                     model.anchor_manager, "metadata", {}
                 )
+
+    if {'A2', 'A3'} <= set(models):
+        a2, a3 = (models[m].manager if stage == 'anchors' else models[m].anchor_manager
+                  for m in ('A2', 'A3'))
+        def policy(manager):
+            return (manager.builder.resolved_config, manager.num_selected, manager.top_r,
+                    float(manager.config.get('trajectory_weight', 1.0)),
+                    float(manager.config.get('control_weight', 1.0)), manager.scorer.config)
+        if policy(a2) != policy(a3):
+            raise ValueError('A2/A3 must share candidate generation, scorer architecture and selection parameters')
 
     if stage == "anchors":
         from data_pipeline.raw_expert_dataset import RawExpertDataset
@@ -830,7 +877,7 @@ def run(args=None):
                 device=device, batch_size=batch_size, num_workers=workers,
             )
             data_manifest.update(a1_filter_manifest)
-        data_manifest["anchor_generation"] = "online A0/A1/A2 generation from current raw scene features"
+        data_manifest["anchor_generation"] = "online A0/A1/A2/A3 generation from current raw scene features"
     else:
         subset, data_manifest = build_complete_frame_subset(
             dataset_root, split, num_frames=0 if 'A1' in methods else num_frames,
@@ -841,13 +888,13 @@ def run(args=None):
                 prepare_anchors=models['A1']._prepare_anchors, device=device,
                 batch_size=batch_size, num_workers=workers)
             data_manifest.update(a1_manifest)
-        data_manifest['anchor_generation'] = 'raw scenes; shared online A1AnchorBuilder; synchronized frame filter'
+        data_manifest['anchor_generation'] = 'raw scenes; shared control candidate sampling; synchronized frame filter'
 
     loader = make_loader(subset, batch_size=batch_size, num_workers=workers)
     cr_windows = (_cr_frame_windows(loader, float(vehicle_cfg['execution']['dt_s']), trajectory_source)
                   if stage != 'anchors' else {})
     all_metadata = read_subset_metadata(subset)
-    rank_figure_safety = 'A1' in methods and 'A2' in methods
+    rank_figure_safety = 'A3' not in methods and 'A1' in methods and 'A2' in methods
     figure_selection = {'strategy': 'random distinct frames', 'candidate_samples': 0}
     if rank_figure_safety and stage != 'feasibility':
         figure_metas = sample_figure_candidates(
@@ -891,6 +938,7 @@ def run(args=None):
                     method, model, loader, device, seed,
                     vehicle_cfg, planning_safety_cfg,
                     figure_metas if seed_index == 0 else [], cr_windows,
+                    teacher_cfg=teacher_cfg if "A3" in methods else None,
                 )
                 _apply_synchronized_intertruck(method_rows, vehicle_cfg, planning_safety_cfg)
                 planning_rows.extend(method_rows)
@@ -907,10 +955,14 @@ def run(args=None):
 
     if stage != "feasibility":
         if rank_figure_safety:
-            figure_metas, ranking = select_safety_improvement_scenes(anchor_figures, count=figure_count)
+            figure_metas, ranking = select_safety_improvement_scenes(
+                anchor_figures, count=figure_count,
+                planning_payloads=planning_figures if stage == 'all' else None)
             figure_selection.update({
-                'strategy': 'A2 advantage examples: descending A1-minus-A2 unsafe anchor count; '
-                            'road then collision reduction break ties; prefer distinct episodes and unique frames',
+                'strategy': ('A2 anchor safety improvement tier, safe selected planning trajectory and three safe modes, '
+                             'common-score Top-3 and diversity advantage; unique frames'
+                             if stage == 'all' else 'descending A1-minus-A2 unsafe anchor count; unique frames'),
+                'planning_score_protocol': 'pooled valid candidates per scene; A2 fuel/progress weights; safe Top-3',
                 'candidate_samples_requested': figure_candidates,
                 'candidate_seed': figure_seed,
                 'quantitative_sample_selection_changed': False,
@@ -925,9 +977,6 @@ def run(args=None):
                           f"A2={row['A2']['unsafe_count']} reduction={row['unsafe_anchor_reduction']}", flush=True)
             if len(figure_metas) < figure_count:
                 print(f'[ANCHOR FIGURE] Only {len(figure_metas)} distinct frames available.', flush=True)
-            if any(row['selected'] and row['unsafe_anchor_reduction'] <= 0 for row in ranking):
-                print('[ANCHOR FIGURE] Some selected scenes do not show a positive A2 safety gap; '
-                      'increase the candidate pool or evaluation sample count for more examples.', flush=True)
         write_csv(output_dir / "anchor_quality_per_sample.csv", anchor_rows)
         draw_anchor_ablation(
             output_dir / "anchor_ablation.pdf",
@@ -944,6 +993,26 @@ def run(args=None):
                           for i, key in enumerate(figure_metas)],
         )
 
+    if 'A3' in methods and stage != 'anchors':
+        propagation = []
+        for method in methods:
+            records = [row for row in planning_rows if row['method'] == method]
+            counts = {key: sum(row[key] for row in records) for key in (
+                'propagation_valid_count', 'raw_anchor_safe_count', 'k2_anchor_safe_count',
+                'generated_safe_count', 'retained_safe_count', 'recovered_safe_count', 'selected_teacher_safe')}
+            total, safe = counts['propagation_valid_count'], counts['k2_anchor_safe_count']
+            ratio = lambda n, d: 100.0 * n / d if d else None
+            propagation.append({'method': method, **counts,
+                'raw_anchor_safe_pct': ratio(counts['raw_anchor_safe_count'], total),
+                'k2_anchor_safe_pct': ratio(safe, total),
+                'generated_safe_pct': ratio(counts['generated_safe_count'], total),
+                'safety_retention_pct': ratio(counts['retained_safe_count'], safe),
+                'safety_recovery_pct': ratio(counts['recovered_safe_count'], total - safe),
+                'selected_teacher_safe_pct': ratio(counts['selected_teacher_safe'], len(records))})
+        write_csv(output_dir / 'safety_propagation_summary.csv', propagation)
+        write_json(output_dir / 'safety_propagation_summary.json', {
+            'teacher': teacher_cfg, 'sampling': '8 future XY points at 0.5 s; same CV/road teacher for every stage',
+            'aggregation': 'pooled valid candidate counts over matched samples and seeds', 'methods': propagation})
     write_csv(output_dir / "anchor_ablation_summary.csv", summary)
     write_latex_table(output_dir / "anchor_ablation_table.tex", summary)
 
@@ -983,7 +1052,8 @@ def run(args=None):
         "methods": {
             "A0": "Fixed anchors generated from the configured fixed control-anchor bank and kinematic rollout",
             "A1": "Dynamic control samples paired with expert data and kinematic propagation",
-            "A2": "Safety scoring, Top-R prescreening, and joint control/trajectory diversity selection",
+            "A2": "Kinematic rollout, safety scoring, Top-R and joint diversity selection",
+            "A3": "Same control pool and safety teacher as A2; frozen K2 rollout before scoring and selection",
         },
         "paper_metrics": [
             "anchor_minade_m", "safe_ratio_pct", "trajectory_diversity_m",

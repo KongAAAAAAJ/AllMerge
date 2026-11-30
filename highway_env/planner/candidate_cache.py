@@ -37,16 +37,19 @@ def source_identity(dataset):
     }
 
 
-def _build_episode_pool(path, rows, candidate_config):
+def _build_episode_pool(path, rows, candidate_config, *, dynamics=False):
     """Each worker reads one episode once; only the parent writes cache arrays."""
     builder = AdaptiveCandidateBuilder(candidate_config)
     with np.load(path, allow_pickle=False) as archive:
-        features = {key: archive[key][rows]
-                    for key in (*RawExpertDataset.FEATURE_KEYS, *RawExpertDataset.ROAD_KEYS)}
-    return features, builder.build_batch(features)
+        keys = (*RawExpertDataset.FEATURE_KEYS, *RawExpertDataset.ROAD_KEYS)
+        if dynamics:
+            keys += RawExpertDataset.CONTEXT_KEYS
+        features = {key: archive[key][rows] for key in keys}
+    pool = builder.build_control_pool(features) if dynamics else builder.build_batch(features)
+    return features, pool
 
 
-def iter_episode_pools(dataset, candidate_config, *, workers=4):
+def iter_episode_pools(dataset, candidate_config, *, workers=4, dynamics=False):
     """Yield (shard, global indices, raw features, pool), at most workers in flight."""
     def tasks():
         offset = 0
@@ -66,7 +69,7 @@ def iter_episode_pools(dataset, candidate_config, *, workers=4):
                 break
             shard, indices, rows = task
             pending[executor.submit(_build_episode_pool, dataset.shard_paths[shard], rows,
-                                    candidate_config)] = (shard, indices)
+                                    candidate_config, dynamics=dynamics)] = (shard, indices)
         while pending:
             future = next(as_completed(pending))
             shard, indices = pending.pop(future)
@@ -77,7 +80,7 @@ def iter_episode_pools(dataset, candidate_config, *, workers=4):
             if task is not None:
                 shard, indices, rows = task
                 pending[executor.submit(_build_episode_pool, dataset.shard_paths[shard], rows,
-                                        candidate_config)] = (shard, indices)
+                                        candidate_config, dynamics=dynamics)] = (shard, indices)
 
 
 def build_cache(dataset_root, cache_root, candidate_config, splits=("train", "val"), *, workers=4):

@@ -121,6 +121,63 @@ def load_candidate_generation_config(config=None) -> dict:
     return resolved
 
 
+def compact_map_features(sample):
+    geometry = np.asarray(sample["road_lane_geometry"], dtype=np.float32)
+    point_mask = np.asarray(sample["road_lane_point_mask"], dtype=bool)
+    lane_mask = np.asarray(sample["road_lane_mask"], dtype=bool)
+    lane_meta = np.asarray(sample["road_lane_meta"], dtype=np.float32)
+    connections = np.asarray(sample["road_lane_connections"], dtype=bool)
+    current_i = int(sample["road_current_lane_slot"])
+    target_i = int(sample["road_target_lane_slot"])
+    lane_count, point_count = geometry.shape[:2]
+    maps = np.zeros((lane_count, point_count, 10), dtype=np.float32)
+    valid = lane_mask.copy()
+
+    for lane_id in np.flatnonzero(lane_mask):
+        keep = point_mask[lane_id]
+        lane = geometry[lane_id, keep]
+        if len(lane) < 2:
+            valid[lane_id] = False
+            continue
+        compact = maps[lane_id]
+        compact[:len(lane), 0:2] = lane[:, 0:2]
+        compact[:len(lane), 2] = np.sin(lane[:, 6])
+        compact[:len(lane), 3] = np.cos(lane[:, 6])
+        compact[:len(lane), 4] = lane[:, 7]
+        compact[:len(lane), 5] = lane_meta[lane_id, 0]
+        compact[:len(lane), 6] = float(lane_id == current_i)
+        compact[:len(lane), 9] = float(lane_id == target_i)
+        # Compact points and repeat the final valid point in padding slots;
+        # otherwise zero padding would create a false segment back to origin.
+        compact[len(lane):] = compact[len(lane) - 1]
+
+    current = geometry[current_i, point_mask[current_i], :2]
+    if len(current) < 2:
+        raise ValueError("Raw road geometry has fewer than two current-lane points")
+    current_origin_idx = int(np.argmin(np.sum(current * current, axis=-1)))
+    current_center = current[current_origin_idx]
+    adjacent = {"left": None, "right": None}
+    for lane_id in np.flatnonzero(lane_mask):
+        if lane_id == current_i or not connections[current_i, lane_id]:
+            continue
+        lane = geometry[lane_id, point_mask[lane_id], :2]
+        if len(lane) < 2:
+            continue
+        nearest = int(np.argmin(np.sum((lane - current_center) ** 2, axis=-1)))
+        lateral = float(lane[nearest, 1] - current_center[1])
+        side = "left" if lateral > 0.5 else "right" if lateral < -0.5 else None
+        if side and (
+            adjacent[side] is None or abs(lateral) < adjacent[side][0]
+            or lane_id == target_i
+        ):
+            adjacent[side] = (abs(lateral), lane_id)
+
+    for side, slot in (("left", 7), ("right", 8)):
+        if adjacent[side] is not None:
+            maps[adjacent[side][1], :, slot] = 1.0
+    return maps, valid
+
+
 class AdaptiveCandidateBuilder:
     """Generate a configurable pool of paired control/trajectory candidates.
 
@@ -178,7 +235,7 @@ class AdaptiveCandidateBuilder:
         coarse = dense[:, stride - 1::stride].copy()
         return (coarse, dense.copy()) if return_dense else coarse
 
-    def build_single(self, *, ego_state, map_polylines, map_valid_mask,
+    def build_control_single(self, *, ego_state, map_polylines, map_valid_mask,
                      target_acceleration=0.0):
         base = self.base
         ego_state = np.asarray(ego_state, dtype=np.float32)
@@ -258,15 +315,21 @@ class AdaptiveCandidateBuilder:
             raise RuntimeError(
                 f"Candidate generator filled {index} slots, expected {self.num_candidates}"
             )
-        tracks = self._rollout_many(controls, v0)
-        tracks[~valid] = 0.0
-        return {
-            "coarse_controls": controls,
-            "coarse_trajectories": tracks,
-            "mode_valid_mask": valid,
-        }
+        return {"coarse_controls": controls, "mode_valid_mask": valid}
 
-    def build_batch(self, features, target_accelerations=None):
+    def build_single(self, *, ego_state, map_polylines, map_valid_mask,
+                     target_acceleration=0.0):
+        pool = self.build_control_single(
+            ego_state=ego_state, map_polylines=map_polylines,
+            map_valid_mask=map_valid_mask, target_acceleration=target_acceleration)
+        return self._kinematic_pool(pool, ego_state[0])
+
+    def _kinematic_pool(self, pool, initial_speed):
+        tracks = self._rollout_many(pool['coarse_controls'], initial_speed)
+        tracks[~pool['mode_valid_mask']] = 0.0
+        return {**pool, 'coarse_trajectories': tracks}
+
+    def build_control_pool(self, features, target_accelerations=None):
         def array(name):
             value = features[name]
             if hasattr(value, "detach"):
@@ -278,10 +341,9 @@ class AdaptiveCandidateBuilder:
         n = len(ego)
         if "road_lane_geometry" in features:
             # Reuse the exact raw road conversion used by the online A1 generator.
-            from highway_env.planner.a1_anchor_builder import A1AnchorBuilder
             from data_pipeline.raw_expert_dataset import RawExpertDataset
             roads = {name: array(name) for name in RawExpertDataset.ROAD_KEYS}
-            compact = [A1AnchorBuilder._compact_map_features(
+            compact = [compact_map_features(
                 {name: value[i] for name, value in roads.items()}) for i in range(n)]
             maps = np.stack([item[0] for item in compact])
             mask = np.stack([item[1] for item in compact])
@@ -292,13 +354,22 @@ class AdaptiveCandidateBuilder:
         if accelerations.shape != (n,):
             raise ValueError(f"target_accelerations must be [{n}]")
         rows = [
-            self.build_single(
+            self.build_control_single(
                 ego_state=ego[i], map_polylines=maps[i],
                 map_valid_mask=mask[i], target_acceleration=float(accelerations[i]),
             )
             for i in range(n)
         ]
         return {key: np.stack([row[key] for row in rows]) for key in rows[0]}
+
+    def build_batch(self, features, target_accelerations=None):
+        pool = self.build_control_pool(features, target_accelerations)
+        ego = features['ego_state']
+        if hasattr(ego, 'detach'):
+            ego = ego.detach().cpu().numpy()
+        trajectories = [self._kinematic_pool({key: value[i] for key, value in pool.items()}, row[0])
+                        ['coarse_trajectories'] for i, row in enumerate(ego)]
+        return {**pool, 'coarse_trajectories': np.stack(trajectories)}
 
 
 def _joint_pairwise_distance(controls, trajectories, *, trajectory_weight=1.0,

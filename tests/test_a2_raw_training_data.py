@@ -7,7 +7,7 @@ from tests.test_raw_anchor_dataset import create_raw
 from tests.test_a1_online_runtime import _live_geometry
 from data_pipeline.raw_expert_dataset import RawExpertDataset
 from highway_env.planner.a1_anchor_builder import A1AnchorBuilder
-from highway_env.planner.adaptive_anchors import AdaptiveCandidateBuilder
+from highway_env.planner.adaptive_anchors import AdaptiveCandidateBuilder, compact_map_features
 from highway_env.planner.anchor_scoring.training_data import (
     prepare_split_cache, build_cached_loader, CachedAnchorScoringDataset,
 )
@@ -18,7 +18,7 @@ def test_raw_cache_roundtrip_and_a1_candidate_parity(tmp_path):
     root.mkdir()
     create_raw(root)
     geometry = _live_geometry(batch=6)
-    maps, map_valid = A1AnchorBuilder._compact_map_features(
+    maps, map_valid = compact_map_features(
         {key: value[0] for key, value in geometry.items()})
     for path in (root / 'episodes').glob('*.npz'):
         with np.load(path) as source:
@@ -41,7 +41,7 @@ def test_raw_cache_roundtrip_and_a1_candidate_parity(tmp_path):
     raw = RawExpertDataset(root, 'train', max_samples=3)
     sample, _, _ = raw[0]
     builder = A1AnchorBuilder({'num_selected': 20})
-    maps, valid = builder._compact_map_features({key: value.numpy() for key, value in sample.items()})
+    maps, valid = compact_map_features({key: value.numpy() for key, value in sample.items()})
     expected = builder.candidate_builder.build_single(
         ego_state=sample['ego_state'].numpy(), map_polylines=maps, map_valid_mask=valid,
         target_acceleration=float(sample['ego_state'][2]))
@@ -145,7 +145,7 @@ def test_episode_pool_submits_only_after_consumer_advances(monkeypatch):
             return self
         def __exit__(self, *args):
             pass
-        def submit(self, fn, path, rows, config):
+        def submit(self, fn, path, rows, config, **kwargs):
             submitted.append(path)
             future = Future()
             future.set_result(({}, {}))

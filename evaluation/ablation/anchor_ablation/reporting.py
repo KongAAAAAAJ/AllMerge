@@ -139,7 +139,7 @@ def write_latex_table(path: Path, summary: Sequence[dict]):
     ]
     keys = PAPER_METRIC_KEYS
     for method, label in (("A0", "Fixed Anchors"), ("A1", "Dynamic Anchors"),
-                          ("A2", r"\textbf{Ours}"), ("Expert", "Expert trajectory")):
+                          ("A2", "Kinematic Adaptive"), ("A3", "Dynamics-aware Adaptive"), ("Expert", "Expert trajectory")):
         row = lookup.get(method)
         if row is None:
             continue

@@ -69,7 +69,7 @@ def _source_manifest(dataset: RawExpertDataset):
 
 
 def cache_fingerprint(dataset, *, candidate_config, teacher_config, temperature,
-                      precompute_device="cpu"):
+                      precompute_device="cpu", k2_sha256=None):
     """Fingerprint every input that can change cached candidates or labels."""
     payload = {
         "cache_version": CACHE_VERSION,
@@ -83,6 +83,8 @@ def cache_fingerprint(dataset, *, candidate_config, teacher_config, temperature,
         "temperature": float(temperature),
         "precompute_device": str(precompute_device),
     }
+    if k2_sha256 is not None:
+        payload.update(trajectory_model='koopman_k2', k2_sha256=k2_sha256)
     return _json_hash(payload), payload
 
 
@@ -152,16 +154,23 @@ def prepare_split_cache(
     if device_name == "auto":
         device_name = "cuda" if torch.cuda.is_available() else "cpu"
     device = torch.device(device_name)
+    dynamics = cfg.get('trajectory_model', 'kinematic') == 'koopman_k2'
+    method = "A3" if dynamics else "A2"
+    k2_sha256 = None
+    if dynamics:
+        from highway_env.planner.diffusion.common.dynamics_anchor import load_anchor_execution, k2_identity, dynamics_anchor_xy
+        execution = load_anchor_execution(cfg['diffusion_config'], device)
+        k2_sha256 = k2_identity(execution)
     fingerprint, fingerprint_payload = cache_fingerprint(
         dataset,
         candidate_config=effective_candidate_config,
         teacher_config=teacher,
         temperature=temperature,
-        precompute_device=str(device),
+        precompute_device=str(device), k2_sha256=k2_sha256,
     )
     final_dir = cache_root / fingerprint / split
     if not rebuild and _cache_is_valid(final_dir, fingerprint, len(dataset), candidate_count):
-        print(f"[A2-cache] reuse split={split} samples={len(dataset)} path={final_dir}", flush=True)
+        print(f"[{method}-cache] reuse split={split} samples={len(dataset)} path={final_dir}", flush=True)
         return final_dir, json.loads((final_dir / "manifest.json").read_text(encoding="utf-8"))
 
     final_dir.parent.mkdir(parents=True, exist_ok=True)
@@ -182,18 +191,17 @@ def prepare_split_cache(
     started = time.perf_counter()
     total_done = completed_episodes = 0
     workers = int(cfg.get('precompute_workers', 4))
-    print(f"[A2-cache] split={split} samples={len(dataset)} episodes={len(groups)} "
+    print(f"[{method}-cache] split={split} samples={len(dataset)} episodes={len(groups)} "
           f"precompute_workers={workers}", flush=True)
 
     try:
         for shard_idx, indices, raw_features, pool in iter_episode_pools(
-                dataset, effective_candidate_config, workers=workers):
+                dataset, effective_candidate_config, workers=workers, dynamics=dynamics):
             shard_path = dataset.shard_paths[shard_idx]
             for start in range(0, len(indices), batch_size):
                 stop = start + batch_size
                 global_indices = indices[start:stop]
                 controls_np = pool['coarse_controls'][start:stop]
-                xy_np = pool['coarse_trajectories'][start:stop]
                 valid_np = pool['mode_valid_mask'][start:stop]
                 safety_features = {}
                 for name in ('agent_states', 'agent_valid_mask', 'ego_state',
@@ -201,8 +209,16 @@ def prepare_split_cache(
                     tensor = torch.from_numpy(np.ascontiguousarray(raw_features[name][start:stop]))
                     safety_features[name] = tensor.to(
                         device=device, dtype=torch.bool if name.endswith('_mask') else torch.float32)
-                xy_tensor = torch.as_tensor(xy_np, dtype=torch.float32, device=device)
                 valid_tensor = torch.as_tensor(valid_np, dtype=torch.bool, device=device)
+                if dynamics:
+                    context = {key: torch.as_tensor(raw_features[key][start:stop], device=device)
+                               for key in RawExpertDataset.CONTEXT_KEYS}
+                    xy_tensor = dynamics_anchor_xy(execution,
+                        torch.as_tensor(controls_np, device=device), safety_features, context, valid_tensor)
+                    xy_np = xy_tensor.cpu().numpy()
+                else:
+                    xy_np = pool['coarse_trajectories'][start:stop]
+                    xy_tensor = torch.as_tensor(xy_np, dtype=torch.float32, device=device)
                 with torch.inference_mode():
                     labels = anchor_safety_cost(
                         safety_features, xy_tensor, valid=valid_tensor, **teacher
@@ -227,7 +243,7 @@ def prepare_split_cache(
             elapsed = time.perf_counter() - started
             rate = total_done / elapsed
             eta = (len(dataset) - total_done) / rate
-            print(f"[A2-cache] split={split} episode={shard_path.name} "
+            print(f"[{method}-cache] split={split} episode={shard_path.name} "
                   f"done={total_done}/{len(dataset)} ({100 * total_done / len(dataset):.1f}%) "
                   f"episodes={completed_episodes}/{len(groups)} rate={rate:.1f} samples/s "
                   f"elapsed={elapsed:.1f}s eta={eta:.1f}s", flush=True)
@@ -275,7 +291,7 @@ def prepare_split_cache(
         temp_dir.replace(final_dir)
         elapsed = max(time.perf_counter() - started, 1e-6)
         print(
-            f"[A2-cache] complete split={split} samples={len(dataset)} "
+            f"[{method}-cache] complete split={split} samples={len(dataset)} "
             f"elapsed={elapsed/60:.1f} min rate={len(dataset)/elapsed:.1f} samples/s "
             f"path={final_dir}",
             flush=True,
@@ -342,6 +358,48 @@ class CachedAnchorScoringDataset(Dataset):
             for key, value in cached.items()
         }
         return features, cache_item
+
+
+class CachedDynamicsCandidateDataset(Dataset):
+    """Read A3 controls and K2 XY from the scorer's existing immutable cache."""
+    def __init__(self, dataset, cache_dir, candidate_config, k2_sha256):
+        self.dataset = dataset
+        self.directory = Path(cache_dir)
+        manifest = json.loads((self.directory / 'manifest.json').read_text(encoding='utf-8'))
+        payload = manifest['fingerprint_payload']
+        # A limited training smoke run may use a prefix of the full cache.
+        source = _source_manifest(dataset)
+        stored = payload['source_episodes']
+        same_source = len(source) == len(stored) and all(
+            all(item[key] == saved[key] for key in ('name', 'size_bytes', 'mtime_ns'))
+            and item['sample_count'] <= saved['sample_count']
+            for item, saved in zip(source, stored))
+        if (manifest['cache_version'] != CACHE_VERSION or
+                payload['split_manifest'] != dataset.split_manifest or not same_source or
+                payload['candidate_config'] != candidate_config or
+                payload['trajectory_model'] != 'koopman_k2' or payload['k2_sha256'] != k2_sha256):
+            raise ValueError('A3 scorer cache does not match raw dataset, candidate config or K2')
+        self.offsets = [row['offset'] for row in manifest['episodes']]
+        self._arrays = None
+
+    def __len__(self):
+        return len(self.dataset)
+
+    def __getstate__(self):
+        return {**self.__dict__, '_arrays': None}
+
+    def __getitem__(self, index):
+        from highway_env.planner.candidate_cache import CANDIDATE_KEYS
+        if self._arrays is None:
+            self._arrays = {key: np.load(self.directory / f'{key}.npy', mmap_mode='r', allow_pickle=False)
+                            for key in CANDIDATE_KEYS}
+        features, targets, metadata = self.dataset[index]
+        shard, row = self.dataset._index[index]
+        cache_idx = self.offsets[shard] + row
+        features.update({CANDIDATE_KEYS[key].replace('a2_', 'a3_', 1):
+                         torch.from_numpy(np.array(value[cache_idx], copy=True))
+                         for key, value in self._arrays.items()})
+        return features, targets, metadata
 
 
 class ShardGroupedBatchSampler(Sampler[List[int]]):

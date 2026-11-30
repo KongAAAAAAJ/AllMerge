@@ -13,8 +13,11 @@ class AnchorSource:
         self.anchors_config = config
         self.manager = manager
 
-    def _prepare_anchors(self, features):
-        return features if self.manager is None else self.manager.select(features)
+    def _prepare_anchors(self, features, context=None):
+        if self.manager is None:
+            return features
+        return (self.manager.select(features, context) if self.anchors_config['strategy'] == 'a3'
+                else self.manager.select(features))
 
 
 def _resolve_num_modes(diffusion_config: str) -> int:
@@ -28,7 +31,8 @@ def _resolve_num_modes(diffusion_config: str) -> int:
 
 
 def build_sources(methods, cfg, *, bank_path=None, scorer_path=None,
-                  scorer_config='configs/train/a2_scorer.yaml',
+                  scorer_config='configs/train/a2_scorer.yaml', a3_scorer_path=None,
+                  a3_scorer_config='configs/train/a3_scorer.yaml',
                   diffusion_config='configs/train/diffusion.yaml', device='cpu'):
     """Build A0/A1/A2 sources with a single K=control.model.num_modes."""
     settings = cfg.get('anchor_sources', {})
@@ -63,8 +67,11 @@ def build_sources(methods, cfg, *, bank_path=None, scorer_path=None,
                                  'a1_parameters': manager.builder_config}
         else:
             from highway_env.planner.anchor_scoring.manager import AdaptiveAnchorManager
-            path = resolve_repo_file(scorer_path or settings.get('a2_scorer') or
-                                     str(Path(scorer_cfg['output_dir']) / 'best.pt'))
+            dynamics = method == 'A3'
+            method_cfg = load_scorer_config(a3_scorer_config) if dynamics else scorer_cfg
+            path = resolve_repo_file((a3_scorer_path or settings.get('a3_scorer') if dynamics
+                                      else scorer_path or settings.get('a2_scorer')) or
+                                     str(Path(method_cfg['output_dir']) / 'best.pt'))
             payload = torch.load(path, map_location='cpu', weights_only=True)
             trained_teacher = payload.get('teacher_config')
             if not isinstance(trained_teacher, dict) or not trained_teacher:
@@ -72,16 +79,22 @@ def build_sources(methods, cfg, *, bank_path=None, scorer_path=None,
             if trained_teacher != teacher:
                 raise ValueError('A2 scorer teacher differs from --scorer-config; use its training config')
             config = {
-                'strategy': 'adaptive', 'num_selected': num_modes,
+                'strategy': 'a3' if dynamics else 'adaptive', 'num_selected': num_modes,
                 'scorer_checkpoint': str(path),
-                'candidate_generation': scorer_cfg.get(
+                'candidate_generation': method_cfg.get(
                     'candidate_generation', payload.get('candidate_generation', {})),
-                'top_r_fraction': float(scorer_cfg.get('top_r_fraction', 0.5555556)),
-                'top_r': scorer_cfg.get('top_r'),
-                'trajectory_weight': float(scorer_cfg.get('trajectory_weight', 1.0)),
-                'control_weight': float(scorer_cfg.get('control_weight', 1.0)),
+                'top_r_fraction': float(method_cfg.get('top_r_fraction', 0.5555556)),
+                'top_r': method_cfg.get('top_r'),
+                'trajectory_weight': float(method_cfg.get('trajectory_weight', 1.0)),
+                'control_weight': float(method_cfg.get('control_weight', 1.0)),
             }
-            manager = AdaptiveAnchorManager(config, device=device, num_selected=num_modes)
+            execution = None
+            if dynamics:
+                from highway_env.planner.diffusion.common.dynamics_anchor import load_anchor_execution
+                execution = load_anchor_execution(method_cfg['diffusion_config'], device)
+            manager = AdaptiveAnchorManager(config, device=device, num_selected=num_modes,
+                                            vehicle_model=execution)
+            manager.validate_execution()
             artifacts[method] = {
                 'scorer_path': str(path), 'epoch': payload.get('epoch'),
                 'candidate_pool_size': manager.builder.num_candidates,

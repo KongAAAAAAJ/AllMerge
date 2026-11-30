@@ -103,7 +103,7 @@ def main(argv=None):
     parser.add_argument('--config', default='configs/train/diffusion.yaml')
     parser.add_argument('--dataset-root', default=None)
     parser.add_argument('--output-dir', default=None)
-    parser.add_argument('--anchor-cache-dir', default=None, help='Read shared A1/A2 candidate pools')
+    parser.add_argument('--anchor-cache-dir', default=None, help='Read A1/A2 candidate pools or the A3 scorer cache root')
     parser.add_argument('--resume', default=None, help='Resume model, optimizer and epoch history from last.pt')
     parser.add_argument('--max-steps', type=int, default=None)
     parser.add_argument('--max-epochs', type=int, default=None)

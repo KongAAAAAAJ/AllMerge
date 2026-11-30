@@ -211,7 +211,7 @@ def evaluate(*, checkpoint, config, dataset_root=None, split='val', num_samples=
                 ctx = {k: targets_cpu[k].to(dev, non_blocking=True) for k in K2_CONTEXT} if use_k2 else {}
                 # A single anchor selection is shared by the baseline and the
                 # diffusion inference, including adaptive/fixed anchor strategies.
-                prepared = model._prepare_anchors(feats)
+                prepared = model._prepare_anchors(feats, ctx)
                 anchor_pred = _anchor_prediction(model, prepared, ctx)
                 _sync(dev)
                 started = time.perf_counter()

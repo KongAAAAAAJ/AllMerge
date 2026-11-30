@@ -124,7 +124,7 @@ def test_positive_scenes_are_not_replaced_by_negative_scenes_for_episode_variety
     assert ranking[-1]['unsafe_anchor_reduction'] == -1
 
 
-@pytest.mark.parametrize('method_count', [1, 2, 3])
+@pytest.mark.parametrize('method_count', [1, 2, 3, 4])
 @pytest.mark.parametrize('figure_kind', ['anchors', 'planning'])
 def test_grid_has_one_row_per_scene_and_one_column_per_method(tmp_path, method_count, figure_kind):
     item = {
@@ -139,7 +139,7 @@ def test_grid_has_one_row_per_scene_and_one_column_per_method(tmp_path, method_c
     }
     item.update(diffusion_candidates=item['anchors_xy'], diffusion_valid=item['valid'],
                 selected_raw_xy=item['expert_xy'])
-    methods = ('A0', 'A1', 'A2')[:method_count]
+    methods = ('A0', 'A1', 'A2', 'A3')[:method_count]
     scenes = [{m: item for m in methods} for _ in range(3)]
     original_close = plt.close
     captured = []
@@ -157,7 +157,7 @@ def test_grid_has_one_row_per_scene_and_one_column_per_method(tmp_path, method_c
             labels = [text.get_text() for text in fig.texts]
             assert labels.count('Longitudinal position (m)') == 1
             assert labels.count('Lateral position (m)') == 1
-            titles = ('Fixed Anchors', 'Dynamic Anchors', 'Ours')[:method_count]
+            titles = ('Fixed Anchors', 'Dynamic Anchors', 'Kinematic Adaptive', 'Dynamics-aware Adaptive')[:method_count]
             for index, ax in enumerate(fig.axes):
                 assert ax.get_title() == (f'Example {index // method_count + 1}'
                                           if index % method_count == 0 else '')
@@ -226,12 +226,10 @@ def test_unsafe_anchor_styles_follow_original_indices_after_validity_filtering(t
         for method, ax in zip(('A0', 'A1', 'A2'), grid[0]):
             curves = [line for line in ax.lines if line.get_zorder() == 2]
             assert len(curves) == 3
-            assert [line.get_linestyle() for line in curves] == (['-', '--', '-']
-                                                                 if method != 'A2' else ['-', '-', '-'])
+            assert [line.get_linestyle() for line in curves] == ['-', '--', '-']
             np.testing.assert_array_equal(curves[1].get_ydata()[1:], anchors[2, :, 1])
-            if method != 'A2':
-                assert to_rgba(curves[1].get_color()) == to_rgba(visualization.UNSAFE_ANCHOR_COLOR)
-                assert curves[1].get_alpha() == visualization.UNSAFE_ANCHOR_ALPHA
+            assert to_rgba(curves[1].get_color()) == to_rgba(visualization.UNSAFE_ANCHOR_COLOR)
+            assert curves[1].get_alpha() == visualization.UNSAFE_ANCHOR_ALPHA
             assert curves[0].get_alpha() == 0.68
             assert curves[2].get_color() == plt.rcParams['axes.prop_cycle'].by_key()['color'][3]
             fills.append(ax.texts[0].get_bbox_patch().get_facecolor())
