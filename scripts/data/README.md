@@ -1,7 +1,7 @@
 ## 采集专家数据命令（新）：
 python scripts\data\collect_expert_dataset.py ^
   --config configs\data\expert_collection.yaml ^
-  --dataset-name expert_trucksim_dual_100k ^
+  --dataset-name expert_trucksim_dual_100k_largeCons ^
   --scenario all ^
   --target-samples 100000 ^
   --duration 12 ^

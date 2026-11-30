@@ -22,11 +22,11 @@ python evaluation/ablation/run_jtp.py ^
   --jtp-config configs/projection/jtp.yaml ^
   --checkpoint outputs/anchor_ablation/diffusion_ckpt/dual/A0_new/best.pt ^
   --split test ^
-  --num-frames 100 ^
-  --seeds "1" ^
+  --num-frames 3000 ^
+  --seeds "2" ^
   --workers 1 ^
   --worker-threads 1 ^
-  --output-dir outputs/jtp_ablation/A0_frame_100 ^
+  --output-dir outputs/jtp_ablation/A0_frame_3000 ^
   --constraint-distributions
 
 
@@ -81,3 +81,5 @@ python evaluation/ablation/plot_jtp_distributions.py --data outputs/jtp_ablation
 旧 A0/A0_smoke 输出没有保存完整分布，必须重新运行评估后绘制，不能从汇总 CSV 还原。建议新建输出目录以保留历史结果。
 
 JTP 表格的 Mean/P95 optimization time 以每次单车投影为样本，累计所有迭代中 OSQP 的 `solver_solve_time_s`（含控制恢复及失败、超时 QP），转换为毫秒；不包含线性化、QP 构造、数据搬运、回溯及诊断耗时。无需求解及 Baseline 计为 0。50ms 限时针对每个 QP，累计优化耗时仍可能超过 50ms。step、trajectory 及每种子报告统一使用 `optimization_time_ms` 口径。
+
+Expert step reports automatically write `final_projection_ablation_table.tex` to the output root when complete paired frames exist and `--statistics-unit` is `both` (default) or `step`; `trajectory` does not generate it. The single-column table includes Baseline/JTP ratios to Expert for satisfaction and feasibility, and absolute optimization times in milliseconds. The LaTeX document must load `graphicx`.

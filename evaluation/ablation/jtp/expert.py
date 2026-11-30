@@ -112,5 +112,6 @@ def write_expert_comparison(output, dataset_root, model_rows, frame_diagnostics,
     write_csv(directory/'jtp_summary_step_expert_payload.csv',
               [dict(payload_group=g,method=m,**v) for g, by_method in by_payload.items() for m,v in by_method.items()])
     (directory/'projection_ablation_table_step_expert.tex').write_text(paper_table(by_payload,'step',expert=True),encoding='utf-8')
+    (Path(output)/'final_projection_ablation_table.tex').write_text(paper_table(by_payload,'step',final=True),encoding='utf-8')
     print(f"[Expert] Paired comparison: {coverage['complete_physical_frames']}/{coverage['selected_physical_frames']} complete frames",flush=True)
     return coverage

@@ -87,10 +87,11 @@ def _summary(rows):
     return summary
 
 
-def paper_table(by_payload: dict, unit: str = 'trajectory', *, expert=False) -> str:
-    """Generate the six-constraint table with three payload column groups."""
-    methods = ('Expert', 'Baseline', 'Ours') if expert else ('Baseline', 'Ours')
-    ncols = len(methods)*len(PAYLOAD_GROUPS)+1
+def paper_table(by_payload: dict, unit: str = 'trajectory', *, expert=False, final=False) -> str:
+    """Generate the constraint table, optionally normalized to Expert for publication."""
+    methods = ('Expert', 'Baseline', 'Ours') if expert and not final else ('Baseline', 'Ours')
+    column_blocks = 2 if expert and not final else 1
+    ncols = len(methods)*len(PAYLOAD_GROUPS)*column_blocks+1
     groups = (
         ('Stability', (('Yaw rate satisfaction (%)', 'yaw_violation_pct'),
                        ('Sideslip angle satisfaction (%)', 'sideslip_violation_pct'),
@@ -114,38 +115,76 @@ def paper_table(by_payload: dict, unit: str = 'trajectory', *, expert=False) -> 
         r'\begin{tabular}{@{}l' + 'c'*(ncols-1) + '@{}}',
         r'\hline',
         r' & ' + ' & '.join(r'\multicolumn{' + str(len(methods)) + r'}{c}{\textbf{' + PAYLOAD_LABELS[g] + '}}'
-                            for g in PAYLOAD_GROUPS) + r' \\',
+                            for _ in range(column_blocks) for g in PAYLOAD_GROUPS) + r' \\',
         r'\textbf{Constraint / Metric} & ' + ' & '.join(r'\textbf{' + ('JTP' if m=='Ours' else m) + '}'
-                                                       for g in PAYLOAD_GROUPS for m in methods) + r' \\',
+                                                       for _ in range(column_blocks) for g in PAYLOAD_GROUPS for m in methods) + r' \\',
         r'\hline',
     ]
+    if final:
+        lines[2] = r'\caption{Expert-normalized Constraint Satisfaction and Feasibility, and Absolute Projection Latency (step statistics)}'
+        lines[3] = r'\label{projection_ablation}'
+        lines.insert(7, r'\resizebox{\columnwidth}{!}{%')
+    if expert and not final:
+        lines.insert(-3, r' & \multicolumn{9}{c}{\textbf{Absolute values}} & '
+                     r'\multicolumn{9}{c}{\textbf{Relative to Expert}} \\')
     for group, metrics in groups:
         lines.append(r'\multicolumn{' + str(ncols) + r'}{@{}l}{\textbf{' + group + r'}} \\')
         for label, metric in metrics:
             cells = []
+            values = {}
             for payload, method in ((g, m) for g in PAYLOAD_GROUPS for m in methods):
                 value = by_payload[payload][method].get(metric)
+                if value is not None and metric.endswith('_violation_pct'):
+                    value = 100.0-value
+                values[payload, method] = value
+                if final and not metric.startswith('optimization_time_'):
+                    reference = by_payload[payload]['Expert'].get(metric)
+                    if reference is not None and metric.endswith('_violation_pct'):
+                        reference = 100.0-reference
+                    value = (None if reference is None or reference == 0 or value is None
+                             else value/reference)
                 if value is None:
                     cell = 'N/A'
-                elif metric.endswith('_violation_pct'):
-                    cell = f'{100.0-value:.2f}'
                 else:
                     cell = f'{value:.2f}'
                 if method == 'Ours':
                     cell = r'\textbf{' + cell + '}'
                 cells.append(cell)
-            lines.append(label + ' & ' + ' & '.join(cells) + r' \\')
-    note = 'Feasibility includes stability and control magnitude only; timing is per vehicle.'
-    if expert:
+            if expert and not final:
+                for payload in PAYLOAD_GROUPS:
+                    reference = values[payload, 'Expert']
+                    for method in methods:
+                        value = values[payload, method]
+                        cell = ('N/A' if reference is None or reference == 0 or value is None
+                                else f'{value/reference:.2f}')
+                        if method == 'Ours':
+                            cell = r'\textbf{' + cell + '}'
+                        cells.append(cell)
+            lines.append((label.replace('%', r'\%') if final else label) + ' & ' + ' & '.join(cells) + r' \\')
+    if expert or final:
         counts = ', '.join(f"{g}={by_payload[g]['Expert']['num_physical_frames']}" for g in PAYLOAD_GROUPS)
+    if expert and not final:
         note = f"Paired complete frames: {counts}; Expert is recorded TruckSim truth; Expert optimization time N/A."
+        note += ' Relative values = absolute value / Expert within each load group; zero or missing Expert: N/A.'
         lines = [line.replace('tab:projection_ablation_step','tab:projection_ablation_step_expert') for line in lines]
-    lines.extend([
-        r'\hline',
-        r'\multicolumn{' + str(ncols) + r'}{@{}l}{\footnotesize ' + note + r'} \\',
-        r'\hline',
-        r'\end{tabular}',
-        r'\end{table}',
-        '',
-    ])
+    if final:
+        lines.extend([
+            r'\hline', r'\end{tabular}%', '}', r'\par\smallskip',
+            r'\parbox{\columnwidth}{\footnotesize',
+            f'Paired complete frames: {counts}.' + r'\\',
+            'Satisfaction and feasibility values are ratios to recorded TruckSim Expert values within each load group; zero or missing Expert values yield N/A.' + r'\\',
+            'Optimization times are absolute values in milliseconds.',
+            '}', r'\end{table}', '',
+        ])
+    else:
+        if not expert:
+            note = 'Feasibility includes stability and control magnitude only; timing is per vehicle.'
+        lines.extend([
+            r'\hline',
+            r'\multicolumn{' + str(ncols) + r'}{@{}l}{\footnotesize ' + note + r'} \\',
+            r'\hline',
+            r'\end{tabular}',
+            r'\end{table}',
+            '',
+        ])
     return '\n'.join(lines).replace('step statistics', unit+' statistics').replace('ablation_step', 'ablation_'+unit).replace('vehicle-step', 'vehicle-'+unit).replace('platoon-step', 'platoon-'+unit)
