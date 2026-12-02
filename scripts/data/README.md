@@ -36,7 +36,15 @@ python scripts/data/train_a2_anchors.py ^
   --resume outputs/anchor_ablation/ckpt/dual/A2_anchors/last.pt
 
 
-
+## 构建A3 anchor 命令：
+python scripts/data/train_a2_anchors.py ^
+  --config configs/train/a3_scorer.yaml ^
+  --dataset-root outputs/expert_dataset/expert_trucksim_dual_100k ^
+  --max-epochs 30 ^
+  --output-dir outputs/anchor_ablation/ckpt/dual/A3_anchors ^
+  --cache-dir outputs/anchor_ablation/dual/cache_A3 ^
+  --precompute-workers 4
+  <!-- --resume outputs/anchor_ablation/ckpt/dual/A3_anchors/last.pt -->
 
 
 

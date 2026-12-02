@@ -27,7 +27,7 @@ from .sampling import parse_payloads,select_payload_samples,select_figure_sample
 from .reporting import TABLE_METRICS,draw_payload_figure,latex_payload_table
 
 def _infer_one(model, ds, *, seed, train_seed, method, device,
-               batch_size, num_workers, params, threshold, fig_indices):
+               batch_size, num_workers, params, threshold, collect_figures):
     loader = DataLoader(ds, batch_size=batch_size, shuffle=False,
                         num_workers=num_workers, pin_memory=device.type == 'cuda')
     rng = torch.Generator(device=device)
@@ -68,7 +68,7 @@ def _infer_one(model, ds, *, seed, train_seed, method, device,
                     payload_kg=float(context['koopman_payload_kg'][j].item()),
                     road_mu=float(context['koopman_road_mu'][j].item()))
                 rows.append(row)
-                if idx in fig_indices:
+                if collect_figures:
                     xy = prediction['pose'][j, :, :2].detach().cpu().numpy().copy()
                     gt_future_xy = truth[j].detach().cpu().numpy()
                     # Expert dense trajectory is ego-local. Its t=0 point is (0, 0);
@@ -107,7 +107,7 @@ def eval_payload_ablation(checkpoints, *, yaml_config, dataset_root,
     split='val', num_samples=99, batch_size=2, num_workers=0, device='auto',
     inference_seeds=(0,1,2,3,4), output_dir, paper_ours='F3',
     progress_threshold_m=60., payloads=(0.,3500.,7000.),
-    payload_tolerance_kg=1., sample_seed=2026, figure_seed=2027):
+    payload_tolerance_kg=1., sample_seed=2026):
     payloads = parse_payloads(payloads)
     inferred = parse_seeds(inference_seeds)
     cps = checkpoints if all(isinstance(k,tuple) for k in checkpoints) else {
@@ -130,8 +130,6 @@ def eval_payload_ablation(checkpoints, *, yaml_config, dataset_root,
     print(f'[RAW DATASET] samples={len(source)} root={root}', flush=True)
     ds, groups, available = select_payload_samples(source,payloads,max_samples=num_samples,
         sample_seed=sample_seed,tolerance_kg=payload_tolerance_kg)
-    selected = select_figure_samples(groups,payloads,figure_seed=figure_seed)
-    selected_ids = set(selected.values())
     checkpoint_info, reference = {}, None
     # Strictly compare all checkpoints before the first evaluation.
     for tr in train_ids:
@@ -162,7 +160,7 @@ def eval_payload_ablation(checkpoints, *, yaml_config, dataset_root,
     out.mkdir(parents=True,exist_ok=True)
     nested=defaultdict(lambda:defaultdict(dict))
     all_rows=[]
-    traces={p:{'F0':[] ,paper_ours:[]} for p in payloads}
+    sample_traces={idx:{'F0':[],paper_ours:[]} for idx in range(len(ds))}
     for tr in train_ids:
         for method in methods:
             cp=resolve_repo_file(cps[(method,tr)])
@@ -172,14 +170,14 @@ def eval_payload_ablation(checkpoints, *, yaml_config, dataset_root,
                 print(f'[PAYLOAD FUEL EVAL] {method}@{tr} inference_seed={seed} n={len(ds)}',flush=True)
                 rows, figs=_infer_one(model,ds,seed=seed,train_seed=tr,method=method,device=dev,
                     batch_size=batch_size,num_workers=num_workers,params=params,
-                    threshold=progress_threshold_m,fig_indices=selected_ids)
+                    threshold=progress_threshold_m,collect_figures=method in ('F0',paper_ours))
                 if len(rows)!=len(ds):
                     raise RuntimeError('Dataset item count mismatch')
                 nested[method][tr][seed]=rows
                 all_rows.extend(rows)
                 if method in ('F0',paper_ours):
-                    for p,idx in selected.items():
-                        traces[p][method].append(figs[idx])
+                    for idx,trace in figs.items():
+                        sample_traces[idx][method].append(trace)
             del model
             if dev.type=='cuda':
                 torch.cuda.empty_cache()
@@ -200,6 +198,9 @@ def eval_payload_ablation(checkpoints, *, yaml_config, dataset_root,
     _write_csv(out/'metrics_by_seed_payload.csv',byseed_payload)
     (out/'fuel_ablation_table.tex').write_text(
         latex_payload_table(payload_summary,payloads,paper_ours),encoding='utf-8')
+    selected, selection_details = select_figure_samples(
+        groups,payloads,all_rows,sample_traces,paper_ours)
+    traces={p:sample_traces[idx] for p,idx in selected.items()}
     figure_details={}
     for p,idx in selected.items():
         s,row_id=ds._index[idx]
@@ -208,7 +209,7 @@ def eval_payload_ablation(checkpoints, *, yaml_config, dataset_root,
             original_sample_index=ds.source_indices[idx],
             shard=ds.shard_paths[s].name,shard_sample_index=row_id,
             actual_payload_kg=example['payload_kg'],road_mu=example['road_mu'],
-            initial_speed_kmh=example['initial_speed_kmh'])
+            initial_speed_kmh=example['initial_speed_kmh'],**selection_details[p])
     draw_payload_figure(out/'fuel_ablation.pdf',traces,payloads,paper_ours,
                         reference['control_config']['dt'],fig_details=figure_details)
     manifest=dict(study='TRACE payload-stratified fuel-aware open-loop ablation V3',
@@ -218,8 +219,8 @@ def eval_payload_ablation(checkpoints, *, yaml_config, dataset_root,
         payloads_kg=payloads,payload_tolerance_kg=payload_tolerance_kg,
         full_split_counts_by_payload={str(k):v for k,v in available.items()},
         selected_counts_by_payload={str(k):len(v) for k,v in groups.items()},
-        figure_selection='One reproducibly random, independent sample per payload; different rows need not share a maneuver',
-        figure_examples=figure_details,sample_seed=sample_seed,figure_seed=figure_seed,
+        figure_selection='Per payload: retain best 50% by worst ADE/FDE/arc-path-gap percentile; maximize equal-weight fuel-saving and speed-gap percentiles; ties: saving, speed gap, quality, original index',
+        figure_examples=figure_details,sample_seed=sample_seed,
         training_seed_ids=train_ids,inference_seeds=inferred,
         std_basis='Time-aligned inference/training repetitions, mean +/- 1 SD; spatial SD projected onto mean path normal',
         sample_ids=[{'original_index':i,'shard':ds.shard_paths[ds._index[j][0]].name,
@@ -258,7 +259,6 @@ def main(argv=None):
     parser.add_argument('--payloads',default='0,3500,7000')
     parser.add_argument('--payload-tolerance-kg',type=float,default=1.0)
     parser.add_argument('--sample-seed',type=int,default=2026)
-    parser.add_argument('--figure-seed',type=int,default=2027)
     parser.add_argument('--progress-threshold-m',type=float,default=60.)
     parser.add_argument('--output-dir',default='outputs/fuel_ablation/open_loop_eval')
     args=parser.parse_args(argv)
@@ -271,7 +271,7 @@ def main(argv=None):
         inference_seeds=parse_seeds(args.seeds),output_dir=args.output_dir,
         paper_ours=args.paper_ours,progress_threshold_m=args.progress_threshold_m,
         payloads=parse_payloads(args.payloads),payload_tolerance_kg=args.payload_tolerance_kg,
-        sample_seed=args.sample_seed,figure_seed=args.figure_seed)
+        sample_seed=args.sample_seed)
     return 0
 
 

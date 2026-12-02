@@ -20,6 +20,82 @@ from highway_env.vehicle.koopman.training.base_train import choose_device
 from highway_env.vehicle.koopman.data.shared_split import resolve,load as load_shared
 
 
+# 两张图独立配置；最终线宽/字号 = 基础值 × 对应 scale，单位为 pt。
+# 例如 fontsize_scale=1.2 将对应图的全部文字放大 20%，不影响另一张图。
+PREDICTION_PLOT_STYLE = {  # koopman_prediction_errors.pdf
+    'linewidth_scale': 1.5,          # 全图线宽倍率
+    'fontsize_scale': 1.0,           # 全图字号倍率
+    'curve_linewidth': 1.8,          # 主图模型曲线
+    'inset_curve_linewidth': 1.45,   # 放大图曲线
+    'grid_linewidth': 0.6,           # 主图网格
+    'inset_grid_linewidth': 0.45,    # 放大图网格
+    'box_inset_grid_linewidth': 0.4, # 箱线放大图网格
+    'median_linewidth': 1.5,         # 箱线图中位线
+    'box_linewidth': 0.9,            # 箱体、须和端帽
+    'connector_linewidth': 0.75,     # 放大框及连接线
+    'axes_linewidth': 0.8,           # 坐标轴边框
+    'tick_linewidth': 0.8,           # 主刻度线
+    'minor_tick_linewidth': 0.6,     # 次刻度线
+    'title_fontsize': 15,            # 主图标题
+    'label_fontsize': 14,            # 坐标轴标签
+    'tick_fontsize': 12,             # 主图刻度
+    'legend_fontsize': 12,           # 图例
+    'note_fontsize': 12,             # 说明文字或工况文本框
+    'inset_tick_fontsize': 12,       # 放大图刻度
+    'box_title_fontsize': 15,        # 箱线主图标题
+    'box_label_fontsize': 14,         # 箱线主图纵轴标签
+    'box_category_fontsize': 12,      # 箱线主图类别标签
+    'box_inset_category_fontsize': 12, # 箱线放大图类别标签
+    'box_inset_tick_fontsize': 12,  # 箱线放大图纵轴刻度
+    'panel_fontsize': 14,            # 子图下方编号
+}
+
+CHASSIS_PLOT_STYLE = {  # koopman_chassis_responses_3step.pdf（也用于其他步数）
+    'linewidth_scale': 1.5,          # 全图线宽倍率
+    'fontsize_scale': 1.0,           # 全图字号倍率
+    'truth_linewidth': 2.0,          # TruckSim 真值主曲线
+    'k2_linewidth': 1.65,            # K2 主图曲线
+    'curve_linewidth': 1.2,          # 主图模型曲线
+    'inset_k2_linewidth': 1.45,      # K2 放大图曲线
+    'inset_curve_linewidth': 1.05,   # 放大图曲线
+    'grid_linewidth': 0.6,           # 主图网格
+    'inset_grid_linewidth': 0.4,     # 放大图网格
+    'connector_linewidth': 0.55,     # 放大框及连接线
+    'axes_linewidth': 0.8,           # 坐标轴边框
+    'tick_linewidth': 0.8,           # 主刻度线
+    'minor_tick_linewidth': 0.6,     # 次刻度线
+    'title_fontsize': 15,            # 主图标题
+    'label_fontsize': 14,             # 坐标轴标签
+    'tick_fontsize': 12,              # 主图刻度
+    'legend_fontsize': 14,          # 图例
+    'note_fontsize': 13,            # 说明文字或工况文本框
+    'inset_tick_fontsize': 12,      # 放大图刻度
+    'panel_fontsize': 14,            # 子图下方编号
+}
+
+
+def _scaled_plot_style(config):
+    """Resolve per-figure sizes without modifying the editable base values."""
+    return {key: value * config['linewidth_scale' if key.endswith('linewidth')
+                               else 'fontsize_scale']
+            for key, value in config.items()
+            if key.endswith(('linewidth', 'fontsize'))}
+
+
+def _apply_plot_axes_style(ax, style):
+    """Set explicit axes defaults, including scientific-notation offset text."""
+    for spine in ax.spines.values():
+        spine.set_linewidth(style['axes_linewidth'])
+    ax.tick_params(which='major', width=style['tick_linewidth'],
+                   labelsize=style['tick_fontsize'])
+    ax.tick_params(which='minor', width=style['minor_tick_linewidth'],
+                   labelsize=style['tick_fontsize'])
+    ax.title.set_fontsize(style['title_fontsize'])
+    for axis in (ax.xaxis, ax.yaxis):
+        axis.label.set_fontsize(style['label_fontsize'])
+        axis.get_offset_text().set_fontsize(style['tick_fontsize'])
+
+
 def slug(kind):return kind.lower().replace(' ','_').replace('-','_')
 
 
@@ -182,16 +258,17 @@ def _episode_curve_stats(model_output):
 
 def _boxplot_with_points(ax, arrays, labels, colors, *, positions=None,
                          widths=0.52, scatter=True, show_xticklabels=True,
-                         fontsize=8, ylim=None):
+                         fontsize=8, ylim=None, plot_style=None):
     """Colored boxplots with lightly jittered episode observations."""
+    style = _scaled_plot_style(PREDICTION_PLOT_STYLE) if plot_style is None else plot_style
     if positions is None:
         positions = np.arange(1, len(arrays) + 1)
     bp = ax.boxplot(arrays, positions=positions, widths=widths,
                     patch_artist=True, showfliers=False, whis=1.5,
-                    medianprops={'color': '#C43C39', 'linewidth': 1.5},
-                    whiskerprops={'color': '#555555', 'linewidth': 0.9},
-                    capprops={'color': '#555555', 'linewidth': 0.9},
-                    boxprops={'edgecolor': '#555555', 'linewidth': 0.9})
+                    medianprops={'color': '#C43C39', 'linewidth': style['median_linewidth']},
+                    whiskerprops={'color': '#555555', 'linewidth': style['box_linewidth']},
+                    capprops={'color': '#555555', 'linewidth': style['box_linewidth']},
+                    boxprops={'edgecolor': '#555555', 'linewidth': style['box_linewidth']})
     for patch, color in zip(bp['boxes'], colors):
         patch.set_facecolor(color)
         patch.set_alpha(0.52)
@@ -221,10 +298,13 @@ def plot_six_models(path, output, dt, models=None):
     import matplotlib.pyplot as plt
     from mpl_toolkits.axes_grid1.inset_locator import mark_inset
 
+    style = _scaled_plot_style(PREDICTION_PLOT_STYLE)
     _paper_style(plt)
-    fig, axs = plt.subplots(1, 2, figsize=(11.2, 4.0),
-                            gridspec_kw={'width_ratios': [1.12, 1.0]})
+    fig, axs = plt.subplots(2, 1, figsize=(7.0, 9.0),
+                            gridspec_kw={'height_ratios': [1.0, 1.0]})
     ax_curve, ax_box = axs
+    for ax in axs:
+        _apply_plot_axes_style(ax, style)
     time_s = None
     curve_stats = {}
     for kind in models:
@@ -232,57 +312,63 @@ def plot_six_models(path, output, dt, models=None):
         t = np.arange(len(mean), dtype=np.float64) * dt
         time_s = t
         color = PAPER_COLORS[kind]
-        ax_curve.plot(t, mean, color=color, linewidth=1.8, label=kind, zorder=3)
+        ax_curve.plot(t, mean, color=color, linewidth=style['curve_linewidth'], label=kind, zorder=3)
         ax_curve.fill_between(t, np.maximum(0.0, mean - std), mean + std,
                               color=color, alpha=0.15, linewidth=0, zorder=2)
         curve_stats[kind] = (mean, std)
-    ax_curve.set(xlabel='Prediction horizon (s)', ylabel='Mean position error (m)',
-                 title='(a) Multistep position error')
-    ax_curve.grid(alpha=0.24, linewidth=0.6)
-    ax_curve.legend(fontsize=8, ncol=2, loc='upper left', columnspacing=1.0,
+    ax_curve.set_title('Multistep position error', fontsize=style['title_fontsize'])
+    ax_curve.set_xlabel('Prediction horizon (s)', fontsize=style['label_fontsize'])
+    ax_curve.set_ylabel('Mean position error (m)', fontsize=style['label_fontsize'])
+    ax_curve.set_xlim(0, 4)    # 横轴：预测时间，单位 s
+    ax_curve.set_ylim(-2, 40)   # 纵轴：位置误差，单位 m
+    ax_curve.grid(alpha=0.24, linewidth=style['grid_linewidth'])
+    ax_curve.legend(fontsize=style['legend_fontsize'], ncol=3, loc='upper left', columnspacing=1.0,
                     handlelength=2.0)
-    ax_curve.text(0.99, 0.02, 'Shading: ±1 SD across test episodes',
-                  transform=ax_curve.transAxes, ha='right', va='bottom',
-                  fontsize=6.8, color='#555555')
-    ax_curve.tick_params(labelsize=8.5)
+    # ax_curve.text(0.99, 0.02, 'Shading: ±1 SD across test episodes',
+    #               transform=ax_curve.transAxes, ha='right', va='bottom',
+    #               fontsize=style['note_fontsize'], color='#555555')
+    ax_curve.tick_params(labelsize=style['tick_fontsize'])
 
     # Preserve the full-scale comparison while enlarging the four neural variants. 左侧箱线图
     zoom_kinds = tuple(k for k in models if k in ('K0', 'K1-P', 'K1-F', 'K2'))
     if zoom_kinds:
         # Fractions of the parent axes: left/bottom margins and width/height. 
-        curve_inset_left = 0.06  # 距主图左边界
-        curve_inset_bottom = 0.25  # 距主图底边界
-        curve_inset_width = 0.50  # 宽度
-        curve_inset_height = 0.50  # 高度
+        curve_inset_left = 0.1  # 距主图左边界
+        curve_inset_bottom = 0.28  # 距主图底边界
+        curve_inset_width = 0.4  # 宽度
+        curve_inset_height = 0.45  # 高度
         inset = ax_curve.inset_axes([curve_inset_left, curve_inset_bottom,
                                      curve_inset_width, curve_inset_height])
+        _apply_plot_axes_style(inset, style)
         for kind in zoom_kinds:
             mean, std = curve_stats[kind]
             t = np.arange(len(mean), dtype=np.float64) * dt
             color = PAPER_COLORS[kind]
-            inset.plot(t, mean, color=color, linewidth=1.45)
+            inset.plot(t, mean, color=color, linewidth=style['inset_curve_linewidth'])
             inset.fill_between(t, np.maximum(0.0, mean - std), mean + std,
                                color=color, alpha=0.12, linewidth=0)
         all_zoom = np.concatenate([curve_stats[k][0] + curve_stats[k][1]
                                    for k in zoom_kinds])
         upper = max(float(np.quantile(all_zoom, 0.99)) * 1.12, 0.5)
         inset.set_xlim(float(3.0), float(4.0))  # 显示范围
-        inset.set_ylim(1.1, 2.6)
-        inset.grid(alpha=0.2, linewidth=0.45)
-        inset.tick_params(labelsize=6.5, direction='in')
+        inset.set_ylim(1.2, 2.5)
+        inset.grid(alpha=0.2, linewidth=style['inset_grid_linewidth'])
+        inset.xaxis.get_offset_text().set_fontsize(style['inset_tick_fontsize'])
+        inset.yaxis.get_offset_text().set_fontsize(style['inset_tick_fontsize'])
+        inset.tick_params(labelsize=style['inset_tick_fontsize'], direction='in')
         # inset.text(0.5, 0.97, 'Neural variants', transform=inset.transAxes,
         #            ha='center', va='top', fontsize=6.5)
         mark_inset(ax_curve, inset, loc1=2, loc2=4, fc='none',
-                   ec='#666666', lw=0.75, alpha=0.85)
+                   ec='#666666', lw=style['connector_linewidth'], alpha=0.85)
 
     arrays = [[ep['ADE (m)'] for ep in output[kind]['episodes']] for kind in models]
     colors = [PAPER_COLORS[k] for k in models]
-    _boxplot_with_points(ax_box, arrays, models, colors, widths=0.48, fontsize=8)
-    ax_box.set_ylabel('Episode-level ADE (m)', fontsize=9)
+    _boxplot_with_points(ax_box, arrays, models, colors, widths=0.48, fontsize=style['box_category_fontsize'], plot_style=style)
+    ax_box.set_ylabel('Episode-level ADE (m)', fontsize=style['box_label_fontsize'])
     ax_box.set_ylim(0, 25)  # 图(b)主图 y 轴范围
-    ax_box.set_title('(b) Test episode distributions', fontsize=10, pad=8)
-    ax_box.grid(axis='y', alpha=0.24, linewidth=0.6)
-    ax_box.tick_params(axis='y', labelsize=8.5)
+    ax_box.set_title('Test episode distributions', fontsize=style['box_title_fontsize'], pad=8)
+    ax_box.grid(axis='y', alpha=0.24, linewidth=style['grid_linewidth'])
+    ax_box.tick_params(axis='y', labelsize=style['tick_fontsize'])
 
     # A dedicated inset prevents the large Parametric-EDMDc tail from hiding 右侧箱线图
     # the small but meaningful distribution differences among K0/K1-P/K1-F/K2.
@@ -296,25 +382,31 @@ def plot_six_models(path, output, dt, models=None):
             1.0 - box_inset_right - box_inset_width,
             1.0 - box_inset_top - box_inset_height,
             box_inset_width, box_inset_height])
+        _apply_plot_axes_style(box_inset, style)
         neural_arrays = [arrays[models.index(k)] for k in zoom_kinds]
         neural_colors = [PAPER_COLORS[k] for k in zoom_kinds]
         neural_positions = np.asarray([models.index(k) + 1 for k in zoom_kinds])
         _boxplot_with_points(box_inset, neural_arrays, zoom_kinds, neural_colors,
                              positions=neural_positions, widths=0.48,
-                             fontsize=6.3, scatter=True)
+                             fontsize=style['box_inset_category_fontsize'], scatter=True, plot_style=style)
         box_inset.set_xlim(neural_positions.min() - 0.5, neural_positions.max() + 0.5)
         finite = np.concatenate([np.asarray(x, dtype=float) for x in neural_arrays if len(x)])
         q_hi = float(np.quantile(finite, 0.985)) if len(finite) else 1.0
         box_inset.set_ylim(0.3, 1.9)  # 右侧箱线图
-        box_inset.grid(axis='y', alpha=0.2, linewidth=0.4)
-        box_inset.tick_params(axis='y', labelsize=6.2)
+        box_inset.grid(axis='y', alpha=0.2, linewidth=style['box_inset_grid_linewidth'])
+        box_inset.yaxis.get_offset_text().set_fontsize(style['box_inset_tick_fontsize'])
+        box_inset.tick_params(axis='y', labelsize=style['box_inset_tick_fontsize'])
         # box_inset.text(0.5, 0.97, 'K0–K2 detail', transform=box_inset.transAxes,
         #                ha='center', va='top', fontsize=6.5)
         box_inset.tick_params(axis='x', labelrotation=0)
         mark_inset(ax_box, box_inset, loc1=2, loc2=4, fc='none',
-                   ec='#666666', lw=0.75, alpha=0.85)
+                   ec='#666666', lw=style['connector_linewidth'], alpha=0.85)
 
-    fig.subplots_adjust(left=0.085, right=0.985, bottom=0.22, top=0.88, wspace=0.28)
+    # 子图编号位于轴标签和旋转的类别标签下方。
+    for ax, label in zip(axs, ('(a)', '(b)')):
+        ax.text(0.5, -0.18, label, transform=ax.transAxes,
+                ha='center', va='top', fontsize=style['panel_fontsize'], clip_on=False)
+    fig.subplots_adjust(left=0.14, right=0.97, bottom=0.19, top=0.94, hspace=0.4)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(path, bbox_inches='tight')
@@ -380,15 +472,15 @@ CHASSIS_TRUTH_COLOR = '#0072BD'
 # Main-panel limits: zero-based (row, column). None keeps automatic limits.
 # xlim: seconds; ylim columns: yaw rate (rad/s), roll angle (deg), LTR.
 CHASSIS_MAIN_LIMITS = {
-    (0, 0): {'xlim': None, 'ylim': (-0.18, 0.3)},
-    (0, 1): {'xlim': None, 'ylim': None},
-    (0, 2): {'xlim': None, 'ylim': None},
-    (1, 0): {'xlim': None, 'ylim': None},
-    (1, 1): {'xlim': None, 'ylim': None},
-    (1, 2): {'xlim': None, 'ylim': None},
-    (2, 0): {'xlim': None, 'ylim': None},
-    (2, 1): {'xlim': None, 'ylim': None},
-    (2, 2): {'xlim': None, 'ylim': None},
+    (0, 0): {'xlim': None, 'ylim': (-0.18, 0.4)},
+    (0, 1): {'xlim': None, 'ylim': (-2, 2.5)},
+    (0, 2): {'xlim': None, 'ylim': (-0.45, 0.6)},
+    (1, 0): {'xlim': None, 'ylim': (-0.2, 0.3)},
+    (1, 1): {'xlim': None, 'ylim': (-1.5, 1.8)},
+    (1, 2): {'xlim': None, 'ylim': (-0.5, 0.6)},
+    (2, 0): {'xlim': None, 'ylim': (-0.25, 0.35)},
+    (2, 1): {'xlim': None, 'ylim': (-2.2, 4.5)},
+    (2, 2): {'xlim': None, 'ylim': (-0.6, 1.2)},
 }
 
 CHASSIS_INSET_DEFAULTS = {
@@ -406,9 +498,42 @@ CHASSIS_INSET_OVERRIDES = {
         'xlim': (1.2, 1.8),
         'ylim': (0.14, 0.25),
     }, 
-    (0, 1): {}, (0, 2): {},
-    (1, 0): {}, (1, 1): {}, (1, 2): {},
-    (2, 0): {}, (2, 1): {}, (2, 2): {},
+    (0, 1): {
+        'bounds': (0.5, 0.1, 0.43, 0.40),
+        'xlim': (1.3, 2.1),
+        'ylim': (0.9, 1.5),
+    }, 
+    (0, 2): {
+        'bounds': (0.4, 0.1, 0.43, 0.40),
+        'xlim': (1.4, 2),
+        'ylim': (0.2, 0.4),
+    },
+    (1, 0): {
+        'bounds': (0.4, 0.1, 0.43, 0.40),
+        'xlim': (0.5, 1.2),
+        'ylim': (-0.2, -0.1),
+    }, 
+    (1, 1): {
+        'bounds': (0.5, 0.1, 0.43, 0.40),
+        'xlim': (1.8, 2.5),
+        'ylim': (0.1, 1),
+    },
+    (1, 2): {},
+    (2, 0): {
+        'bounds': (0.2, 0.1, 0.43, 0.40),
+        'xlim': (1.0, 1.8),
+        'ylim': (0.15, 0.25),
+    }, 
+    (2, 1): {
+        'bounds': (0.2, 0.1, 0.43, 0.40),
+        'xlim': (2.5, 3.2),
+        'ylim': (2.1, 3),
+    },
+    (2, 2): {
+        'bounds': (0.2, 0.1, 0.43, 0.40),
+        'xlim': (2.2, 3.0),
+        'ylim': (0.4, 0.8),
+    },
 }
 
 
@@ -419,6 +544,7 @@ def _add_chassis_detail(ax, time_s, ground_truth, predictions, dt, row, col):
     All selected model curves remain visible for an honest local comparison.
     """
     from mpl_toolkits.axes_grid1.inset_locator import mark_inset
+    style = _scaled_plot_style(CHASSIS_PLOT_STYLE)
     settings = {**CHASSIS_INSET_DEFAULTS, **CHASSIS_INSET_OVERRIDES.get((row, col), {})}
     t = np.asarray(time_s, dtype=float)
     gt = np.asarray(ground_truth, dtype=float)
@@ -443,11 +569,12 @@ def _add_chassis_detail(ax, time_s, ground_truth, predictions, dt, row, col):
     if len(xlim) != 2 or xlim[0] >= xlim[1]:
         raise ValueError(f'Invalid chassis inset xlim for panel {(row, col)}')
     inset = ax.inset_axes(settings['bounds'])
+    _apply_plot_axes_style(inset, style)
     # Copy main-panel styles so the inset and figure legend agree.
     for line in ax.lines:
         inset.plot(line.get_xdata(), line.get_ydata(), color=line.get_color(),
                    linestyle=line.get_linestyle(),
-                   linewidth=1.45 if line.get_label() == 'K2' else 1.05,
+                   linewidth=style['inset_k2_linewidth'] if line.get_label() == 'K2' else style['inset_curve_linewidth'],
                    alpha=line.get_alpha(), zorder=line.get_zorder())
     inset.set_xlim(*xlim)
     ylim = settings['ylim']
@@ -467,11 +594,13 @@ def _add_chassis_detail(ax, time_s, ground_truth, predictions, dt, row, col):
     if len(ylim) != 2 or ylim[0] >= ylim[1]:
         raise ValueError(f'Invalid chassis inset ylim for panel {(row, col)}')
     inset.set_ylim(*ylim)
-    inset.grid(alpha=0.2, linewidth=0.4)
-    inset.tick_params(labelsize=5.5, pad=1, direction='in')
+    inset.grid(alpha=0.2, linewidth=style['inset_grid_linewidth'])
+    inset.xaxis.get_offset_text().set_fontsize(style['inset_tick_fontsize'])
+    inset.yaxis.get_offset_text().set_fontsize(style['inset_tick_fontsize'])
+    inset.tick_params(labelsize=style['inset_tick_fontsize'], pad=1, direction='in')
     loc1, loc2 = settings['connector_corners']
     mark_inset(ax, inset, loc1=loc1, loc2=loc2, fc='none',
-               ec='#888888', lw=0.55, alpha=0.8)
+               ec='#888888', lw=style['connector_linewidth'], alpha=0.8)
     return {'xlim': tuple(xlim), 'ylim': tuple(ylim),
             'mean_baseline_minus_k2_error': float(best_score) if np.isfinite(best_score) else None}
 
@@ -548,12 +677,16 @@ def plot_chassis_comparison(cfg, project_root, output_dir, *, split='test',
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
+    style = _scaled_plot_style(CHASSIS_PLOT_STYLE)
     _paper_style(plt)
     fig, axs = plt.subplots(3, 3, figsize=(14.0, 10.0), sharex=False,
                             gridspec_kw={'wspace': .22, 'hspace': .27})
+    for ax in axs.flat:
+        _apply_plot_axes_style(ax, style)
     headings = ('Yaw rate (rad/s)', 'Roll angle (deg)', 'LTR')
+    axis_labels = (r'$r$ (rad/s)', r'$\phi$ (deg)', r'$\mathrm{LTR}$ (-)')
     for col, heading in enumerate(headings):
-        axs[0, col].set_title(heading, fontsize=11, pad=9)
+        axs[0, col].set_title(heading, fontsize=style['title_fontsize'], pad=9)
     time_s = np.arange(prediction_steps, h + prediction_steps + 1, dtype=np.float64) * dt
     styles = {
         'EDMDc': (PAPER_COLORS['EDMDc'], ':'),
@@ -579,7 +712,7 @@ def plot_chassis_comparison(cfg, project_root, output_dir, *, split='test',
             for col, values in enumerate(gt):
                 row_ground_truth.append(np.asarray(values, dtype=float))
                 axs[row, col].plot(time_s, values, label='TruckSim', color=CHASSIS_TRUTH_COLOR,
-                                   linewidth=2.0, zorder=3)
+                                   linewidth=style['truth_linewidth'], zorder=3)
             for kind in models:
                 with torch.inference_mode():
                     prediction = _run_model(loaded_models[kind], kind, batch, device, dt)
@@ -594,7 +727,7 @@ def plot_chassis_comparison(cfg, project_root, output_dir, *, split='test',
                 for col, values in enumerate(channel_data):
                     row_predictions[kind].append(np.asarray(values, dtype=float))
                     axs[row, col].plot(time_s, values, label=kind, color=color,
-                                       linestyle=ls, linewidth=1.65 if kind == 'K2' else 1.2,
+                                       linestyle=ls, linewidth=style['k2_linewidth'] if kind == 'K2' else style['curve_linewidth'],
                                        alpha=.96 if kind == 'K2' else .88,
                                        zorder=10 if kind == 'K2' else 5)
             note = (f'load={float(ep.info["payload_kg"]):g} kg, '
@@ -602,7 +735,7 @@ def plot_chassis_comparison(cfg, project_root, output_dir, *, split='test',
                     rf'$v_0$={float(ep.info["vx_init_kmh"]):g} km/h')
             for ax in axs[row]:
                 ax.text(0.025, 0.965, note, transform=ax.transAxes,
-                        ha='left', va='top', fontsize=7.8, color='black',
+                        ha='left', va='top', fontsize=style['note_fontsize'], color='black',
                         bbox={'boxstyle': 'square,pad=0.25',
                               'facecolor': '#DDEEF5', 'edgecolor': 'none'},
                         zorder=20)
@@ -613,9 +746,17 @@ def plot_chassis_comparison(cfg, project_root, output_dir, *, split='test',
                     axs[row, col].set_xlim(*limits['xlim'])
                 if limits.get('ylim') is not None:
                     axs[row, col].set_ylim(*limits['ylim'])
-                axs[row, col].grid(alpha=.22, linewidth=.6)
-                axs[row, col].tick_params(labelsize=8, labelbottom=True)
-                axs[row, col].set_xlabel('Time from first input (s)', fontsize=9)
+                axs[row, col].grid(alpha=.22, linewidth=style['grid_linewidth'])
+                axs[row, col].tick_params(labelsize=style['tick_fontsize'], labelbottom=True)
+                axs[row, col].set_ylabel(axis_labels[col], fontsize=style['label_fontsize'])
+                if row == 2:
+                    axs[row, col].set_xlabel(r'$t$ (s)', fontsize=style['label_fontsize'])
+                # 按行编号：(a)～(i)；底行给横坐标标题预留空间。
+                axs[row, col].text(
+                    0.5, -0.3 if row == 2 else -0.16,
+                    f'({chr(ord("a") + row * 3 + col)})',
+                    transform=axs[row, col].transAxes, ha='center', va='top',
+                    fontsize=style['panel_fontsize'], clip_on=False)
                 inset_details.append(_add_chassis_detail(
                     axs[row, col], time_s, row_ground_truth[col],
                     {k: row_predictions[k][col] for k in models}, dt, row, col))
@@ -640,8 +781,9 @@ def plot_chassis_comparison(cfg, project_root, output_dir, *, split='test',
                 'sample_seed': int(cfg.get('training', {}).get('seed', 2026) if seed is None else seed),
             })
         handles, labels = axs[0, 0].get_legend_handles_labels()
-        fig.legend(handles, labels, loc='lower center', bbox_to_anchor=(.5, .025),
-                   ncol=len(models) + 1, fontsize=8.5, frameon=False, columnspacing=1.35, handlelength=2.5)
+        # 图例位置
+        fig.legend(handles, labels, loc='lower center', bbox_to_anchor=(.5, .07),
+                   ncol=len(models) + 1, fontsize=style['legend_fontsize'], frameon=False, columnspacing=1.35, handlelength=2.5)
         # fig.suptitle('Chassis response prediction: six Koopman models vs TruckSim',
         #              fontsize=13, y=.991)
         # Different rows can have different inputs: this is NOT a controlled
@@ -650,7 +792,7 @@ def plot_chassis_comparison(cfg, project_root, output_dir, *, split='test',
         #          ha='center', va='center', fontsize=8, color='#555555')
         # fig.text(.5, .975, f'{prediction_steps}-step-ahead prediction (true history refreshed at each origin)',
         #          ha='center', va='top', fontsize=11)
-        fig.subplots_adjust(left=.13, right=.985, top=.91, bottom=.17, wspace=.28, hspace=.45)
+        fig.subplots_adjust(left=.13, right=.985, top=.91, bottom=.20, wspace=.38, hspace=.55)
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
         suffix = '' if prediction_steps == 1 else f'_{prediction_steps}step'

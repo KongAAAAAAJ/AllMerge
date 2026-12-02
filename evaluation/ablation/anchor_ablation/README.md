@@ -350,3 +350,58 @@ checkpoint 的训练来源必须一致；缺失或不一致直接报错。输出
 TruckSim 来源表示持续重规划下的实际未来 4 秒，不是固定当前规划的跟踪轨迹；
 不使用 Polynomial 的冻结尾部裁剪规则。两种来源始终使用同一组完整未来样本。
 A0 控制库和 A2 scorer 不增加来源开关；共享候选池可供新数据的两种来源共用。
+
+## 手动选景：Anchor / Diffusion 轨迹对比
+
+从 `all_merge` 目录运行独立入口：
+
+```cmd
+python -m evaluation.ablation.anchor_ablation.manual_visualization ^
+  --config configs/evaluation/anchor_manual_visualization.yaml
+```
+
+编辑示例 YAML 的 `models` 与 `scenes` 列表即可控制模型列数和场景。每个模型填写唯一的
+`id`（字母、数字、下划线或连字符）、显示名称 `label` 和 Diffusion `checkpoint`。
+支持 A0–A3，允许同策略多个版本、不同候选数量、不同 loss 和 K2 权重，按列表顺序绘制。
+模型沿用各自 checkpoint 的推理配置；其依赖的固定 anchor bank、scorer 和 K2 文件仍需存在。
+
+场景填写 `label`、`episode`、`frame`、`ego`，例如：
+
+```yaml
+scenes:
+  - label: Scene 1
+    episode: 881
+    frame: 16
+    ego: 0
+  - label: Scene 2
+    episode: 826
+    frame: 52
+    ego: 2
+```
+
+这些值是存储的 `episode_index/frame_index/ego_index`，不是数组行号，ego 从 0 开始。
+`split: all` 默认跨 train/val/test 查找，也可指定其中一个 split。缺失或不唯一时直接报错，
+不会随机替换；安全计算所需的同帧三车同步上下文必须完整。只解压所选 episode 的数据。
+
+通用字段：`dataset_root` 为数据集根目录，`trajectory_source` 为统一专家参考来源
+（`polynomial` 或默认 `trucksim_closed_loop`），`seed` 默认 5，`device` 默认 `auto`，
+`output_dir` 为输出目录。相对路径均相对 `all_merge` 根目录解析，支持绝对路径。
+checkpoint 训练来源与参考来源不同会提示并写入清单，允许探索性比较。
+
+每个场景输出一张 2×N 组图（PDF、PNG），上行是各模型通过自身 K2 执行的 anchors，
+下行是淡色 anchors、全部有效 diffusion 候选和突出的最终选中轨迹，不执行 JTP。
+全部主图共享坐标范围；A1–A3 上行含局部放大窗。不安全 anchors 沿用现有 PDF 的
+collision/road 教师标签口径显示为红色虚线，教师参数取自 `configs/train/a2_scorer.yaml`，
+展开值记录在清单。绘图实现在独立的 `manual_plotting.py`，不调用旧绘图代码。
+
+每次模型/场景推理前重置同一随机种子，列表增删或排序不会改变输入噪声。
+文件名含场景序号和实际 ID，例如 `scene_001_episode_881_frame_16_ego_0.pdf`。
+同名结果再次运行会覆盖。另外输出：
+
+- 同名 `.npz`：用 `np.load(path, allow_pickle=False)` 读取；`features__*`、`targets__*`
+  保存场景和参考，`expert_xy` 为绘图专家轨迹，`model_ids` 保存列顺序。
+  `model__<id>__*` 保存 anchors、候选、有效性/安全标签、选中索引/轨迹与控制序列。
+- `run_manifest.json`：展开配置、场景 split/分片/行号、模型路径与 SHA256、策略、epoch、
+  模型配置、K2 权重哈希、来源差异、随机种子和输出路径。不输出指标表。
+
+逐模型加载控制显存用量。模型间配置差异应在解释图像时考虑；现有评估入口行为不变。

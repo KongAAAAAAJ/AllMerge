@@ -6,14 +6,18 @@ python evaluation/ablation/run_anchor.py ^
   --stage all ^
   --methods A0 A1 A2 ^
   --split test ^
-  --checkpoint-a0 outputs/anchor_ablation/diffusion_ckpt/dual/A0_anchor_assignment_new/best_through_epoch_0045.pt ^
-  --checkpoint-a1 outputs/anchor_ablation/diffusion_ckpt/dual/A1_anchor_assignment_new/best_through_epoch_0045.pt ^
-  --checkpoint-a2 outputs/anchor_ablation/diffusion_ckpt/dual/A2_anchor_assignment_new/best_through_epoch_0045.pt ^
+  --checkpoint-a0 outputs/anchor_ablation/diffusion_ckpt/dual/A0_new/best_through_epoch_0045.pt ^
+  --checkpoint-a1 outputs/anchor_ablation/diffusion_ckpt/dual/A1_new/best_through_epoch_0045.pt ^
+  --checkpoint-a2 outputs/anchor_ablation/diffusion_ckpt/dual/A2_new/best_through_epoch_0045.pt ^
   --jtp-config configs/projection/jtp.yaml ^
   --num-workers 0
   <!-- --allow-trajectory-source-mismatch -->
 
   --stage anchors 前四项指标      --stage feasibility Planning minADE 和 Pre-proj. Feas.      --stage all 六项指标；不执行迭代投影，Proj. Corr. 为 --
+
+## 手动选场景绘制场景图
+python -m evaluation.ablation.anchor_ablation.manual_visualization ^
+  --config configs/evaluation/anchor_manual_visualization.yaml
 
 
 ## JTP Ablation，评估投影前后模型命令：
@@ -34,7 +38,7 @@ python evaluation/ablation/run_jtp.py ^
 ## Fuel Ablation，评估燃油loss消融：
 python evaluation/ablation/run_fuel_aware.py ^
   --config configs/train/diffusion.yaml ^
-  --checkpoint F0=outputs/anchor_ablation/diffusion_ckpt/dual/A0_anchor_assignment/best.pt ^
+  --checkpoint F0=outputs/fuel_ablation/F0/best.pt ^
   --checkpoint F3=outputs/anchor_ablation/diffusion_ckpt/dual/A0_new/best.pt ^
   --paper-ours F3 ^
   --split test ^
@@ -46,4 +50,10 @@ python evaluation/ablation/run_fuel_aware.py ^
   --device cuda ^
   --output-dir outputs/fuel_ablation/test_A0
 
-Fuel evaluation: F0/F1/F2/F3 are comparison labels and do not constrain fuel/progress training weights. Each checkpoint uses the inference selection policy resolved by the existing loader (candidate_score or goal_endpoint); legacy policies may be migrated by that loader. The evaluator retains trajectory/LTR, model/K2 compatibility, fuel calibration, and non-F0 progress-threshold checks. checkpoint_info in evaluation_manifest.json records training_loss_config and the resolved mode_selection. The command above compares A0_anchor_assignment with A0_new; this is a comparison of training schemes rather than an isolated fuel-loss ablation. For a smoke run, use --num-samples 3 --seeds 0 and a separate --output-dir.
+## 从评估数据重绘 JTP 稳定性图
+
+无需模型或重新评估，在 `all_merge` 目录运行：
+
+python evaluation/ablation/replot_jtp_stability.py ^
+  --input-dir outputs/jtp_ablation/final_A0_frame_1000
+

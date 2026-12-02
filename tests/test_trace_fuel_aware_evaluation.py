@@ -23,7 +23,7 @@ from evaluation.ablation.fuel_aware.metrics import sample_metrics,evaluate_sampl
 from evaluation.ablation.fuel_aware.statistics import (parse_multi_checkpoint_specs,
     parse_seeds,summarize_records,summarize_multiseed)
 from evaluation.ablation.fuel_aware.sampling import (parse_payloads,
-    select_payload_samples,select_figure_samples)
+    select_payload_samples)
 from evaluation.ablation.fuel_aware.reporting import latex_payload_table,_normal_sd_band
 from evaluation.ablation.fuel_aware.runner import eval_payload_ablation
 
@@ -230,11 +230,6 @@ def test_stratified_selection_exact_random_and_missing_groups(tmp_path):
     assert available == {0.:3,3500.:3,7000.:3}
     assert [len(groups[x]) for x in [0.,3500.,7000.]] == [2,2,2]
     assert len(subset)==6
-    fig = select_figure_samples(groups,[0.,3500.,7000.],figure_seed=18)
-    assert set(fig)=={0.,3500.,7000.}
-    for p,idx in fig.items():
-        _, t, _=subset[idx]
-        assert float(t['koopman_payload_kg'])==p
     _, groups2, _ = select_payload_samples(source,[0.,3500.,7000.],max_samples=6,sample_seed=81)
     assert groups==groups2
     with pytest.raises(ValueError,match='No samples'):

@@ -1,0 +1,25 @@
+﻿dataset_root: outputs/expert_dataset/expert_trucksim_dual_100k
+split: all
+trajectory_source: polynomial # trucksim_closed_loop or polynomial
+seed: 5
+device: auto
+output_dir: outputs/anchor_ablation/manual_visualization
+
+# Ordered columns; repeat strategies with distinct IDs to compare training variants.
+models:
+  - id: a0
+    label: Fixed Anchor
+    checkpoint: outputs/anchor_ablation/diffusion_ckpt/dual/A0_anchor_assignment_new/best.pt
+  - id: a1
+    label: Dynamic Anchor
+    checkpoint: outputs/anchor_ablation/diffusion_ckpt/dual/A1_anchor_assignment_new/best.pt
+  - id: a2
+    label: Adaptive Anchor
+    checkpoint: outputs/anchor_ablation/diffusion_ckpt/dual/A2_anchor_assignment_new/best.pt
+
+# Stored metadata IDs, not row offsets. Each entry generates one 2 x N figure.
+scenes:
+  - label: Scene 1
+    episode: 881
+    frame: 16
+    ego: 0

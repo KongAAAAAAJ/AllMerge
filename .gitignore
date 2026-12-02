@@ -47,3 +47,6 @@ __pycache__/
 !/tests/test_jtp_distributions.py
 !/tests/test_jtp_statistics.py
 !/tests/test_jtp_parallel.py
+
+# Manual scene comparison regression coverage.
+!/tests/test_anchor_manual_visualization.py

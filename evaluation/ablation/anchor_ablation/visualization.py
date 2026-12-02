@@ -321,15 +321,6 @@ def draw_diffusion_planning(path: Path, scenes, *, scene_labels):
                         color="#f2a541", linewidth=0.85, alpha=0.36,
                         label="Diffusion candidates" if index == 0 else None)
 
-            if 'planning_comparison' in item:
-                comparison = item['planning_comparison']
-                scores = ', '.join(f"{score:.2f}" for score in comparison['top_scores'])
-                ax.text(0.98, 0.02,
-                        f"Common top-3: {scores}\nSafe modes: {comparison['safe_count']} | "
-                        f"Top-3 diversity: {comparison['top3_diversity_m']:.2f} m",
-                        transform=ax.transAxes, ha='right', va='bottom', fontsize=7,
-                        bbox={'facecolor': 'white', 'alpha': 0.8, 'edgecolor': 'none'})
-
             raw = np.asarray(item["selected_raw_xy"])
             ax.plot(np.r_[0.0, raw[:, 0]], np.r_[0.0, raw[:, 1]],
                     color="#d62728", linewidth=2.0, linestyle=":",
