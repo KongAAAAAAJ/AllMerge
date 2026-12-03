@@ -1,0 +1,17 @@
+# P2 nominal geometry, not manufacturer-certified measurements of the data vehicle.
+# Rear axle proxy is based on scene_28_1 trailer geometry and typical kingpin setback.
+vehicle:
+  nominal_payload_kg: 0.0
+  nominal_road_mu: 0.8
+  wheelbase_m: 6.35
+  cab_center_to_rear_axle_m: -4.336
+  kingpin_from_trailer_front_m: 0.9144
+  fifth_wheel_ahead_of_rear_axle_m: 0.1
+  trailer_kingpin_to_axle_group_m: 11.0
+reconstruction:
+  causal_window: 5
+  future_window: 7
+  min_speed_mps: 1.0
+  max_accel_mps2: 2.5
+  max_steer_rad: 0.61
+  visualize: true

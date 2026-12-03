@@ -1,10 +1,8 @@
 """TruckSim reference-command collection with one child process per trajectory.
 
-A process may crash during native DLL teardown even after producing all output.
-The parent therefore accepts only COMPLETE, independently audited artifacts,
-regardless of child exit status. Each child writes to an isolated staging
-folder; the parent alone publishes verified files to the training directory.
-This does not claim that the native heap defect has been repaired.
+Each worker uses one Chapter 6 native session. Model I/O contracts are checked
+in separate Chapter 4 processes. Only normally exited workers with complete,
+independently audited data are published to the training directory.
 """
 from __future__ import annotations
 
@@ -28,6 +26,9 @@ from highway_env.vehicle.koopman.data.processing import (
 )
 from highway_env.vehicle.koopman.data.fuel import (
     BilinearMap, interval_fuel_labels, load_fuel_calibration,
+)
+from highway_env.vehicle.koopman.data.native_session import (
+    KoopmanTruckSimSession, LIFECYCLE, probe_contract,
 )
 
 
@@ -685,8 +686,7 @@ class ReferenceActuator:
 
 def run_worker(cfg, run, output_dir):
     """Executed exactly once in a dedicated subprocess. No reuse of native DLL."""
-    from highway_env.vehicle.trucksim_simulation.Trucksim_Simulation_ltr import (
-        TrucksimSimulationLTR, plot_all_exports)
+    from highway_env.vehicle.trucksim_simulation.Trucksim_Simulation_ltr import plot_all_exports
 
     model = model_for_run(cfg, run)
     validate(cfg, require_local_files=True, model_id=model["id"])
@@ -736,7 +736,7 @@ def run_worker(cfg, run, output_dir):
             cfg["reference_controller"]["engine_map_path"], engine_map)
     print(f"[WORKER] Controller ready; engine map={map_origin}, sha256={expected_map_sha[:12]}; "
           f"native DLL not loaded yet: {run['id']}", flush=True)
-    sim = TrucksimSimulationLTR(model["simfile"], model["dll"])
+    sim = KoopmanTruckSimSession(model["simfile"], model["dll"], run["native_contract"])
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
     t0_start = time.monotonic()
@@ -803,6 +803,9 @@ def run_worker(cfg, run, output_dir):
             states.append(np.asarray(x, dtype=float).copy())
             if status:
                 raise RuntimeError(f"TruckSim solver stopped early at t={tn:g} status={status}")
+        # Finish the native lifecycle before processing or writing any data.
+        sim.stop()
+        print(f"[WORKER] Native lifecycle complete: {run['id']}", flush=True)
         times = np.asarray(times)
         raw = np.stack(states)
         native = np.stack(us_native)
@@ -819,9 +822,7 @@ def run_worker(cfg, run, output_dir):
         fuel_10hz = resample_engine_fuel(
             times, processed["t10_s"], extra["engine_rpm"], fuel_raw)
         processed.update(fuel_10hz)
-        # The stand-alone LTR probe saves data before closing its one-shot
-        # session. Follow the same sequence here. This worker has exactly one
-        # TruckSim simulation and will exit without reinitializing the DLL.
+        # Native termination has completed; write audited artifacts to staging.
         path = out / (run["id"] + ".npz")
         # Write the NPZ archive to a temporary file, then publish atomically.
         npz_temp = path.with_name(path.name + ".writing")
@@ -887,7 +888,7 @@ def run_worker(cfg, run, output_dir):
             "fuel_label_method": "RPM-throttle bilinear map; ZOH throttle; trapezoidal interval integration",
             "excitation_config": cfg["excitation"],
             "mode": mode, "train_eligible": True,
-            "native_shutdown_mode": "skip_terminate_one_shot_process",
+            "native_shutdown_mode": LIFECYCLE,
             "duration_actual_s": float(times[-1]-times[0]),
             "solver_dt_s": dt, "target_dt_s": cfg["excitation"]["target_dt_s"],
             "raw_samples": len(times), "target_samples": len(processed["t10_s"]),
@@ -911,14 +912,13 @@ def run_worker(cfg, run, output_dir):
         audit = audit_npz(path)
         if not audit["valid"]:
             raise RuntimeError(f"Dataset audit failed: {audit['issues']}")
-        # Write the completion record BEFORE optional plotting and DLL shutdown.
-        # The parent independently audits all artifacts even if the worker
-        # terminates abnormally after this point.
+        # Completion record follows successful native termination and audit.
+        # The parent additionally requires normal process exit.
         result = {"status": "data_written", "run_id": run["id"], "npz": str(path),
                   "csv": str(csv_path), "duration_s": meta["duration_actual_s"],
                   "samples": len(times), "train_eligible": True,
                   "wall_time_s": round(time.monotonic()-t0_start,3),
-                  "native_shutdown_mode": "skip_terminate_one_shot_process"}
+                  "native_shutdown_mode": LIFECYCLE}
         json_write(out / (run["id"] + ".result.json"), result)
         print(f"[WORKER] DATA COMPLETE {run['id']} {len(times)} raw / "
               f"{len(processed['t10_s'])} target samples", flush=True)
@@ -930,16 +930,11 @@ def run_worker(cfg, run, output_dir):
                                  title=f"TruckSim TRACE | {run['id']} | {mode}")
             except Exception as exc:
                 print(f"[WORKER] WARNING: plot failed: {exc}", flush=True)
-        # Do not invoke vs_terminate_run, vs_terminate or vs_free_all. A worker
-        # is single-use; the parent still validates data after its process exits.
-        sim.stop(native_terminate=False)
-        print(f"[WORKER] One-shot data saved: {run['id']}", flush=True)
+        print(f"[WORKER] Data saved after native termination: {run['id']}", flush=True)
         return result
     finally:
         if started and sim.is_running:
-            # Error-path cleanup must not call the known-failing native API.
-            # The parent accepts only fully verified artifacts, not exit codes.
-            sim.stop(native_terminate=False)
+            sim.stop()
 
 
 def _decode_process_output(output):
@@ -949,10 +944,9 @@ def _decode_process_output(output):
 
 
 def verify_run_artifacts(directory, job, cfg):
-    """Check actual trajectory completeness independently of worker exit code.
+    """Check complete artifacts and the new native lifecycle marker.
 
-    Only a complete set of parseable NPZ/CSV/metadata files with the exact
-    requested settings can be accepted. PNG and worker result JSON are optional.
+    Publication additionally requires a successful process exit.
     """
     root = Path(directory)
     rid = job["id"]
@@ -969,6 +963,8 @@ def verify_run_artifacts(directory, job, cfg):
     try:
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
         expected = job["expected_condition"]
+        if meta.get("native_shutdown_mode") != LIFECYCLE:
+            issues.append("dataset was not collected with the validated Chapter 6 lifecycle")
         if meta.get("run_id") != rid or meta.get("model_id") != job["model_id"]:
             issues.append("metadata run/model ID mismatch")
         if meta.get("pattern") != job["pattern"] or meta.get("seed") != job["seed"]:
@@ -1145,12 +1141,14 @@ def verify_run_artifacts(directory, job, cfg):
         basic = audit_npz(npz)
         if not basic["valid"]:
             issues += basic["issues"]
-        # Worker marker is optional: an interpreter may fail after all data
-        # files are fully written but before writing the marker.
         result_path = root / (rid + ".result.json")
-        if result_path.exists():
+        if not result_path.is_file():
+            issues.append("missing worker completion marker")
+        else:
             info = json.loads(result_path.read_text(encoding="utf-8"))
-            if info.get("run_id") != rid or info.get("train_eligible") is not True:
+            if (info.get("run_id") != rid or info.get("train_eligible") is not True
+                    or info.get("status") != "data_written"
+                    or info.get("native_shutdown_mode") != LIFECYCLE):
                 issues.append("worker result marker mismatch")
         return {"valid": not issues, "issues": issues,
                 "files": [p.name for p in names], "samples": samples}
@@ -1225,11 +1223,23 @@ def collect_batch(cfg, config_path, project_root, dry_run=False, model_id=None, 
     # File signatures alone cannot capture linked TruckSim .par contents;
     # operator verifies every .sim and its referenced parameters manually.
     signatures = {mid: model_signature(m) for mid, m in models.items()}
+    # Chapter 4 must execute in a different process, never in a trajectory
+    # worker. Check every physical model before any native buffers are used.
+    contracts = {}
+    for mid, m in models.items():
+        contract = probe_contract(m["simfile"], m["dll"], float(cfg["batch"]["timeout_s_per_run"]), project_root)
+        if model_signature(m) != signatures[mid]:
+            raise RuntimeError(f"TruckSim model {mid} changed during I/O preflight")
+        if contract["t_stop"] >= 0 and contract["t_stop"] - contract["t_start"] + 1e-8 < float(cfg["excitation"]["duration_s"]):
+            raise ValueError(f"TruckSim model {mid} cannot cover requested duration")
+        contracts[mid] = contract
+        print(f"[NATIVE CONTRACT] {mid} {contract}", flush=True)
     batch_name = (f"{model_id}_{speed_tier}" if model_id is not None and speed_tier is not None
                   else model_id if model_id is not None
                   else f"speed_{speed_tier}" if speed_tier else "all")
     json_write(output / f"batch_config_{batch_name}.json", {
         "config": cfg, "model_signatures_before": signatures,
+        "native_lifecycle": LIFECYCLE, "native_contracts": contracts,
         "engine_map_sha256": engine_map_sha256,
         "engine_map_rows": len(batch_engine_map),
         "engine_torque_map_sha256": torque_map.sha256,
@@ -1255,6 +1265,7 @@ def collect_batch(cfg, config_path, project_root, dry_run=False, model_id=None, 
             if model_signature(m) != signatures[mid]:
                 raise RuntimeError(f"TruckSim model {mid} changed mid-batch")
         job["expected_signature"] = signatures[job["model_id"]]
+        job["native_contract"] = contracts[job["model_id"]]
         job["expected_condition"] = model_condition(models[job["model_id"]], cfg, job["speed_tier"])
         job["engine_map_values"] = engine_map_values
         job["engine_map_sha256"] = engine_map_sha256
@@ -1266,15 +1277,23 @@ def collect_batch(cfg, config_path, project_root, dry_run=False, model_id=None, 
             int(job["seed"]) == int(cfg["batch"]["seeds"][0]))
         job_file = output / (job["id"] + ".request.json")
         json_write(job_file, job)
-        # Older runs may have completed data even when their worker crashed
-        # during interpreter shutdown. Adopt them only after FULL validation.
+        # Resume only data previously accepted with the new lifecycle.
         existing = output / (job["id"] + ".npz")
         if existing.exists() and not allow_overwrite:
             checked = verify_run_artifacts(output, job, cfg)
             if checked["valid"]:
+                accepted_path = output / (job["id"] + ".accepted.json")
+                accepted = json.loads(accepted_path.read_text(encoding="utf-8")) if accepted_path.is_file() else {}
+                if (accepted.get("id") != job["id"] or accepted.get("status") != "ok"
+                        or accepted.get("worker_returncode") != 0
+                        or accepted.get("worker_timed_out") is not False
+                        or accepted.get("native_lifecycle") != LIFECYCLE
+                        or accepted.get("data_verified") is not True):
+                    raise RuntimeError(f"No normal-exit acceptance record for {job['id']}; use a clean output directory")
                 details = {"id": job["id"], "model_id": job["model_id"],
                            "status": "ok", "source": "existing_verified",
-                           "worker_returncode": None, "data_verified": True,
+                           "worker_returncode": 0, "worker_timed_out": False,
+                           "native_lifecycle": LIFECYCLE, "data_verified": True,
                            "artifacts": checked["files"], "samples": checked["samples"]}
                 json_write(output / (job["id"] + ".accepted.json"), details)
                 print(f"[RECOVER] {job['id']} existing dataset verified; no rerun", flush=True)
@@ -1316,23 +1335,20 @@ def collect_batch(cfg, config_path, project_root, dry_run=False, model_id=None, 
                    "data_verified": checked["valid"],
                    "samples": checked.get("samples"),
                    "issues": checked["issues"]}
-        if checked["valid"]:
+        if checked["valid"] and return_code == 0 and not timed_out:
             # Publish only after verifying the archived trajectory, raw samples,
             # CSV rows, metadata, labels, units, timing and request fingerprint.
             published = promote_verified_artifacts(stage, output, job, allow_overwrite)
             details["status"] = "ok"
             details["artifacts"] = published
             details["source"] = "worker_verified"
-            details["native_exit_warning"] = (return_code != 0 or timed_out)
+            details["native_lifecycle"] = LIFECYCLE
+            details["native_exit_warning"] = False
             json_write(output / (job["id"] + ".accepted.json"), details)
-            if return_code == 0 and not timed_out:
-                print(f"[OK] {job['id']} verified dataset; worker exit=0", flush=True)
-            else:
-                print(f"[DATA OK] {job['id']} verified and published; "
-                      f"worker exit={return_code}, timeout={timed_out}. "
-                      "Native shutdown issue recorded; continuing.", flush=True)
+            print(f"[OK] {job['id']} verified dataset; worker exit=0", flush=True)
         else:
-            details["status"] = "timeout" if timed_out else "invalid_or_incomplete"
+            details["status"] = ("timeout" if timed_out else "native_exit_failed"
+                                 if return_code != 0 else "invalid_or_incomplete")
             details["staging_dir"] = str(stage)
             print(f"[FAILED DATA] {job['id']} exit={return_code} "
                   f"issues={checked['issues'][:5]}; see staging/logs", flush=True)

@@ -1,7 +1,7 @@
 # Offline P1 only. No controls or chassis dynamics are fabricated.
 dataset:
   raw_root: datasets/TruckDrive
-  output_root: outputs/expert_dataset/expert_truckdrive_v1
+  output_root: outputs/expert_dataset/expert_truckdrive_v2
 platoon:
   size: 1
 trajectory:
@@ -28,11 +28,7 @@ road_geometry:
   distance_margin_m: 35.0
   max_snapshot_age_s: 1.1
 vehicle:
-  reference_point: dataset_pose
-  wheelbase_m: null
-  rear_axle_offset_m: null
-  nominal_payload_kg: null
-  nominal_road_mu: null
+  reference_point: cab_bbox_center
 split:
   train_ratio: 0.8
   val_ratio: 0.1

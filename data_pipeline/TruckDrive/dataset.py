@@ -20,7 +20,7 @@ class TruckDriveExpertDataset(Dataset):
 
     def __init__(self,root,split='smoke',max_samples=None):
         self.root=Path(root); self.manifest=json.loads((self.root/'reports/manifest.json').read_text(encoding='utf-8'))
-        if self.manifest['schema_version']!=SCHEMA or not self.manifest['complete']: raise ValueError('expected completed TruckDrive V1 data')
+        if self.manifest['schema_version']!=SCHEMA or not self.manifest['complete']: raise ValueError('expected completed TruckDrive Cab-center data (schema v2)')
         self.platoon_size=1; self.training_ready=False; self.shard_paths=[]; self._index=[]; self._cached=None; self._cached_index=None
         names=set(self.manifest['splits'][split]); records=[r for r in self.manifest['scene_files'] if r['scene_id'] in names]
         for r in records:

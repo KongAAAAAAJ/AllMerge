@@ -61,14 +61,15 @@ def run_diagnostics(root,split='smoke',output=None,max_anchor_samples=9):
     index=indices[0]
     f,t,meta=ds[index]; shard=Path(meta['shard_path']); row=meta['shard_sample_index']
     with np.load(shard,allow_pickle=False) as z:
-        maps=json.loads(z['lane_maps_json'].item()); pos=z['pose_world']; track=z['track_states']; valid=z['track_valid']; classes=z['track_classes']; box_pose=z['box_pose_indices']; time=z['pose_time']; motion=z['pose_motion']; rpy=z['pose_localization_rpy']
+        maps=json.loads(z['lane_maps_json'].item()); pos=z['pose_world']; track=z['track_states']; valid=z['track_valid']; classes=z['track_classes']; box_pose=z['box_pose_indices']; time=z['pose_time']; motion=z['pose_motion']; rpy=z['pose_localization_rpy']; cab=z['cab_pose_world']; cab_motion=z['cab_motion_world']; box_time=z['box_time']
         frame=int(z['frame_index'][row]); bodies=z['ego_body_indices'];
         fig,ax=plt.subplots(figsize=(13,5))
         for snap in maps:
             for lane in snap['lanes']:
                 for k in ('left','right'):
                     q=np.asarray(lane[k]); ax.plot(*q.T,color='tab:orange' if lane['degraded'] else '.65',alpha=.18,lw=.8)
-        ax.plot(*pos[:,:2].T,color='tab:blue',label='localization reference')
+        ax.plot(*pos[:,:2].T,color='tab:gray',ls='--',label='raw localization reference')
+        ax.plot(*cab[:,:2].T,color='tab:blue',label='Cab-center planning reference')
         for i in range(track.shape[1]):
             keep=valid[:,i]
             if keep.any() and any(s.startswith('Vehicle-') for s in classes[keep,i]):
@@ -78,10 +79,10 @@ def run_diagnostics(root,split='smoke',output=None,max_anchor_samples=9):
         ax.set(xlabel='global x [m]',ylabel='global y [m]',title='Observed map snapshots and vehicle tracks (offline audit only)'); ax.axis('equal'); ax.legend(); ax.grid(alpha=.2); fig.tight_layout(); fig.savefig(out/'01_scene_global.png',dpi=150); plt.close(fig)
         fig,ax=plt.subplots(figsize=(12,4)); local_plot(ax,f,t,meta); fig.tight_layout(); fig.savefig(out/'02_trace_local.png',dpi=150); plt.close(fig)
         fig,axs=plt.subplots(3,2,figsize=(12,8),sharex=True)
-        # Render the pose-derived world motion, not the measured chassis channels.
-        for ax,values,title in zip(axs.ravel(),(np.linalg.norm(motion[:,:2],axis=1),motion[:,2],motion[:,3],motion[:,4],np.rad2deg(rpy[:,0]),np.rad2deg(rpy[:,1])),('planar speed [m/s]','global ax [m/s²]','global ay [m/s²]','localization yaw rate [rad/s]','localization roll [deg]','localization pitch [deg]')):
-            ax.plot(time,values); ax.set_ylabel(title); ax.grid(alpha=.2)
-        axs[-1,0].set_xlabel('pose time [s]'); axs[-1,1].set_xlabel('pose time [s]'); fig.tight_layout(); fig.savefig(out/'03_motion_states.png',dpi=150); plt.close(fig)
+        # Cab-center motion is estimated from observations; localization attitude is diagnostic only.
+        for ax,values,title in zip(axs.ravel(),(np.linalg.norm(cab_motion[:,:2],axis=1),cab_motion[:,2],cab_motion[:,3],cab_motion[:,4],np.rad2deg(rpy[:,0]),np.rad2deg(rpy[:,1])),('Cab planar speed [m/s]','Cab global ax [m/s²]','Cab global ay [m/s²]','Cab heading rate [rad/s]','localization roll [deg]','localization pitch [deg]')):
+            ax.plot(box_time if len(values)==len(box_time) and title.startswith('Cab') else time,values); ax.set_ylabel(title); ax.grid(alpha=.2)
+        axs[-1,0].set_xlabel('time [s]'); axs[-1,1].set_xlabel('time [s]'); fig.tight_layout(); fig.savefig(out/'03_motion_states.png',dpi=150); plt.close(fig)
         fig,ax=plt.subplots(figsize=(12,4)); local_plot(ax,f,t,meta)
         for candidate in dense[0]: ax.plot(candidate[:,0],candidate[:,1],color='tab:red',alpha=.7,lw=1.)
         ax.set_title('A1 interface smoke: 10 candidate trajectories (existing TRACE vehicle parameters)'); fig.tight_layout(); fig.savefig(out/'04_a1_anchors.png',dpi=150); plt.close(fig)

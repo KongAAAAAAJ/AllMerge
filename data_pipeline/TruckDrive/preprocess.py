@@ -10,7 +10,7 @@ from .lane_map import build_maps
 from .windows import build_windows
 from .audit import scene_report
 
-SCHEMA='trace_truckdrive_v1'
+SCHEMA='trace_truckdrive_v2'
 
 
 def split_scenes(names, cfg):
@@ -31,7 +31,7 @@ def validate_config(cfg):
     if (cfg['platoon']['size'],tr['history_steps'],tr['horizon_steps'],tr['dt_s'])!=(1,5,40,.1): raise ValueError('P1 TRACE contract is single ego, 5 history, 40 future, dt=0.1')
     if (f['max_agents'],f['max_map_polylines'],f['map_points'],g['max_lanes'],g['max_points_per_lane'])!=(16,8,32,16,256): raise ValueError('P1 TRACE feature dimensions must match active model')
     if tr['stride_steps']<1: raise ValueError('stride_steps must be positive')
-    if v['reference_point']!='dataset_pose' or v['rear_axle_offset_m'] is not None: raise ValueError('V1 supports only the documented dataset pose; rear axle conversion deferred')
+    if v['reference_point']!='cab_bbox_center': raise ValueError('TruckDrive planning reference must be the Cab annotation center')
 
 
 def map_json(maps):
@@ -71,7 +71,7 @@ def preprocess(cfg,raw_root=None,output_root=None,scene_ids=None,smoke=False):
         records.append(dict(scene_id=path.name,name=file.name,samples=stat['samples']))
     if not records: raise ValueError('no eligible diagnostic windows')
     valid={r['scene_id'] for r in records}; splits={k:[n for n in names if n in valid] for k,names in splits.items()}
-    manifest=dict(schema_version=SCHEMA,complete=True,training_ready=False,reference_point='dataset_pose',platoon_size=1,
+    manifest=dict(schema_version=SCHEMA,complete=True,training_ready=False,reference_point='cab_bbox_center',pose_source='Cab annotation at box timestamp; raw localization retained separately',platoon_size=1,
                   trajectory=cfg['trajectory'],split_policy='scene-level; no window overlap across splits',smoke=smoke,scene_files=records,
                   splits=splits,split_empty=[k for k,names in splits.items() if not names],feature_config=cfg['features'],road_geometry=cfg['road_geometry'],vehicle=cfg['vehicle'],
                   target_intent='expert future lane (conditional evaluation only)',map_policy='latest causal snapshot; snapshot-local IDs; no cross-snapshot fusion',

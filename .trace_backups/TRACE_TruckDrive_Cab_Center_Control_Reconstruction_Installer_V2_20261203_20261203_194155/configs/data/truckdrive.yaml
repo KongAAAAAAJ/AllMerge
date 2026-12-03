@@ -1,0 +1,40 @@
+# Offline P1 only. No controls or chassis dynamics are fabricated.
+dataset:
+  raw_root: datasets/TruckDrive
+  output_root: outputs/expert_dataset/expert_truckdrive_v1
+platoon:
+  size: 1
+trajectory:
+  dt_s: 0.1
+  history_steps: 5
+  horizon_steps: 40
+  stride_steps: 1
+features:
+  max_agents: 16
+  agent_radius_m: 120.0
+  max_map_polylines: 8
+  map_points: 32
+  map_backward_range_m: 20.0
+  map_forward_range_m: 120.0
+road_geometry:
+  max_lanes: 16
+  max_points_per_lane: 256
+  point_spacing_m: 1.5
+  backward_range_m: 30.0
+  forward_min_m: 120.0
+  forward_max_m: 300.0
+  lateral_range_m: 32.0
+  reaction_margin_s: 0.8
+  distance_margin_m: 35.0
+  max_snapshot_age_s: 1.1
+vehicle:
+  reference_point: dataset_pose
+  wheelbase_m: null
+  rear_axle_offset_m: null
+  nominal_payload_kg: null
+  nominal_road_mu: null
+split:
+  train_ratio: 0.8
+  val_ratio: 0.1
+  test_ratio: 0.1
+  seed: 0

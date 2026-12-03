@@ -8,7 +8,7 @@ from .feature_builder import build_features,RejectedWindow
 def build_windows(scene,tracks,maps,cfg):
     h=cfg['trajectory']['history_steps']; H=cfg['trajectory']['horizon_steps']; dt=cfg['trajectory']['dt_s']; stride=cfg['trajectory']['stride_steps']
     rows=[]; rejected=Counter(); box_pose=np.array([f.pose_index for f in scene.boxes]); box_time=np.array([f.time for f in scene.boxes]); map_indices=np.array([v[0] for v in maps]);
-    body_idx=tracks['ego_body_indices']; poses=tracks['pose_world']; motion=tracks['pose_motion']; raw=tracks['track_states']
+    body_idx=tracks['ego_body_indices']; poses=tracks['cab_pose_world']; motion=tracks['cab_motion_world']; raw=tracks['track_states']
     for t in range(h-1,len(scene.boxes)-H,stride):
         hist=np.arange(t-h+1,t+1); fut=np.arange(t+1,t+H+1); all_idx=np.r_[hist,fut]; pidx=box_pose[all_idx]; clock=scene.times[pidx]
         grid=np.arange(len(all_idx))*dt
@@ -19,13 +19,13 @@ def build_windows(scene,tracks,maps,cfg):
         m=np.searchsorted(map_indices,box_pose[t],side='right')-1
         if m<0 or box_time[t]-maps[m][1]>cfg['road_geometry']['max_snapshot_age_s'] or maps[m][1]>box_time[t]+1e-6:
             rejected['no_causal_map']+=1; continue
-        origin=poses[box_pose[t]]; hp=poses[box_pose[hist]]; fp=poses[box_pose[fut]]
-        if not np.isfinite(motion[box_pose[hist]]).all(): rejected['missing_history_motion']+=1; continue
-        try: features,quality=build_features(origin,motion[box_pose[t]],fp,maps[m][2],tracks,t,cfg)
+        origin=poses[t]; hp=poses[hist]; fp=poses[fut]
+        if not np.isfinite(motion[hist,:5]).all(): rejected['missing_history_motion']+=1; continue
+        try: features,quality=build_features(origin,motion[t],fp,maps[m][2],tracks,t,cfg)
         except RejectedWindow as e: rejected[str(e)]+=1; continue
         body=raw[all_idx[:,None],body_idx[all_idx]]; body_pose=local_poses(body[...,:3],origin); articulation=wrap(body[...,0,2]-body[...,1,2])
         local_future=local_poses(fp,origin).astype(np.float32); pose_hist=local_poses(hp,origin).astype(np.float32)
-        local_motion=motion[box_pose[hist]].copy()
+        local_motion=motion[hist].copy()
         # History velocity/acceleration are expressed in each historical body frame.
         for i,pose in enumerate(hp):
             local_motion[i,:2]=local_vector(local_motion[i,:2],pose[2]); local_motion[i,2:4]=local_vector(local_motion[i,2:4],pose[2])
