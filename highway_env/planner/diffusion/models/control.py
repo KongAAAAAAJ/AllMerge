@@ -475,14 +475,22 @@ class ControlDiffusionPlanner(nn.Module):
                 **collision_args,
             )
             platoon_poses = platoon_all.index_select(0, batch_indices)
-            platoon_dimensions = ego_poses.new_tensor(
-                [float(safety['vehicle_length_m']), float(safety['vehicle_width_m'])]
-            ).view(1, 1, 2).expand(count, 2, 2)
-            platoon_valid = torch.ones((count, 2), dtype=torch.bool, device=ego_poses.device)
-            platoon_stats = pairwise_vehicle_safety(
-                ego_poses, ego_dimensions, platoon_poses, platoon_dimensions,
-                platoon_valid, **collision_args,
-            )
+            if platoon_all.shape[1] > 0:
+                platoon_dimensions = ego_poses.new_tensor(
+                    [float(safety['vehicle_length_m']), float(safety['vehicle_width_m'])]
+                ).view(1, 1, 2).expand(count, platoon_all.shape[1], 2)
+                platoon_valid = torch.ones(
+                    (count, platoon_all.shape[1]), dtype=torch.bool, device=ego_poses.device
+                )
+                platoon_stats = pairwise_vehicle_safety(
+                    ego_poses, ego_dimensions, platoon_poses, platoon_dimensions,
+                    platoon_valid, **collision_args,
+                )
+                accum['intertruck_collision_loss'] = accum['intertruck_collision_loss'] + platoon_stats['collision_loss'] * count
+                accum['ttc_intertruck_loss'] = accum['ttc_intertruck_loss'] + platoon_stats['ttc_loss'] * count
+                accum['intertruck_collision_rate'] = accum['intertruck_collision_rate'] + platoon_stats['collision_rate'] * count
+                accum['ttc_intertruck_violation_rate'] = accum['ttc_intertruck_violation_rate'] + platoon_stats['ttc_violation_rate'] * count
+                accum['intertruck_min_gap_m'] = accum['intertruck_min_gap_m'] + platoon_stats['min_gap'] * count
             take = lambda key: road_safety_features[key].index_select(0, batch_indices)
             road_stats = road_boundary_safety_loss(
                 ego_poses, ego_dimensions,
@@ -494,14 +502,10 @@ class ControlDiffusionPlanner(nn.Module):
             )
 
             accum['background_collision_loss'] = accum['background_collision_loss'] + bg_stats['collision_loss'] * count
-            accum['intertruck_collision_loss'] = accum['intertruck_collision_loss'] + platoon_stats['collision_loss'] * count
             accum['ttc_background_loss'] = accum['ttc_background_loss'] + bg_stats['ttc_loss'] * count
-            accum['ttc_intertruck_loss'] = accum['ttc_intertruck_loss'] + platoon_stats['ttc_loss'] * count
             accum['road_boundary_loss'] = accum['road_boundary_loss'] + road_stats['loss'] * count
             accum['background_collision_rate'] = accum['background_collision_rate'] + bg_stats['collision_rate'] * count
-            accum['intertruck_collision_rate'] = accum['intertruck_collision_rate'] + platoon_stats['collision_rate'] * count
             accum['ttc_background_violation_rate'] = accum['ttc_background_violation_rate'] + bg_stats['ttc_violation_rate'] * count
-            accum['ttc_intertruck_violation_rate'] = accum['ttc_intertruck_violation_rate'] + platoon_stats['ttc_violation_rate'] * count
             accum['road_violation_rate'] = accum['road_violation_rate'] + road_stats['violation_rate'] * count
             has_background = background_valid.index_select(0, batch_indices).any(dim=1)
             background_count = int(has_background.sum().item())
@@ -510,7 +514,6 @@ class ControlDiffusionPlanner(nn.Module):
                     accum['background_min_gap_m'] + bg_stats['min_gap'] * background_count
                 )
                 background_min_gap_count += background_count
-            accum['intertruck_min_gap_m'] = accum['intertruck_min_gap_m'] + platoon_stats['min_gap'] * count
             max_road_violation = torch.maximum(max_road_violation, road_stats['max_violation'])
 
         for key in accum:
@@ -519,8 +522,9 @@ class ControlDiffusionPlanner(nn.Module):
             else:
                 denominator = total_valid
             accum[key] = accum[key] / float(denominator)
-        accum['ttc_loss'] = 0.5 * (
-            accum['ttc_background_loss'] + accum['ttc_intertruck_loss']
+        accum['ttc_loss'] = (
+            accum['ttc_background_loss'] if platoon_all.shape[1] == 0 else
+            0.5 * (accum['ttc_background_loss'] + accum['ttc_intertruck_loss'])
         )
         accum['max_road_violation_m'] = max_road_violation
         accum['safety_mode_count'] = valid_modes.sum().to(dtype=poses_all.dtype)
@@ -547,8 +551,9 @@ class ControlDiffusionPlanner(nn.Module):
         batch = features['ego_state'].shape[0]
         if target_dense_xy.shape != (batch, cfg.horizon_steps, 2):
             raise ValueError('Expert trajectory_dense must be [B,40,2]')
-        if safety_targets['platoon_reference_poses'].shape != (batch, 2, cfg.horizon_steps + 1, 3):
-            raise ValueError('platoon_reference_poses must be [B,2,41,3]')
+        platoon_poses = safety_targets['platoon_reference_poses']
+        if platoon_poses.ndim != 4 or platoon_poses.shape[0] != batch or platoon_poses.shape[2:] != (cfg.horizon_steps + 1, 3):
+            raise ValueError('platoon_reference_poses must be [B,N,41,3]')
 
         road_safety_features = {
             key: features[key] for key in (
@@ -599,15 +604,29 @@ class ControlDiffusionPlanner(nn.Module):
         )
 
         platoon_poses = safety_targets['platoon_reference_poses'].to(selected_poses)
-        platoon_dimensions = selected_poses.new_tensor(
-            [float(safety['vehicle_length_m']), float(safety['vehicle_width_m'])]
-        ).view(1, 1, 2).expand(batch, 2, 2)
-        platoon_valid = torch.ones((batch, 2), dtype=torch.bool, device=selected_poses.device)
-        platoon_stats = pairwise_vehicle_safety(
-            selected_poses, ego_dimensions,
-            platoon_poses, platoon_dimensions, platoon_valid,
-            **collision_args,
-        )
+        if platoon_poses.shape[1] > 0:
+            platoon_dimensions = selected_poses.new_tensor(
+                [float(safety['vehicle_length_m']), float(safety['vehicle_width_m'])]
+            ).view(1, 1, 2).expand(batch, platoon_poses.shape[1], 2)
+            platoon_valid = torch.ones(
+                (batch, platoon_poses.shape[1]), dtype=torch.bool, device=selected_poses.device
+            )
+            platoon_stats = pairwise_vehicle_safety(
+                selected_poses, ego_dimensions,
+                platoon_poses, platoon_dimensions, platoon_valid,
+                **collision_args,
+            )
+            intertruck_collision_loss = platoon_stats['collision_loss']
+            ttc_intertruck_loss = platoon_stats['ttc_loss']
+            intertruck_collision_rate = platoon_stats['collision_rate']
+            ttc_intertruck_violation_rate = platoon_stats['ttc_violation_rate']
+            intertruck_min_gap = platoon_stats['min_gap']
+        else:
+            intertruck_collision_loss = selected_poses.new_zeros(())
+            ttc_intertruck_loss = selected_poses.new_zeros(())
+            intertruck_collision_rate = selected_poses.new_zeros(())
+            ttc_intertruck_violation_rate = selected_poses.new_zeros(())
+            intertruck_min_gap = selected_poses.new_zeros(())
 
         road_stats = road_boundary_safety_loss(
             selected_poses, ego_dimensions,
@@ -621,8 +640,10 @@ class ControlDiffusionPlanner(nn.Module):
             distance_scale_m=float(safety['road_distance_scale_m']),
         )
         background_collision_loss = background_stats['collision_loss']
-        intertruck_collision_loss = platoon_stats['collision_loss']
-        ttc_loss = 0.5 * (background_stats['ttc_loss'] + platoon_stats['ttc_loss'])
+        ttc_loss = (
+            background_stats['ttc_loss'] if platoon_poses.shape[1] == 0 else
+            0.5 * (background_stats['ttc_loss'] + ttc_intertruck_loss)
+        )
         road_boundary_loss = road_stats['loss']
 
         zero = trajectory_loss.new_zeros(())
@@ -673,18 +694,18 @@ class ControlDiffusionPlanner(nn.Module):
             'intertruck_collision_loss': intertruck_collision_loss,
             'ttc_loss': ttc_loss,
             'ttc_background_loss': background_stats['ttc_loss'],
-            'ttc_intertruck_loss': platoon_stats['ttc_loss'],
+            'ttc_intertruck_loss': ttc_intertruck_loss,
             'road_boundary_loss': road_boundary_loss,
             'ltr_loss': ltr_loss,
             'fuel_loss': fuel_loss,
             'progress_loss': progress_loss,
             'background_collision_rate': background_stats['collision_rate'],
-            'intertruck_collision_rate': platoon_stats['collision_rate'],
+            'intertruck_collision_rate': intertruck_collision_rate,
             'ttc_background_violation_rate': background_stats['ttc_violation_rate'],
-            'ttc_intertruck_violation_rate': platoon_stats['ttc_violation_rate'],
+            'ttc_intertruck_violation_rate': ttc_intertruck_violation_rate,
             'road_violation_rate': road_stats['violation_rate'],
             'background_min_gap_m': background_stats['min_gap'],
-            'intertruck_min_gap_m': platoon_stats['min_gap'],
+            'intertruck_min_gap_m': intertruck_min_gap,
             'max_road_violation_m': road_stats['max_violation'],
             'controls': selected_controls,
             'poses': selected_poses,
@@ -715,8 +736,9 @@ class ControlDiffusionPlanner(nn.Module):
         batch = features['ego_state'].shape[0]
         if target_dense_xy.shape != (batch, cfg.horizon_steps, 2):
             raise ValueError('Expert trajectory_dense must be [B,40,2]')
-        if safety_targets['platoon_reference_poses'].shape != (batch, 2, cfg.horizon_steps + 1, 3):
-            raise ValueError('platoon_reference_poses must be [B,2,41,3]')
+        platoon_poses = safety_targets['platoon_reference_poses']
+        if platoon_poses.ndim != 4 or platoon_poses.shape[0] != batch or platoon_poses.shape[2:] != (cfg.horizon_steps + 1, 3):
+            raise ValueError('platoon_reference_poses must be [B,N,41,3]')
         if context is None or 'koopman_payload_kg' not in context:
             raise KeyError('Anchor-consistent training requires physical koopman_payload_kg [B]')
 

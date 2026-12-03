@@ -122,6 +122,8 @@ class SelectedSceneDataset(RawExpertDataset):
         self.shard_paths = list(dict.fromkeys(Path(row['shard_path']) for row in locations))
         self._cached_index = self._cached = None
         self._frame_rows = []
+        self.platoon_size = None
+        self.controlled_ego_indices = None
         for path in self.shard_paths:
             with np.load(path, allow_pickle=False) as archive:
                 required = (*self.FEATURE_KEYS,*self.ROAD_KEYS,*self.CONTEXT_KEYS,
@@ -129,6 +131,15 @@ class SelectedSceneDataset(RawExpertDataset):
                 missing = set(required) - set(archive.files)
                 if missing:
                     raise ValueError(f'{path}: missing fields {sorted(missing)}')
+                ego_ids = tuple(int(value) for value in np.unique(archive['ego_index']))
+                expected_ego_ids = tuple(range(len(ego_ids)))
+                if ego_ids != expected_ego_ids:
+                    raise ValueError(f'{path}: controlled ego IDs must be contiguous from zero, got {ego_ids}')
+                if self.platoon_size is None:
+                    self.platoon_size = len(ego_ids)
+                    self.controlled_ego_indices = expected_ego_ids
+                elif ego_ids != self.controlled_ego_indices:
+                    raise ValueError(f'{path}: platoon size differs across selected episode shards')
                 frames = {}
                 for row,(frame,ego) in enumerate(zip(archive['frame_index'],archive['ego_index'])):
                     group = frames.setdefault(int(frame),{})
@@ -140,7 +151,7 @@ class SelectedSceneDataset(RawExpertDataset):
         for location in locations:
             shard = self.shard_paths.index(Path(location['shard_path']))
             group = self._frame_rows[shard].get(location['frame'],{})
-            if set(group) != set(self.CONTROLLED_EGO_INDICES):
+            if set(group) != set(self.controlled_ego_indices):
                 raise ValueError(f'Incomplete synchronized frame: {location}; ego IDs={sorted(group)}')
             self._index.append((shard,location['shard_sample_index']))
 

@@ -159,6 +159,29 @@ def test_fixed_control_strategy_training_inference_and_checkpoint_reload(tmp_pat
         train_out["poses"][:, 1:, :2] - target, dim=-1
     ).mean()
     torch.testing.assert_close(train_out["goal_selected_ade"], expected_goal_ade)
+    single_vehicle_out = model.forward_train(
+        features, target,
+        {"platoon_reference_poses": torch.empty((2, 0, 41, 3), dtype=torch.float32)},
+    )
+    assert torch.isfinite(single_vehicle_out["loss"])
+    assert single_vehicle_out["intertruck_collision_loss"].item() == 0.0
+    assert single_vehicle_out["ttc_intertruck_loss"].item() == 0.0
+    torch.testing.assert_close(
+        single_vehicle_out["ttc_loss"], single_vehicle_out["ttc_background_loss"]
+    )
+    road_features = {key: features[key] for key in (
+        "road_lane_geometry", "road_lane_point_mask", "road_lane_mask",
+        "road_lane_connections", "road_current_lane_slot", "road_target_lane_slot",
+    )}
+    all_mode_safety = model._all_mode_safety_objectives(
+        single_vehicle_out["poses"][:, None], features,
+        {"platoon_reference_poses": torch.empty((2, 0, 41, 3), dtype=torch.float32)},
+        road_features, torch.ones((2, 1), dtype=torch.bool),
+    )
+    torch.testing.assert_close(
+        all_mode_safety["ttc_loss"], all_mode_safety["ttc_background_loss"]
+    )
+    assert all_mode_safety["intertruck_collision_loss"].item() == 0.0
     infer_out = model.infer_multimodal(features)
     assert infer_out["control_candidates"].shape == (2, 10, 40, 2)
     assert infer_out["trajectory_candidates"].shape == (2, 10, 8, 2)

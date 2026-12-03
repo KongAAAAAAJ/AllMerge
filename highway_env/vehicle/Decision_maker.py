@@ -1456,11 +1456,18 @@ class RULE_MAKER(COALITION_GAME_MAKER):
         self.ref_lane_index = None
         self.action_list = None
         self.merge_state = "Done"
-        self.groups = {
-            0: [0, [1, 2]],
-            1: [[0, 1], 2],
-            2: [0, 1, 2],
-            3: [[0, 1, 2]],
+        self.groups = self._groups_for_indices(list(range(len(env.controlled_vehicles))))
+
+    @staticmethod
+    def _groups_for_indices(indices):
+        if len(indices) == 1:
+            ego = indices[0]
+            return {0: [ego], 1: [ego], 2: [ego], 3: [indices]}
+        return {
+            0: [indices[0], indices[1:]],
+            1: [indices[:-1], indices[-1]],
+            2: list(indices),
+            3: [list(indices)],
         }
 
     def _scenario_target_lane_index(self, vehicle):
@@ -1539,17 +1546,13 @@ class RULE_MAKER(COALITION_GAME_MAKER):
             position_x.append(v.position[0])
         sorted_x, sorted_vehicles, sorted_v_index = zip(
             *sorted(zip(position_x, controlled_vehicles, v_index), reverse=True))
-        # 计算index_group:
-        self.groups = {
-            0: [sorted_v_index[0], [sorted_v_index[1], sorted_v_index[2]]],
-            1: [[sorted_v_index[0], sorted_v_index[1]], sorted_v_index[2]],
-            2: [sorted_v_index[0], sorted_v_index[1], sorted_v_index[2]],
-            3: [[sorted_v_index[0], sorted_v_index[1], sorted_v_index[2]]]
-        }
+        self.groups = self._groups_for_indices(list(sorted_v_index))
         return
 
     def merge_success_update(self, merge_group, env_state: int = None) -> tuple:
         controlled_vehicles = self.env.controlled_vehicles
+        if len(controlled_vehicles) == 1:
+            return True, 3
         x_positions = []
         y_positions = []
         lane_indexes = []
@@ -1580,7 +1583,7 @@ class RULE_MAKER(COALITION_GAME_MAKER):
             # If the distance between vehicles are close enough?
             distances = utils.diff(x_positions)
             ref_distance = 10
-            if max(abs(np.array(distances) - ref_distance)) > 10:
+            if distances and max(abs(np.array(distances) - ref_distance)) > 10:
                 all_merge = False
         if all_merge:
             # All is done!

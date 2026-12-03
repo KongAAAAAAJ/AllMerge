@@ -14,7 +14,7 @@ def world_poses_to_local(world, origin):
     return np.concatenate((xy, yaw[..., None]), axis=-1).astype(np.float32)
 
 
-def finalize_dual_samples(samples, world_poses, num_egos=3):
+def finalize_dual_samples(samples, world_poses, num_egos):
     """Keep complete groups at k with real states k+1 through k+40 available."""
     world_poses = np.asarray(world_poses)
     frames = {}

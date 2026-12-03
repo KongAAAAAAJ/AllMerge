@@ -231,16 +231,17 @@ class AbstractEnv(gym.Env):
             """Rule Decision"""
             self.maker = RULE_MAKER(env=self)
 
+        vehicle_count = len(self.controlled_vehicles)
         self.record_data = {
-            "distances": [[], [], []],
-            "ttcs": [[], [], []],
-            "distance_min": [[], [], []],
-            "distance_avg": [[], [], []],
-            "ttc_min": [[], [], []],
-            "ttc_average": [[], [], []],
-            "speeds": [[], [], []],
-            "speed_avg": [[], [], []],
-            "speed_min": [[], [], []],
+            "distances": [[] for _ in range(vehicle_count)],
+            "ttcs": [[] for _ in range(vehicle_count)],
+            "distance_min": [[] for _ in range(vehicle_count)],
+            "distance_avg": [[] for _ in range(vehicle_count)],
+            "ttc_min": [[] for _ in range(vehicle_count)],
+            "ttc_average": [[] for _ in range(vehicle_count)],
+            "speeds": [[] for _ in range(vehicle_count)],
+            "speed_avg": [[] for _ in range(vehicle_count)],
+            "speed_min": [[] for _ in range(vehicle_count)],
             "collision": [],
             "actions": [],
             "is_success_merge_list": [],

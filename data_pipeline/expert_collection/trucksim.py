@@ -69,7 +69,7 @@ def _sha256(path: Path) -> str:
 
 
 def prepare_independent_dlls(case: dict, count: int, *, copy_instances: bool) -> list[str]:
-    """Three cars must never share the same native DLL image in one process.
+    """Controlled trucks must never share a native DLL image in one process.
 
     Copy beside the original DLL to preserve its relative dependency lookup.
     Copies are stable on disk and verified before reuse.  Validity of multiple

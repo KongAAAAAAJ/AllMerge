@@ -12,7 +12,7 @@ from scripts.data.collect_expert_dataset import main
 
 def write_config(tmp_path, cfg):
     path = tmp_path / 'collection.yaml'
-    current = {'vehicle_model': 'trucksim', 'scenarios': ['straight'], **cfg}
+    current = {'vehicle_model': 'trucksim', 'scenarios': ['straight'], 'platoon': {'size': 3}, **cfg}
     path.write_text(yaml.safe_dump(current), encoding='utf-8')
     return path
 
@@ -27,10 +27,30 @@ def test_paths_and_no_cwd_side_effect(tmp_path, monkeypatch):
     assert opts.koopman_config == ROOT / 'configs/koopman/collect.yaml'
     assert opts.start_seed == 7
     assert np.isclose(opts.ego_wheelbase_m, 5.5)
+    assert opts.platoon_size == 3
+
+
+def test_platoon_size_is_configurable(tmp_path):
+    path = write_config(tmp_path, {
+        'platoon': {'size': 1},
+        'collection': {'target_samples': 10},
+    })
+    cfg = load_config(path)
+    assert cfg['platoon']['size'] == 1
+    assert collection_args(cfg).platoon_size == 1
+    from data_pipeline.expert_collection.worker import parse_args as parse_worker_args
+    worker_args = parse_worker_args([
+        '--config', str(path), '--scenario', 'straight', '--episode-index', '0',
+        '--seed', '0', '--duration', '5', '--group-action', '3',
+        '--output-dir', str(tmp_path / 'episode'),
+    ])
+    assert worker_args.platoon_size == 1
 
 
 @pytest.mark.parametrize('cfg', [
     {'vehicle_model': 'unsupported'},
+    {'platoon': {'size': 0}},
+    {'platoon': {'size': 1.5}},
     {'scenarios': ['straight', 'straight']},
     {'collection': {'target_samples': 0}},
     {'collection': {'target_samples': True}},

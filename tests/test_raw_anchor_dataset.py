@@ -7,12 +7,12 @@ from data_pipeline.raw_expert_dataset import RawExpertDataset, raw_episode_paths
 from evaluation.ablation.anchor_ablation.data import build_complete_frame_subset, make_loader, read_subset_metadata
 
 
-def create_raw(root):
+def create_raw(root, platoon_size=3):
     (root/'episodes').mkdir()
     (root/'reports').mkdir()
     records=[]
     for episode in range(10):
-        n=6
+        n=2*platoon_size
         arrays=dict(ego_state=np.zeros((n,14),np.float32),
                     agent_states=np.zeros((n,2,11),np.float32),
                     agent_valid_mask=np.ones((n,2),bool),
@@ -25,11 +25,12 @@ def create_raw(root):
                     koopman_control_hist_si=np.zeros((n,4,2),np.float32),
                     koopman_pose0_si=np.zeros((n,3),np.float32),
                     koopman_payload_kg=np.zeros(n,np.float32),koopman_road_mu=np.ones(n,np.float32),
-                    episode_index=np.full(n,episode),frame_index=np.repeat([4,5],3),
-                    ego_index=np.tile([0,1,2],2),seed=np.full(n,episode))
+                    episode_index=np.full(n,episode),frame_index=np.repeat([4,5],platoon_size),
+                    ego_index=np.tile(np.arange(platoon_size),2),seed=np.full(n,episode))
         from tests.test_a1_online_runtime import _live_geometry
         arrays.update(_live_geometry(batch=n))
-        arrays['agent_states'][:,:,10]=1
+        if platoon_size > 1:
+            arrays['agent_states'][:,:,10]=1
         name=f'episode_{episode:06d}.npz'
         np.savez(root/'episodes'/name,**arrays)
         records.append(dict(name=name,episode_index=episode,samples=n))
@@ -56,6 +57,21 @@ def test_raw_split_and_features_do_not_fabricate_anchors(tmp_path):
     features,targets,meta=next(iter(make_loader(subset,batch_size=3)))
     assert targets['trajectory'].shape==(3,8,2)
     assert len({r['frame_index'] for r in meta})==1
+
+
+def test_single_vehicle_dataset_has_empty_synchronized_partner_tensor(tmp_path):
+    create_raw(tmp_path, platoon_size=1)
+    dataset = RawExpertDataset(tmp_path, 'test', include_platoon_reference=True)
+    assert dataset.platoon_size == 1
+    assert dataset.controlled_ego_indices == (0,)
+    _, targets, metadata = dataset[0]
+    assert targets['platoon_reference_poses'].shape == (0, 41, 3)
+    assert metadata['ego_index'] == 0
+    subset, info = build_complete_frame_subset(tmp_path, 'test', num_frames=1)
+    assert len(subset) == 1
+    assert info['input_format'] == 'raw'
+    _, batch_targets, _ = next(iter(make_loader(subset, batch_size=1)))
+    assert batch_targets['platoon_reference_poses'].shape == (1, 0, 41, 3)
 
 
 def test_raw_only_rejects_old_shard_directory(tmp_path):

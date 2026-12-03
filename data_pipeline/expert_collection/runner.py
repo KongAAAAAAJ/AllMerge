@@ -75,7 +75,7 @@ def _engine_map_cache(dataset: Path, koopman_cfg: dict, *, write: bool = True) -
     return cache if write or cache.exists() else None
 
 
-def _validate_preanchor_episode(path: Path):
+def _validate_preanchor_episode(path: Path, platoon_size: int):
     with np.load(path, allow_pickle=False) as z:
         keys = set(z.files)
         missing = sorted(set(PREANCHOR_REQUIRED) - keys)
@@ -87,6 +87,13 @@ def _validate_preanchor_episode(path: Path):
         n = int(z["ego_state"].shape[0])
         if n <= 0:
             raise ValueError(f"{path.name}: empty episode")
+        expected_ego_ids = np.arange(platoon_size, dtype=np.int64)
+        if not np.array_equal(np.unique(z["ego_index"]), expected_ego_ids):
+            raise ValueError(f"{path.name}: controlled ego IDs do not match platoon.size={platoon_size}")
+        for frame in np.unique(z["frame_index"]):
+            frame_ego_ids = np.sort(z["ego_index"][z["frame_index"] == frame])
+            if not np.array_equal(frame_ego_ids, expected_ego_ids):
+                raise ValueError(f"{path.name}: frame {int(frame)} is not a complete synchronized platoon")
         shapes = {
             "polynomial_future_xy": (n, 40, 2),
             "trucksim_future_poses": (n, 40, 3),
@@ -189,6 +196,7 @@ def main(args=None):
         "start_episode_index": args.start_episode_index,
         "duration": args.duration,
         "group_action": args.group_action,
+        "platoon_size": args.platoon_size,
         "min_contiguous_control_steps": args.min_contiguous_control_steps,
         "vehicle_dimensions_m": [args.ego_length_m, args.ego_width_m],
         "wheelbase_m": float(args.ego_wheelbase_m),
@@ -213,7 +221,7 @@ def main(args=None):
     preanchor_files = sorted(preanchor_dir.glob("episode_*.npz"))
     preanchor_by_episode = {}
     for p in preanchor_files:
-        n, episode = _validate_preanchor_episode(p)
+        n, episode = _validate_preanchor_episode(p, args.platoon_size)
         if episode in preanchor_by_episode:
             raise RuntimeError(f"Duplicate pre-anchor episode index {episode}")
         preanchor_by_episode[episode] = (p, n)
@@ -262,7 +270,7 @@ def main(args=None):
             except subprocess.TimeoutExpired:
                 status = -999
             try:
-                n, actual_episode = _validate_preanchor_episode(preanchor_path)
+                n, actual_episode = _validate_preanchor_episode(preanchor_path, args.platoon_size)
                 if actual_episode != episode:
                     raise ValueError(f"Worker episode id mismatch: {actual_episode} != {episode}")
                 preanchor_by_episode[episode] = (preanchor_path, n)
@@ -299,6 +307,7 @@ def main(args=None):
         "expert": "Polynomial", "plant": "TruckSim_longitudinal_lateral",
         "anchor_generation": "none; A1 generated online by consumers",
         "sample_unit": "one controlled ego at one valid 10-Hz planning frame",
+        "platoon_size": args.platoon_size,
         "samples": accepted, "target_samples": args.target_samples,
         "episodes": len(preanchor_by_episode), "min_episodes": args.min_episodes,
         "episode_files": [{"name": p.name, "episode_index": e, "samples": n}

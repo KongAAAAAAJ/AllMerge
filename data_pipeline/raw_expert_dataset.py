@@ -72,14 +72,14 @@ class RawExpertDataset(Dataset):
     CONTEXT_KEYS = ('koopman_state_hist_si', 'koopman_control_hist_si', 'koopman_pose0_si',
                     'koopman_payload_kg', 'koopman_road_mu')
 
-    CONTROLLED_EGO_INDICES = (0, 1, 2)
-
     def __init__(self, root, split='test', max_samples=None, include_platoon_reference=False, trajectory_source='polynomial'):
         self.shard_paths, records, self.split_manifest = raw_episode_paths(Path(root), split)
         if trajectory_source not in TRAJECTORY_SOURCES:
             raise ValueError(f'Unknown trajectory_source: {trajectory_source}')
         self.trajectory_source = trajectory_source
         self.include_platoon_reference = bool(include_platoon_reference)
+        self.platoon_size = None
+        self.controlled_ego_indices = None
         self._index = []
         self._frame_rows = []
         self._cached_index = None
@@ -96,6 +96,15 @@ class RawExpertDataset(Dataset):
                     raise ValueError(f'{path.name}: sample count differs from raw manifest')
                 if not np.all(data['episode_index'] == records[path.name]['episode_index']):
                     raise ValueError(f'{path.name}: episode ID differs from raw manifest')
+                ego_ids = tuple(int(value) for value in np.unique(data['ego_index']))
+                expected_ego_ids = tuple(range(len(ego_ids)))
+                if ego_ids != expected_ego_ids:
+                    raise ValueError(f'{path.name}: controlled ego IDs must be contiguous from zero, got {ego_ids}')
+                if self.platoon_size is None:
+                    self.platoon_size = len(ego_ids)
+                    self.controlled_ego_indices = expected_ego_ids
+                elif ego_ids != self.controlled_ego_indices:
+                    raise ValueError(f'{path.name}: platoon size differs across episode shards')
                 for key, shape in (('polynomial_future_xy', (count,40,2)),
                                    ('trucksim_future_poses', (count,40,3)),
                                    ('koopman_state_hist_si', (count,5,5)),
@@ -107,13 +116,13 @@ class RawExpertDataset(Dataset):
                     for row, (frame, ego) in enumerate(zip(data['frame_index'], data['ego_index'])):
                         frame = int(frame)
                         ego = int(ego)
-                        if ego not in self.CONTROLLED_EGO_INDICES:
+                        if ego not in self.controlled_ego_indices:
                             raise ValueError(f'{path.name}: unexpected controlled ego_index={ego}')
                         group = frame_rows.setdefault(frame, {})
                         if ego in group:
                             raise ValueError(f'{path.name}: duplicate ego={ego} at frame={frame}')
                         group[ego] = row
-                    expected = set(self.CONTROLLED_EGO_INDICES)
+                    expected = set(self.controlled_ego_indices)
                     incomplete = {frame: sorted(set(rows)) for frame, rows in frame_rows.items()
                                   if set(rows) != expected}
                     if incomplete:
@@ -178,18 +187,21 @@ class RawExpertDataset(Dataset):
             frame = int(data['frame_index'][row])
             ego_index = int(data['ego_index'][row])
             ego_pose = np.asarray(data['koopman_pose0_si'][row], dtype=np.float32)
-            partner_indices = [value for value in self.CONTROLLED_EGO_INDICES if value != ego_index]
+            partner_indices = [value for value in self.controlled_ego_indices if value != ego_index]
             partner_rows = [self._frame_rows[file_index][frame][value] for value in partner_indices]
-            partner_poses = [
-                self._partner_poses_in_ego_frame(
-                    ego_pose,
-                    data['koopman_pose0_si'][partner_row],
-                    self._future_poses(partner_row),
-                )
-                for partner_row in partner_rows
-            ]
+            if partner_rows:
+                partner_poses = np.stack([
+                    self._partner_poses_in_ego_frame(
+                        ego_pose,
+                        data['koopman_pose0_si'][partner_row],
+                        self._future_poses(partner_row),
+                    )
+                    for partner_row in partner_rows
+                ], axis=0)
+            else:
+                partner_poses = np.empty((0, self._future_poses(row).shape[0], 3), dtype=np.float32)
             targets['platoon_reference_poses'] = torch.as_tensor(
-                np.stack(partner_poses, axis=0), dtype=torch.float32
+                partner_poses, dtype=torch.float32
             )
         for key in ('dense_dt', 'trajectory_horizon_s'):
             if key in data:

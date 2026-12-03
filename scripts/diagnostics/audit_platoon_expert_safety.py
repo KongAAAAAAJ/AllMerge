@@ -49,16 +49,22 @@ def audit(dataset_root, split='train', batch_size=64, num_workers=0, max_batches
         expert_poses = expert_xy_to_poses(targets['trajectory_dense'])
         ego_dimensions = dimensions.expand(batch, 2)
         partner_poses = targets['platoon_reference_poses']
-        partner_dimensions = dimensions.view(1, 1, 2).expand(batch, 2, 2)
-        partner_mask = torch.ones((batch, 2), dtype=torch.bool, device=device)
-
-        intertruck = pairwise_vehicle_safety(
-            expert_poses, ego_dimensions,
-            partner_poses, partner_dimensions, partner_mask,
-            dt=0.1, collision_margin_m=0.2, ttc_threshold_s=1.0,
-            softplus_temperature_m=0.2,
-            collision_distance_scale_m=1.0, ttc_distance_scale_m=5.0,
-        )
+        if partner_poses.shape[1] > 0:
+            partner_dimensions = dimensions.view(1, 1, 2).expand(batch, partner_poses.shape[1], 2)
+            partner_mask = torch.ones((batch, partner_poses.shape[1]), dtype=torch.bool, device=device)
+            intertruck = pairwise_vehicle_safety(
+                expert_poses, ego_dimensions,
+                partner_poses, partner_dimensions, partner_mask,
+                dt=0.1, collision_margin_m=0.2, ttc_threshold_s=1.0,
+                softplus_temperature_m=0.2,
+                collision_distance_scale_m=1.0, ttc_distance_scale_m=5.0,
+            )
+        else:
+            intertruck = {
+                'collision_rate': expert_poses.new_zeros(()),
+                'ttc_violation_rate': expert_poses.new_zeros(()),
+                'min_gap': expert_poses.new_zeros(()),
+            }
         background_poses, background_dimensions, background_mask = background_constant_velocity_poses(
             features['agent_states'], features['agent_valid_mask'],
             features['ego_state'], 40, 0.1,

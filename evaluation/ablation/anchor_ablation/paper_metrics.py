@@ -113,22 +113,31 @@ def trajectory_safety(model, features, targets, prediction, valid, teacher):
     body = poses.new_tensor([cfg['vehicle_length_m'], cfg['vehicle_width_m']]).expand(batch*modes, 2)
     background = pairwise_vehicle_safety(flat, body, repeat(bg), repeat(dimensions), repeat(bg_valid), **args)
     partners = targets['platoon_reference_poses'].to(poses)
-    platoon = pairwise_vehicle_safety(
-        flat, body, repeat(partners), body[:, None].expand(-1, 2, -1),
-        torch.ones((batch*modes, 2), device=poses.device, dtype=torch.bool), **args)
+    if partners.shape[1] > 0:
+        platoon = pairwise_vehicle_safety(
+            flat, body, repeat(partners), body[:, None].expand(-1, partners.shape[1], -1),
+            torch.ones((batch*modes, partners.shape[1]), device=poses.device, dtype=torch.bool), **args)
+        intertruck_collision = platoon['collision_loss_per_sample'].reshape(batch, modes)
+        ttc_intertruck = platoon['ttc_loss_per_sample'].reshape(batch, modes)
+    else:
+        intertruck_collision = poses.new_zeros((batch, modes))
+        ttc_intertruck = poses.new_zeros((batch, modes))
     road = road_boundary_safety_loss(flat, body, *[repeat(features[key]) for key in (
         'road_lane_geometry', 'road_lane_point_mask', 'road_lane_mask',
         'road_lane_connections', 'road_current_lane_slot', 'road_target_lane_slot')],
         softplus_temperature_m=float(cfg['softplus_temperature_m']), distance_scale_m=float(cfg['road_distance_scale_m']))
     losses = {
         'background_collision': background['collision_loss_per_sample'].reshape(batch, modes),
-        'intertruck_collision': platoon['collision_loss_per_sample'].reshape(batch, modes),
+        'intertruck_collision': intertruck_collision,
         'ttc_background': background['ttc_loss_per_sample'].reshape(batch, modes),
-        'ttc_intertruck': platoon['ttc_loss_per_sample'].reshape(batch, modes),
+        'ttc_intertruck': ttc_intertruck,
         'road_boundary': road['loss_per_sample'].reshape(batch, modes),
         'ltr': poses.new_zeros((batch, modes)),
     }
-    losses['ttc'] = .5 * (losses['ttc_background'] + losses['ttc_intertruck'])
+    losses['ttc'] = (
+        losses['ttc_background'] if partners.shape[1] == 0 else
+        .5 * (losses['ttc_background'] + losses['ttc_intertruck'])
+    )
     if model._weight('ltr') > 0:
         losses['ltr'] = torch.relu(prediction['ltr'][:, :, 1:].abs() - model.loss_config['ltr']['limit']).square().mean(-1)
     total = sum(model._weight(key) * losses[key] for key in (

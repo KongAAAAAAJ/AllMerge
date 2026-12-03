@@ -1,9 +1,10 @@
 # The only supported TRACE expert data production pipeline.
 # Polynomial expert and four scenario definitions remain unchanged. Each episode
-# runs in an isolated OS process with three independent TruckSim DLL instances.
+# runs in an isolated OS process with one independent TruckSim DLL per controlled truck.
 vehicle_model: trucksim
 scenarios: [straight, curved, merge_in, merge_out]
-platoon_egos: 3
+platoon:
+  size: 3
 control_mode: longitudinal_lateral
 history_length: 5
 control_history_length: 4

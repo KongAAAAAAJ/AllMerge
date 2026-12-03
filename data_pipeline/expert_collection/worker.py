@@ -47,6 +47,7 @@ def parse_args(argv=None):
     args = p.parse_args(argv)
     from data_pipeline.expert_collection.config import load_config, resolve_path
     cfg = load_config(args.config)
+    args.platoon_size = int(cfg["platoon"]["size"])
     args.min_contiguous_control_steps = int(cfg['collection']['min_contiguous_control_steps'])
     args.config_path = resolve_path(args.config)
     args.trucksim_koopman_config = Path(cfg["koopman_collection_config"])
@@ -138,9 +139,10 @@ def main(argv=None):
             print(f"[CHECK-ONLY PASS] {case['model_id']} | scenario={args.scenario} | output={args.output_dir}")
             return 0
         env_config.update(scenario_trucksim_config(
-            trucksim_cfg, case, num_egos=3,
+            trucksim_cfg, case, num_egos=args.platoon_size,
             copy_instances=args.copy_trucksim_dll_instances,
         ))
+        env_config["controlled_vehicles"] = args.platoon_size
         if args.engine_map_cache is not None:
             env_config["TruckSim"]["engine_map_cache_npy"] = str(args.engine_map_cache)
 
@@ -281,7 +283,7 @@ def main(argv=None):
     finally:
         env.close()
 
-    samples = finalize_dual_samples(samples, world_poses)
+    samples = finalize_dual_samples(samples, world_poses, num_egos=args.platoon_size)
     if not samples:
         raise RuntimeError("No valid pre-anchor expert samples collected; check warm-up and episode duration")
     keys = tuple(samples[0])
@@ -306,6 +308,7 @@ def main(argv=None):
         "anchor_generation": "disabled_during_collection",
         "a1_builder": "online_runtime",
         "scenario": args.scenario,
+        "platoon_size": args.platoon_size,
         "episode_index": int(args.episode_index),
         "seed": int(args.seed),
         "sample_count": len(samples),

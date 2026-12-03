@@ -46,6 +46,12 @@ def load_config(filename=DEFAULT_CONFIG):
     # legacy collection and the old mode/anchor-labelled schema are rejected.
     if cfg.get("vehicle_model") != "trucksim":
         raise ValueError("The unified TRACE collector requires vehicle_model: trucksim")
+    if "platoon_egos" in cfg:
+        raise ValueError("Replace platoon_egos with platoon.size")
+    platoon = cfg["platoon"]
+    if not isinstance(platoon, dict):
+        raise ValueError("platoon must be a mapping")
+    platoon["size"] = _positive_int(platoon["size"], "platoon.size")
     scenarios = cfg.get("scenarios")
     if (not isinstance(scenarios, list) or not scenarios or
             any(x not in SCENARIOS for x in scenarios) or len(set(scenarios)) != len(scenarios)):
@@ -138,6 +144,7 @@ def collection_args(cfg, *, config_path=DEFAULT_CONFIG, check_only=False, overri
         config_path=resolve_path(config_path),
         check_only=bool(check_only),
         vehicle_model="trucksim",
+        platoon_size=int(cfg["platoon"]["size"]),
         scenarios=list(cfg["scenarios"]),
         koopman_config=Path(cfg["koopman_collection_config"]),
         copy_trucksim_dll_instances=bool(cfg["conditions"]["copy_instances_beside_source_dll"]),
