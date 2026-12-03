@@ -2,6 +2,10 @@
 # Experiment YAMLs under ablation/ inherit this file with extends.
 output_space: control
 
+# Expected number of synchronized controlled trucks in the selected dataset.
+platoon:
+  size: 3
+
 control:
   # Default A1 baseline. A0/A2 experiments override this block via extends.
   anchors:

@@ -211,14 +211,14 @@ def summarize_closed_loop_rows(rows: list[dict]) -> dict:
     times = [float(r['planning_time_ms']) for r in rows]
     total_time_ms = sum(float(r.get('planning_time_sum_ms',r['planning_time_ms'])) for r in rows)
     total_time_count = sum(int(r.get('planning_time_count',1)) for r in rows)
-    if total_obs <= 0 or total_gap_n <= 0 or total_distance <= 1.0 or not np.isfinite(times).all():
+    if total_obs <= 0 or total_distance <= 1.0 or not np.isfinite(times).all():
         raise ValueError('Insufficient real executed samples for six paper metrics')
     return {
         'episodes':len(rows),
         'success_pct':100.*sum(bool(r['success']) for r in rows)/len(rows),
         'collision_pct':100.*sum(bool(r['collision']) for r in rows)/len(rows),
         'stability_violation_pct':100.*total_stability/total_obs,
-        'spacing_error_m':total_gap_abs/total_gap_n,
+        **({'spacing_error_m':total_gap_abs/total_gap_n} if total_gap_n > 0 else {}),
         'fuel_l_per_100km':100000.*total_fuel/total_distance,
         'planning_time_ms':total_time_ms/max(1,total_time_count),
         'jtp_post_warmup_execution_fraction':float(

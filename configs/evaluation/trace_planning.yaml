@@ -12,6 +12,7 @@ open_loop:
   jtp_config: configs/projection/jtp.yaml
 
 closed_loop:
+  platoon_size: 3
   scenarios: straight,curved,merge_in,merge_out # 4 classes present; do NOT call these paper's five scenarios
   method: TRACE
   episodes: 10

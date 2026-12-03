@@ -58,9 +58,23 @@ def _make_single_reset_class(env_cls, fixed_seed):
     return SeededOneShot
 
 
+def _platoon_spawn_config(scenario_defaults, platoon_size):
+    """Build controlled-platoon spawn arrays for the requested fleet size."""
+    platoon_size = int(platoon_size)
+    scenario_spacing = float(scenario_defaults['traffic_randomization']['platoon_spacing'])
+    leader_s = float(scenario_defaults['platoon_longitudinal'][0])
+    leader_speed = float(scenario_defaults['initial_controlled_vehicle_speed'][0])
+    return {
+        'controlled_vehicles': platoon_size,
+        'platoon_longitudinal': [leader_s - index * scenario_spacing for index in range(platoon_size)],
+        'initial_controlled_vehicle_speed': [leader_speed] * platoon_size,
+        'initial_controlled_vehicle_acc': [0.0] * platoon_size,
+    }
+
+
 def _make_env_config(name, method, *, cfg_path, checkpoint,
                      physical_cfg, physical_case, copy_dlls,
-                     jtp_cfg_path, duration_s):
+                     jtp_cfg_path, duration_s, platoon_size):
     from data_pipeline.expert_collection.trucksim import scenario_trucksim_config
     from highway_env.planner.diffusion.config.experiment import resolve_repo_file
     scenario_cls = _scenario_class(name)
@@ -81,8 +95,10 @@ def _make_env_config(name, method, *, cfg_path, checkpoint,
             'diffusion_spline_enabled':False,
         }
         planner['ExpertAlignment']['enabled'] = False
-    overrides = scenario_trucksim_config(physical_cfg, physical_case, 3,
+    platoon_size = int(platoon_size)
+    overrides = scenario_trucksim_config(physical_cfg, physical_case, platoon_size,
                                            copy_instances=copy_dlls)
+    overrides.update(_platoon_spawn_config(scenario_defaults, platoon_size))
     # Runtime K2 must receive externally verified conditions. These values are
     # read from the precise selected TruckSim physical plant, not inferred.
     overrides['TruckSim']['payload_kg'] = float(physical_case['payload_kg'])
@@ -104,7 +120,7 @@ def _snapshot(env):
 
 def worker(*, scenario, method, seed, checkpoint, config, jtp_config,
            koopman_config, trucksim_case,
-           duration, group_action, output_dir, copy_dlls):
+           duration, group_action, output_dir, copy_dlls, platoon_size):
     from highway_env.planner.diffusion.config.experiment import resolve_repo_file
     from highway_env.planner.diffusion.projection.config import load_jtp_config
     from highway_env.planner.diffusion.common.fuel import FuelParameters,vt_cpfm_from_states
@@ -134,12 +150,12 @@ def worker(*, scenario, method, seed, checkpoint, config, jtp_config,
     overrides = _make_env_config(scenario, method, cfg_path=config,
         checkpoint=checkpoint,physical_cfg=physical_cfg,physical_case=physical_case,
         copy_dlls=copy_dlls,jtp_cfg_path=jtp_config,
-        duration_s=duration)
+        duration_s=duration, platoon_size=platoon_size)
     env = None
     try:
         env = env_cls(config=overrides,render_mode=None)
-        if len(env.controlled_vehicles) != 3 or not all(hasattr(v,'trucksim_model') for v in env.controlled_vehicles):
-            raise RuntimeError('Closed-loop measurements require 3 native TruckSim vehicles')
+        if len(env.controlled_vehicles) != int(platoon_size) or not all(hasattr(v,'trucksim_model') for v in env.controlled_vehicles):
+            raise RuntimeError(f'Closed-loop measurements require {int(platoon_size)} native TruckSim vehicles')
         time_s = [0.0]
         pose,heading,state,ltr = _snapshot(env)
         positions,headings,states,ltrs = [pose],[heading],[state],[ltr]
@@ -228,7 +244,7 @@ def worker(*, scenario, method, seed, checkpoint, config, jtp_config,
         violation=int(flags['any'].sum().item())
         n_steps=int(flags['any'].numel())
         spacing_goal=float(env.config['traffic_randomization']['platoon_spacing'])
-        gap_error=center_spacing_error(pos[1:],heads[1:],spacing_goal)
+        gap_error=center_spacing_error(pos[1:],heads[1:],spacing_goal) if num_vehicles > 1 else np.empty((pos.shape[0]-1, 0), dtype=float)
         dt=float(1./env.config['simulation_frequency'])
         if abs(dt-0.1)>1e-8:
             raise ValueError('The current VT-CPFM implementation requires 10 Hz executed states')
@@ -254,6 +270,7 @@ def worker(*, scenario, method, seed, checkpoint, config, jtp_config,
             spacing_target_m=spacing_goal,
             spacing_error_sum_m=float(gap_error.sum()),
             spacing_observations=int(gap_error.size),
+            platoon_size=num_vehicles,
             fuel_l=fuel_l,distance_m=distance_m,
             planning_time_ms=float(np.mean(latency)),
             planning_time_sum_ms=float(np.sum(latency)),
@@ -321,7 +338,7 @@ def _runner(args):
                  '--koopman-config',args.koopman_config,
                  '--trucksim-case',args.trucksim_case,
                  '--duration',str(args.duration),'--group-action',str(args.group_action),
-                 '--output-dir',str(out)]
+                 '--platoon-size',str(args.platoon_size),'--output-dir',str(out)]
             if args.checkpoint:cmd+=['--checkpoint',args.checkpoint]
             if args.copy_dlls:cmd+=['--copy-dlls']
             print('[TRUCKSIM EPISODE]',args.method,scenario,seed,flush=True)
@@ -350,7 +367,8 @@ def _runner(args):
             'A post-warmup control step did not execute the JTP-returned control sequence. '
             'No fallback or hybrid policy is permitted in the TRACE evaluation.')
     manifest=dict(evaluation_type='trucksim_closed_loop',method=args.method,
-         physical_case=args.trucksim_case,payload_kg=cases[args.trucksim_case]['payload_kg'],
+         physical_case=args.trucksim_case,platoon_size=args.platoon_size,
+         payload_kg=cases[args.trucksim_case]['payload_kg'],
          road_mu=cases[args.trucksim_case]['road_mu'],
          scenarios=wanted,seed_start=args.seed_start,episodes_per_scenario=args.episodes,
          config=str(resolve_repo_file(args.config)),
@@ -359,7 +377,7 @@ def _runner(args):
          success_definition='scenario task_success AND no collision/offroad',
          collision_definition='fraction of episodes with any controlled-vehicle collision',
          stability_definition='vehicle-time-step violation of any JTP yaw/sideslip/roll/LTR limit based on executed TruckSim signals',
-         spacing_definition='mean abs(center longitudinal distance projected on preceding vehicle heading - commanded 15m gap)',
+         spacing_definition=('mean abs(center longitudinal distance projected on preceding vehicle heading - commanded 15m gap)' if args.platoon_size > 1 else 'not applicable for a single controlled vehicle'),
          fuel_definition='VT-CPFM from actual TruckSim longitudinal speed and physical payload, total L / actual executed distance',
          planning_time_definition='Mean wall-clock env.action_type.act across complete platoon, warmup cycles excluded. GPU synchronized.',
          caveat='Only the four existing scenario classes; OCP/TransFuser and five-scene paper table require later integration.',
@@ -383,6 +401,7 @@ def main(argv=None):
     parser.add_argument('--jtp-config',default='configs/projection/jtp.yaml')
     parser.add_argument('--duration',type=float,default=5.)
     parser.add_argument('--group-action',type=int,default=3)
+    parser.add_argument('--platoon-size',type=int,default=None)
     parser.add_argument('--output-dir',default='outputs/evaluation/trace_closed_loop')
     parser.add_argument('--copy-dlls',action='store_true')
     parser.add_argument('--check-only',action='store_true')
@@ -393,8 +412,13 @@ def main(argv=None):
     parser.add_argument('--eval-config',default='configs/evaluation/trace_planning.yaml')
     probe,_=parser.parse_known_args(argv)
     from .eval_config import defaults
-    parser.set_defaults(**defaults(probe.eval_config,'closed_loop'))
+    eval_defaults = defaults(probe.eval_config,'closed_loop')
+    parser.set_defaults(**eval_defaults)
     args=parser.parse_args(argv)
+    if args.platoon_size is None:
+        args.platoon_size = int(eval_defaults['platoon_size'])
+    if args.platoon_size < 1:
+        parser.error('platoon-size must be >= 1')
     if args.episodes<1 or args.duration<=0:
         parser.error('episodes and duration must be positive')
     if args._worker:
@@ -404,7 +428,8 @@ def main(argv=None):
                checkpoint=args.checkpoint,config=args.config,jtp_config=args.jtp_config,
                koopman_config=args.koopman_config,trucksim_case=args.trucksim_case,
                duration=args.duration,group_action=args.group_action,
-               output_dir=args.output_dir,copy_dlls=args.copy_dlls)
+               output_dir=args.output_dir,copy_dlls=args.copy_dlls,
+               platoon_size=args.platoon_size)
         return 0
     return _runner(args)
 

@@ -57,12 +57,18 @@ def unpack(batch, device):
 
 
 def _make_loader(dataset_root, split, batch_size, workers, max_samples, shuffle,
-                 include_platoon_reference=False, anchor_cache_dir=None, candidate_config=None, trajectory_source='polynomial', dynamics_cache=None):
+                 include_platoon_reference=False, anchor_cache_dir=None, candidate_config=None,
+                 trajectory_source='polynomial', dynamics_cache=None, expected_platoon_size=None):
     dataset = RawExpertDataset(
         Path(dataset_root), split=split,
         max_samples=(int(max_samples) if max_samples else None),
         include_platoon_reference=include_platoon_reference, trajectory_source=trajectory_source,
     )
+    if expected_platoon_size is not None and dataset.platoon_size != int(expected_platoon_size):
+        raise ValueError(
+            f'{split} dataset platoon size {dataset.platoon_size} does not match '
+            f'platoon.size={int(expected_platoon_size)} in the training config'
+        )
     if dynamics_cache is not None:
         from highway_env.planner.anchor_scoring.training_data import CachedDynamicsCandidateDataset
         directory, k2_sha256 = dynamics_cache
@@ -122,6 +128,7 @@ def _restore_training_state(path, model, optimizer, cfg):
 
     for key, expected in (
         ('trajectory_source', cfg['training'].get('trajectory_source', 'polynomial')),
+        ('platoon_size', int(cfg.get('platoon', {}).get('size', 3))),
         ('model_config', cfg.get('model', {})),
         ('control_config', cfg.get('control', {})),
         ('execution_config', model.execution_config),
@@ -247,11 +254,13 @@ def train(cfg, *, root, output_dir, train_split=None, val_split=None,
             candidate_config = model.anchor_manager.builder.resolved_config
         else:
             raise ValueError('Candidate cache is only supported for A1/A2')
+    expected_platoon_size = int(cfg.get('platoon', {}).get('size', 3))
     train_loader = _make_loader(
         root, train_split or training_cfg.get('train_split', 'train'),
         batch_size, workers, limit_samples, True, include_platoon_reference=True,
         anchor_cache_dir=anchor_cache_dir, candidate_config=candidate_config,
         trajectory_source=training_cfg.get("trajectory_source", "polynomial"),
+        expected_platoon_size=expected_platoon_size,
         **({"dynamics_cache": dynamics_caches[train_split or training_cfg.get("train_split", "train")]} if dynamics_caches else {}),
     )
     val_loader = _make_loader(
@@ -259,6 +268,7 @@ def train(cfg, *, root, output_dir, train_split=None, val_split=None,
         batch_size, workers, limit_samples, False, include_platoon_reference=True,
         anchor_cache_dir=anchor_cache_dir, candidate_config=candidate_config,
         trajectory_source=training_cfg.get("trajectory_source", "polynomial"),
+        expected_platoon_size=expected_platoon_size,
         **({"dynamics_cache": dynamics_caches[val_split or training_cfg.get("val_split", "val")]} if dynamics_caches else {}),
     )
 
@@ -324,6 +334,7 @@ def train(cfg, *, root, output_dir, train_split=None, val_split=None,
         checkpoint = {
             'architecture': SAFETY_ARCHITECTURE,
             'trajectory_source': training_cfg.get('trajectory_source', 'polynomial'),
+            'platoon_size': expected_platoon_size,
             'model_config': cfg['model'],
             'control_config': cfg['control'],
             'execution_config': model.execution_config,
