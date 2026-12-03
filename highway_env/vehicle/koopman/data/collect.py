@@ -23,7 +23,12 @@ import shutil
 
 import numpy as np
 
-from highway_env.vehicle.koopman.data.processing import SIGNALS, UNITS_RAW, audit_npz, ltr_from_fz, resample, to_si
+from highway_env.vehicle.koopman.data.processing import (
+    SIGNALS, UNITS_RAW, audit_npz, ltr_from_fz, resample, resample_engine_fuel, to_si,
+)
+from highway_env.vehicle.koopman.data.fuel import (
+    BilinearMap, interval_fuel_labels, load_fuel_calibration,
+)
 
 
 def read_yaml(path):
@@ -622,14 +627,10 @@ def load_engine_map_for_collection(config):
     without a batch job payload parse the CSV once before loading TruckSim.
     No import from trucksim_dynamics.py (which pulls in the simulator/SciPy).
     """
-    path = config.get('engine_map_path')
-    if path is None:
-        path = Path(__file__).resolve().parent.parent / 'trucksim_simulation' / 'engine_map_4455kg.csv'
-    else:
-        path = Path(path)
-        if not path.is_absolute():
-            # Relative paths in configs/koopman/collect.yaml are relative to all_merge/.
-            path = Path(__file__).resolve().parents[4] / path
+    path = Path(config['engine_map_path'])
+    if not path.is_absolute():
+        # Relative paths in configs/koopman/collect.yaml are relative to all_merge/.
+        path = Path(__file__).resolve().parents[4] / path
     data = _validated_engine_map(np.loadtxt(path, delimiter=',', skiprows=1))
     return data
 
@@ -722,6 +723,17 @@ def run_worker(cfg, run, output_dir):
     ctrl_dt = float(cfg["excitation"]["controller_dt_s"])
     controller = ReferenceActuator(cfg["reference_controller"], cfg["units"],
                                    ctrl_dt, engine_map=engine_map)
+    if "fuel_rate_map_data" in run and "engine_torque_map_data" in run:
+        fuel_map = BilinearMap.from_dict(run["fuel_rate_map_data"], "fuel_rate")
+        torque_map = BilinearMap.from_dict(run["engine_torque_map_data"], "engine_torque")
+        if fuel_map.sha256 != run["fuel_rate_map_sha256"]:
+            raise RuntimeError("Fuel-rate map checksum mismatch in worker request")
+        if torque_map.sha256 != run["engine_torque_map_sha256"]:
+            raise RuntimeError("Engine-torque map checksum mismatch in worker request")
+    else:
+        torque_map, fuel_map = load_fuel_calibration(
+            Path(__file__).resolve().parents[4], cfg["fuel_labels"],
+            cfg["reference_controller"]["engine_map_path"], engine_map)
     print(f"[WORKER] Controller ready; engine map={map_origin}, sha256={expected_map_sha[:12]}; "
           f"native DLL not loaded yet: {run['id']}", flush=True)
     sim = TrucksimSimulationLTR(model["simfile"], model["dll"])
@@ -801,6 +813,12 @@ def run_worker(cfg, run, output_dir):
             raise RuntimeError("Invalid wheel loads or undefined LTR; verify wheel load sign")
         processed = resample(times, st, pose, ltr, native, refs,
                              dt=float(cfg["excitation"]["target_dt_s"]))
+        fuel_raw = interval_fuel_labels(
+            times, extra["engine_rpm"], native[:, 0], torque_map, fuel_map,
+            fuel_rpm_max=float(cfg["fuel_labels"].get("rpm_max", 2500.0)))
+        fuel_10hz = resample_engine_fuel(
+            times, processed["t10_s"], extra["engine_rpm"], fuel_raw)
+        processed.update(fuel_10hz)
         # The stand-alone LTR probe saves data before closing its one-shot
         # session. Follow the same sequence here. This worker has exactly one
         # TruckSim simulation and will exit without reinitializing the DLL.
@@ -814,7 +832,10 @@ def run_worker(cfg, run, output_dir):
             ax_raw_mps2=extra["ax_mps2"], ay_raw_mps2=extra["ay_mps2"],
             delta_front_raw_rad=extra["delta_front_rad"],
             engine_raw_rpm=extra["engine_rpm"],
-            **processed, train_eligible=np.array(True),
+            **fuel_raw, **processed,
+            engine_torque_map_sha256=np.array(torque_map.sha256),
+            fuel_rate_map_sha256=np.array(fuel_map.sha256),
+            train_eligible=np.array(True),
             model_id=np.array(model["id"]),
             payload_tier=np.array(conditions["payload_tier"]),
             friction_tier=np.array(conditions["friction_tier"]),
@@ -835,11 +856,15 @@ def run_worker(cfg, run, output_dir):
             w = csv.writer(f)
             w.writerow(["time_s", *SIGNALS,
                         "u_to_next_throttle_pct", "u_to_next_brake_mpa", "u_to_next_steer_wheel_deg",
-                        "a_ref_to_next_mps2", "delta_ref_to_next_rad", "LTR_from_Fz"])
+                        "a_ref_to_next_mps2", "delta_ref_to_next_rad", "LTR_from_Fz",
+                        "engine_torque_nm_to_next", "fuel_rate_kgps_to_next", "fuel_mass_kg_to_next"])
             for i in range(len(times)):
                 u = native[i].tolist() if i < len(native) else [""]*3
                 r = refs[i].tolist() if i < len(refs) else [""]*2
-                w.writerow([times[i], *raw[i].tolist(), *u, *r, ltr[i]])
+                fuel_row = ([fuel_raw["engine_torque_nm_raw"][i],
+                             fuel_raw["fuel_rate_kgps_raw"][i],
+                             fuel_raw["fuel_mass_kg_raw"][i]] if i < len(native) else [""]*3)
+                w.writerow([times[i], *raw[i].tolist(), *u, *r, ltr[i], *fuel_row])
             f.flush()
             os.fsync(f.fileno())
         os.replace(csv_temp, csv_path)
@@ -851,6 +876,15 @@ def run_worker(cfg, run, output_dir):
             "excitation_realized_params": excite.realized_params,
             "engine_map_sha256": expected_map_sha,
             "engine_map_source": map_origin,
+            "engine_torque_map_sha256": torque_map.sha256,
+            "fuel_rate_map_sha256": fuel_map.sha256,
+            "fuel_rate_unit": "kg/s",
+            "fuel_mass_unit": "kg",
+            "engine_rpm_unit": "rpm",
+            "engine_torque_unit": "Nm",
+            "throttle_label_unit": "fraction_0_to_1",
+            "fuel_rpm_upper_clip": float(cfg["fuel_labels"].get("rpm_max", 2500.0)),
+            "fuel_label_method": "RPM-throttle bilinear map; ZOH throttle; trapezoidal interval integration",
             "excitation_config": cfg["excitation"],
             "mode": mode, "train_eligible": True,
             "native_shutdown_mode": "skip_terminate_one_shot_process",
@@ -948,6 +982,12 @@ def verify_run_artifacts(directory, job, cfg):
             issues.append("realized excitation parameters mismatch")
         if meta.get("engine_map_sha256") != job["engine_map_sha256"]:
             issues.append("metadata engine calibration hash mismatch")
+        if meta.get("engine_torque_map_sha256") != job["engine_torque_map_sha256"]:
+            issues.append("metadata engine-torque map hash mismatch")
+        if meta.get("fuel_rate_map_sha256") != job["fuel_rate_map_sha256"]:
+            issues.append("metadata fuel-rate map hash mismatch")
+        if meta.get("fuel_rate_unit") != "kg/s":
+            issues.append("fuel-rate unit mismatch")
         for label in ("payload_tier", "friction_tier", "speed_tier"):
             if meta.get(label) != expected[label]:
                 issues.append(f"metadata {label} mismatch")
@@ -983,7 +1023,11 @@ def verify_run_artifacts(directory, job, cfg):
                          "ltr_raw", "t10_s", "state10_si", "pose10_si",
                          "ltr10", "u_native10", "u_ref10_si", "train_eligible",
                          "model_id", "payload_tier", "friction_tier", "speed_tier",
-                         "payload_kg", "road_mu", "vx_init_kmh", "excitation_sha256"]
+                         "payload_kg", "road_mu", "vx_init_kmh", "excitation_sha256",
+                         "engine_rpm10", "throttle10", "engine_torque_nm10",
+                         "fuel_rate_kgps10", "fuel_mass_kg10", "throttle_raw01",
+                         "engine_torque_nm_raw", "fuel_rate_kgps_raw", "fuel_mass_kg_raw",
+                         "engine_torque_map_sha256", "fuel_rate_map_sha256"]
             missing = [name for name in essential if name not in z.files]
             if missing:
                 raise ValueError(f"NPZ missing keys: {missing}")
@@ -1007,12 +1051,33 @@ def verify_run_artifacts(directory, job, cfg):
             if (z["state_raw_si"].shape != (expected_n, 5) or
                 z["pose_raw_si"].shape != (expected_n, 3) or
                 z["ltr_raw"].shape != (expected_n,) or
-                z["ltr10"].shape != (expected_n10,)):
+                z["ltr10"].shape != (expected_n10,) or
+                z["engine_rpm10"].shape != (expected_n10,) or
+                z["throttle10"].shape != (expected_n10-1,) or
+                z["engine_torque_nm10"].shape != (expected_n10-1,) or
+                z["fuel_rate_kgps10"].shape != (expected_n10-1,) or
+                z["fuel_mass_kg10"].shape != (expected_n10-1,) or
+                z["throttle_raw01"].shape != (expected_n-1,) or
+                z["engine_torque_nm_raw"].shape != (expected_n-1,) or
+                z["fuel_rate_kgps_raw"].shape != (expected_n-1,) or
+                z["fuel_mass_kg_raw"].shape != (expected_n-1,)):
                 issues.append("raw/10Hz auxiliary array shape mismatch")
-            for array in (tr, xr, un, ur, t10, x10, p10, u10, r10, z["ltr_raw"], z["ltr10"]):
+            for array in (tr, xr, un, ur, t10, x10, p10, u10, r10, z["ltr_raw"], z["ltr10"],
+                          z["engine_rpm10"], z["throttle10"], z["engine_torque_nm10"],
+                          z["fuel_rate_kgps10"], z["fuel_mass_kg10"], z["throttle_raw01"],
+                          z["engine_torque_nm_raw"], z["fuel_rate_kgps_raw"], z["fuel_mass_kg_raw"]):
                 if not np.isfinite(array).all():
                     issues.append("nonfinite data")
                     break
+            if not issues:
+                if (np.any(z["throttle10"] < 0) or np.any(z["throttle10"] > 1) or
+                        np.any(z["throttle_raw01"] < 0) or np.any(z["throttle_raw01"] > 1)):
+                    issues.append("throttle labels outside [0,1]")
+                if (np.any(z["fuel_rate_kgps10"] < 0) or np.any(z["fuel_mass_kg10"] < 0) or
+                        not np.allclose(z["fuel_mass_kg10"],
+                                        z["fuel_rate_kgps10"] * np.diff(t10),
+                                        rtol=1e-5, atol=1e-9)):
+                    issues.append("fuel-rate/fuel-mass labels invalid")
             if not issues:
                 if not (np.all(np.diff(tr) > 0) and
                         np.allclose(np.diff(tr), dt, rtol=0, atol=max(1e-7, dt*1e-3))):
@@ -1033,9 +1098,17 @@ def verify_run_artifacts(directory, job, cfg):
             for label, expected_value in labels.items():
                 if str(z[label].item()) != str(expected_value):
                     issues.append(f"NPZ {label} mismatch")
+            if str(z["engine_torque_map_sha256"].item()) != job["engine_torque_map_sha256"]:
+                issues.append("NPZ engine-torque map hash mismatch")
+            if str(z["fuel_rate_map_sha256"].item()) != job["fuel_rate_map_sha256"]:
+                issues.append("NPZ fuel-rate map hash mismatch")
             for label in ("payload_kg", "road_mu", "vx_init_kmh"):
                 if float(z[label].item()) != float(expected[label]):
                     issues.append(f"NPZ {label} mismatch")
+            if str(z["engine_torque_map_sha256"].item()) != job["engine_torque_map_sha256"]:
+                issues.append("NPZ engine-torque map hash mismatch")
+            if str(z["fuel_rate_map_sha256"].item()) != job["fuel_rate_map_sha256"]:
+                issues.append("NPZ fuel-rate map hash mismatch")
             if not bool(z["train_eligible"].item()):
                 issues.append("NPZ not marked train eligible")
             samples = len(tr)
@@ -1043,13 +1116,18 @@ def verify_run_artifacts(directory, job, cfg):
             with csv_path.open("r", newline="", encoding="utf-8") as fh:
                 reader = csv.reader(fh)
                 header = next(reader, None)
-                if header is None or header[:20] != ["time_s", *SIGNALS]:
+                expected_tail = [
+                    "engine_torque_nm_to_next", "fuel_rate_kgps_to_next",
+                    "fuel_mass_kg_to_next",
+                ]
+                if (header is None or header[:20] != ["time_s", *SIGNALS] or
+                        header[-3:] != expected_tail):
                     issues.append("raw CSV header mismatch")
                 count = 0
                 first_row = last_row = None
                 for row in reader:
                     count += 1
-                    if len(row) != 26:
+                    if len(row) != 29:
                         issues.append(f"CSV row {count} has wrong column count")
                         break
                     if first_row is None:
@@ -1131,11 +1209,17 @@ def collect_batch(cfg, config_path, project_root, dry_run=False, model_id=None, 
                   "sha256=", run["excitation_sha256"][:12], "dll=", m["dll"])
         return []
     output.mkdir(parents=True, exist_ok=True)
-    # One CSV parse for the ENTIRE sequential batch; make the small 2D table
-    # part of each worker request so independent processes do not parse CSV.
+    # Load both calibration maps once in the parent and serialize them into
+    # each worker request; workers do not parse map CSVs during a batch.
     batch_engine_map = load_engine_map_for_collection(cfg["reference_controller"])
     engine_map_values = batch_engine_map.tolist()
     engine_map_sha256 = _engine_map_sha256(batch_engine_map)
+    torque_map, fuel_map = load_fuel_calibration(
+        project_root, cfg["fuel_labels"],
+        cfg["reference_controller"]["engine_map_path"], batch_engine_map)
+    print(f"[FUEL MAP] torque={torque_map.values.shape}, fuel={fuel_map.values.shape}, "
+          f"fuel_unit=kg/s, rpm_upper_clip={cfg['fuel_labels'].get('rpm_max', 2500.0)}",
+          flush=True)
     print(f"[ENGINE MAP] CSV parsed once for {len(jobs)} runs; "
           f"shape={batch_engine_map.shape}, sha256={engine_map_sha256[:12]}", flush=True)
     # File signatures alone cannot capture linked TruckSim .par contents;
@@ -1148,6 +1232,9 @@ def collect_batch(cfg, config_path, project_root, dry_run=False, model_id=None, 
         "config": cfg, "model_signatures_before": signatures,
         "engine_map_sha256": engine_map_sha256,
         "engine_map_rows": len(batch_engine_map),
+        "engine_torque_map_sha256": torque_map.sha256,
+        "fuel_rate_map_sha256": fuel_map.sha256,
+        "fuel_rate_unit": "kg/s",
         "resolved_models": {mid: model_condition(m, cfg) for mid, m in models.items()},
         "runs": jobs})
     script = Path(__file__).resolve().parents[1] / "scripts" / "run_dataset.py"
@@ -1171,6 +1258,10 @@ def collect_batch(cfg, config_path, project_root, dry_run=False, model_id=None, 
         job["expected_condition"] = model_condition(models[job["model_id"]], cfg, job["speed_tier"])
         job["engine_map_values"] = engine_map_values
         job["engine_map_sha256"] = engine_map_sha256
+        job["engine_torque_map_data"] = torque_map.as_dict()
+        job["engine_torque_map_sha256"] = torque_map.sha256
+        job["fuel_rate_map_data"] = fuel_map.as_dict()
+        job["fuel_rate_map_sha256"] = fuel_map.sha256
         job["plot"] = bool(cfg["batch"].get("plot_first_per_pattern", False)) and (
             int(job["seed"]) == int(cfg["batch"]["seeds"][0]))
         job_file = output / (job["id"] + ".request.json")

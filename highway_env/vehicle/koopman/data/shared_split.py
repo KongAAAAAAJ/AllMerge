@@ -19,9 +19,11 @@ def resolve(project_root, name):
 def discover(cfg, project_root, data_root=None):
     dc = cfg['data']
     roots = [data_root] if data_root else dc['roots']
+    fuel_enabled = bool(cfg.get('model', {}).get('fuel', {}).get('enabled', False))
     return discover_episodes(roots, project_root,
         require_accepted=bool(dc.get('accepted_only', True)),
-        expected_dt=float(dc.get('dt_s', 0.1)), strict=bool(dc.get('strict', False)))
+        expected_dt=float(dc.get('dt_s', 0.1)), strict=bool(dc.get('strict', False)),
+        require_fuel=fuel_enabled)
 
 
 def _file_id(ep):

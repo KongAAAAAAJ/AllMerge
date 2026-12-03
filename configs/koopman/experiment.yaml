@@ -3,7 +3,7 @@
 # Run `python highway_env/vehicle/koopman/scripts/run_training.py split` ONCE after selecting accepted dataset snapshot.
 data:
   roots:
-    - outputs/koopman/data/v0
+    - outputs/koopman/data/v1_fuel
   accepted_only: true
   strict: false
   dt_s: 0.1
@@ -16,12 +16,22 @@ data:
   test_fraction: 0.10
 
 split:
-  path: outputs/koopman/splits/v0.json
+  path: outputs/koopman/splits/v1_fuel.json
 
 model:
   latent_dim: 32
   hidden_dim: 128
   condition_hidden: 64
+  fuel:
+    enabled: false  # Set true only when training K2 with TruckSim fuel labels.
+    engine_torque_map_path: highway_env/vehicle/parameters/maps/Engine_175kw_Diesel_3000RPM.csv
+    fuel_rate_map_path: highway_env/vehicle/parameters/maps/FuelRate_175kw_Diesel_3000RPM.csv
+    fuel_rpm_max: 2500.0
+    scales:
+      engine_rpm: 2500.0
+      engine_torque_nm: 1000.0
+      fuel_rate_kgps: 0.01
+      cumulative_fuel_kg: 0.02
 
 edmd:
   ridge: 0.001
@@ -45,9 +55,15 @@ training:
     trajectory: 0.05
     ltr: 0.15
     matrix_regularization: 0.0001
+  fuel_loss_weights:
+    engine_rpm: 0.1
+    throttle: 0.1
+    engine_torque: 0.1
+    fuel_rate: 1.0
+    cumulative_fuel: 0.25
 
 outputs:
-  checkpoints: outputs/koopman/checkpoints/v0
-  evaluation: outputs/koopman/evaluation/v0
+  checkpoints: outputs/koopman/checkpoints/v1_fuel
+  evaluation: outputs/koopman/evaluation/v1_fuel
 
 

@@ -1,0 +1,19 @@
+{
+  "package": "TRACE Koopman Fuel Stage 2",
+  "version": "2.0",
+  "installed_at": "2026-12-03T15:59:34",
+  "installed_files": [],
+  "all_files": [
+    "configs/koopman/collect.yaml",
+    "configs/koopman/experiment.yaml",
+    "highway_env/vehicle/koopman/data/collect.py",
+    "highway_env/vehicle/koopman/data/processing.py",
+    "highway_env/vehicle/koopman/data/dataset.py",
+    "highway_env/vehicle/koopman/data/shared_split.py",
+    "highway_env/vehicle/koopman/models/conditional_model.py",
+    "highway_env/vehicle/koopman/training/neural_train.py",
+    "highway_env/vehicle/koopman/data/fuel.py",
+    "highway_env/vehicle/koopman/models/fuel_readout.py",
+    "tests/test_koopman_fuel.py"
+  ]
+}

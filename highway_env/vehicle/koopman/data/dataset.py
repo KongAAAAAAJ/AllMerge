@@ -18,7 +18,9 @@ from torch.utils.data import Dataset
 
 
 class Episode:
-    def __init__(self, path, states, controls, poses, time_s, info, ltr=None):
+    def __init__(self, path, states, controls, poses, time_s, info, ltr=None,
+                 engine_rpm=None, throttle=None, engine_torque=None,
+                 fuel_rate=None, fuel_mass=None):
         self.path = Path(path)
         self.states = states
         self.controls = controls
@@ -26,6 +28,11 @@ class Episode:
         self.time_s = time_s
         self.info = info
         self.ltr = np.asarray(ltr, dtype=np.float32) if ltr is not None else np.full(len(states), np.nan, dtype=np.float32)
+        self.engine_rpm = None if engine_rpm is None else np.asarray(engine_rpm, dtype=np.float32)
+        self.throttle = None if throttle is None else np.asarray(throttle, dtype=np.float32)
+        self.engine_torque = None if engine_torque is None else np.asarray(engine_torque, dtype=np.float32)
+        self.fuel_rate = None if fuel_rate is None else np.asarray(fuel_rate, dtype=np.float32)
+        self.fuel_mass = None if fuel_mass is None else np.asarray(fuel_mass, dtype=np.float32)
 
     @property
     def id(self):
@@ -33,7 +40,7 @@ class Episode:
 
 
 def discover_episodes(roots, project_root, require_accepted=True, expected_dt=0.1,
-                      strict=False):
+                      strict=False, require_fuel=False):
     """Snapshot completed files; skip staging/incomplete/invalid artifacts."""
     paths = {}
     for root in roots:
@@ -68,16 +75,40 @@ def discover_episodes(roots, project_root, require_accepted=True, expected_dt=0.
                 ltr = np.asarray(npz['ltr10'], dtype=np.float32)
                 info = {k: npz[k].item() for k in ('model_id','payload_kg','road_mu','vx_init_kmh') if k in npz}
                 info['excitation_sha256'] = str(npz['excitation_sha256'].item()) if 'excitation_sha256' in npz else None
+                fuel_names = ('engine_rpm10', 'throttle10', 'engine_torque_nm10',
+                              'fuel_rate_kgps10', 'fuel_mass_kg10')
+                has_fuel = all(name in npz for name in fuel_names)
+                if require_fuel and not has_fuel:
+                    raise ValueError('Fuel-enabled K2 requires TruckSim fuel labels')
+                if has_fuel:
+                    engine_rpm = np.asarray(npz['engine_rpm10'], dtype=np.float32)
+                    throttle = np.asarray(npz['throttle10'], dtype=np.float32)
+                    engine_torque = np.asarray(npz['engine_torque_nm10'], dtype=np.float32)
+                    fuel_rate = np.asarray(npz['fuel_rate_kgps10'], dtype=np.float32)
+                    fuel_mass = np.asarray(npz['fuel_mass_kg10'], dtype=np.float32)
+                else:
+                    engine_rpm = throttle = engine_torque = fuel_rate = fuel_mass = None
             if states.ndim != 2 or states.shape != (len(ts),5): raise ValueError('state shape')
             if poses.shape != (len(ts),3): raise ValueError('pose shape')
             if ltr.shape != (len(ts),): raise ValueError('ltr shape')
             if not np.isfinite(ltr).any(): raise ValueError('No valid LTR samples for supervised K0')
             if controls.shape != (len(ts)-1,2): raise ValueError('control alignment')
+            if engine_rpm is not None:
+                if (engine_rpm.shape != (len(ts),) or
+                        any(x.shape != (len(ts)-1,) for x in
+                            (throttle, engine_torque, fuel_rate, fuel_mass))):
+                    raise ValueError('fuel-label alignment')
+                if not all(np.isfinite(x).all() for x in
+                           (engine_rpm, throttle, engine_torque, fuel_rate, fuel_mass)):
+                    raise ValueError('nonfinite fuel labels')
             if len(ts) < 2 or not np.allclose(np.diff(ts), expected_dt, rtol=0, atol=1e-5):
                 raise ValueError('time alignment / dt mismatch')
             if not (np.isfinite(states).all() and np.isfinite(controls).all() and np.isfinite(poses).all()):
                 raise ValueError('nonfinite states, controls, poses')
-            episodes.append(Episode(file.resolve(), states, controls, poses, ts, info, ltr=ltr))
+            episodes.append(Episode(file.resolve(), states, controls, poses, ts, info, ltr=ltr,
+                                    engine_rpm=engine_rpm, throttle=throttle,
+                                    engine_torque=engine_torque, fuel_rate=fuel_rate,
+                                    fuel_mass=fuel_mass))
         except (OSError, KeyError, ValueError, RuntimeError, TypeError) as exc:
             skipped.append((str(file), str(exc)))
             if strict: raise ValueError(f"Rejected dataset {file}: {exc}") from exc
@@ -118,10 +149,16 @@ def compute_normalization(episodes):
 
 class KoopmanWindowDataset(Dataset):
     def __init__(self, episodes, history_steps=5, horizon_steps=40, warmup_s=1.0,
-                 window_stride=1, dt=0.1):
+                 window_stride=1, dt=0.1, include_fuel=False):
         self.episodes = list(episodes)
         self.history_steps = int(history_steps)
         self.horizon_steps = int(horizon_steps)
+        self.include_fuel = bool(include_fuel)
+        fuel_fields = ('engine_rpm', 'throttle', 'engine_torque', 'fuel_rate', 'fuel_mass')
+        if self.include_fuel and any(
+                any(getattr(ep, field) is None for field in fuel_fields)
+                for ep in self.episodes):
+            raise ValueError('Fuel-enabled K2 dataset contains episodes without fuel labels')
         if self.history_steps < 1 or self.horizon_steps < 1 or window_stride < 1:
             raise ValueError('Invalid history_steps, horizon_steps or window_stride')
         self.keys = []
@@ -146,6 +183,13 @@ class KoopmanWindowDataset(Dataset):
             'conditions': torch.tensor([float(ep.info['payload_kg']), float(ep.info['road_mu'])], dtype=torch.float32),
             'target_ltr': torch.from_numpy(np.nan_to_num(ep.ltr[k:k+t+1], nan=0.0, posinf=0.0, neginf=0.0).copy()),
             'ltr_valid': torch.from_numpy(np.isfinite(ep.ltr[k:k+t+1]).copy()),
+            **({
+                'target_engine_rpm': torch.from_numpy(ep.engine_rpm[k:k+t+1].copy()),
+                'target_throttle': torch.from_numpy(ep.throttle[k:k+t].copy()),
+                'target_engine_torque_nm': torch.from_numpy(ep.engine_torque[k:k+t].copy()),
+                'target_fuel_rate_kgps': torch.from_numpy(ep.fuel_rate[k:k+t].copy()),
+                'target_fuel_mass_kg': torch.from_numpy(ep.fuel_mass[k:k+t].copy()),
+            } if self.include_fuel else {}),
         }
 
 

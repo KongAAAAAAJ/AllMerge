@@ -25,8 +25,21 @@ def construct_model(kind, cfg, manifest):
             'latent_dim':int(mc.get('latent_dim',32)),
             'hidden_dim':int(mc.get('hidden_dim',128))}
     norm=manifest['normalization']
-    if kind=='K0':model=NeuralKoopmanK0(**kwargs,**norm)
+    if kind=='K0':
+        model=NeuralKoopmanK0(**kwargs,**norm)
     elif kind in ('K1-P','K1-F','K2'):
+        fuel_cfg=mc.get('fuel',{})
+        fuel_enabled=(kind=='K2' and bool(fuel_cfg.get('enabled',False)))
+        conditional_kwargs={
+            'fuel_enabled':fuel_enabled,
+        }
+        if fuel_enabled:
+            conditional_kwargs.update({
+                'engine_torque_map_path':fuel_cfg['engine_torque_map_path'],
+                'fuel_rate_map_path':fuel_cfg['fuel_rate_map_path'],
+                'fuel_rpm_max':float(fuel_cfg.get('fuel_rpm_max',2500.0)),
+            })
+        kwargs.update(conditional_kwargs)
         model=ConditionalKoopman(kind,
             condition_hidden=int(mc.get('condition_hidden',64)),
             **manifest['condition_normalization'],**kwargs,**norm)
@@ -69,13 +82,37 @@ def objective(model,kind,batch,cfg):
         # Symmetric optimization; both observed lift and predicted dynamics train.
         dyn=smooth(pred['latent'][:,1],lifted)
         total=total+float(w['dynamics'])*dyn
+    if getattr(model,'fuel_enabled',False):
+        fw=cfg['training']['fuel_loss_weights']
+        scales=cfg['model']['fuel']['scales']
+        rpm_loss=smooth((pred['engine_rpm']-batch['target_engine_rpm'])/
+                        float(scales['engine_rpm']),
+                        torch.zeros_like(batch['target_engine_rpm']))
+        throttle_loss=smooth(pred['throttle']-batch['target_throttle'],
+                             torch.zeros_like(batch['target_throttle']))
+        torque_loss=smooth((pred['engine_torque_nm']-batch['target_engine_torque_nm'])/
+                           float(scales['engine_torque_nm']),
+                           torch.zeros_like(batch['target_engine_torque_nm']))
+        fuel_rate_loss=smooth((pred['fuel_rate_kgps']-batch['target_fuel_rate_kgps'])/
+                              float(scales['fuel_rate_kgps']),
+                              torch.zeros_like(batch['target_fuel_rate_kgps']))
+        pred_cumulative=torch.cumsum(pred['fuel_mass_kg'],dim=-1)
+        target_cumulative=torch.cumsum(batch['target_fuel_mass_kg'],dim=-1)
+        cumulative_loss=smooth((pred_cumulative-target_cumulative)/
+                               float(scales['cumulative_fuel_kg']),
+                               torch.zeros_like(target_cumulative))
+        total=total+float(fw['engine_rpm'])*rpm_loss
+        total=total+float(fw['throttle'])*throttle_loss
+        total=total+float(fw['engine_torque'])*torque_loss
+        total=total+float(fw['fuel_rate'])*fuel_rate_loss
+        total=total+float(fw['cumulative_fuel'])*cumulative_loss
     return total
 
 
-def _loader(episodes,cfg,stride,batch_size,shuffle):
+def _loader(episodes,cfg,stride,batch_size,shuffle,include_fuel=False):
     d=cfg['data'];ds=KoopmanWindowDataset(episodes,history_steps=int(d.get('history_steps',5)),
          horizon_steps=int(d.get('horizon_steps',40)),warmup_s=float(d.get('warmup_s',1.)),
-         window_stride=int(stride),dt=float(d.get('dt_s',.1)))
+         window_stride=int(stride),dt=float(d.get('dt_s',.1)),include_fuel=include_fuel)
     if not ds:raise ValueError('No valid prediction windows in shared partition; collect longer episodes')
     return DataLoader(ds,batch_size=batch_size,shuffle=shuffle,num_workers=0)
 
@@ -87,9 +124,12 @@ def train_neural(kind,cfg,project_root,splits,manifest,epochs=None,device=None):
     device=choose_device(device or training.get('device','auto'))
     model,kwargs=construct_model(kind,cfg,manifest)
     model=model.to(device)
+    fuel_enabled=(kind=='K2' and bool(cfg.get('model',{}).get('fuel',{}).get('enabled',False)))
     bs=int(training.get('batch_size',64));assert bs>0
-    train_loader=_loader(splits['train'],cfg,int(data.get('train_stride',2)),bs,True)
-    val_loader=_loader(splits['val'],cfg,int(data.get('eval_stride',5)),bs,False)
+    train_loader=_loader(splits['train'],cfg,int(data.get('train_stride',2)),bs,True,
+                         include_fuel=fuel_enabled)
+    val_loader=_loader(splits['val'],cfg,int(data.get('eval_stride',5)),bs,False,
+                       include_fuel=fuel_enabled)
     opt=torch.optim.AdamW(model.parameters(),lr=float(training.get('lr',3e-4)),
                           weight_decay=float(training.get('weight_decay',1e-5)))
     out=resolve(project_root,Path(cfg['outputs']['checkpoints'])/kind.lower().replace('-','_'))
@@ -121,6 +161,7 @@ def train_neural(kind,cfg,project_root,splits,manifest,epochs=None,device=None):
         records.append({'epoch':epoch,'train_loss':tr_loss,'val_loss':val_loss})
         checkpoint={'model_type':kind,'architecture':'Koopman_Neural_StageC',
                     'model_kwargs':kwargs,'condition_hidden':int(cfg['model'].get('condition_hidden',64)),
+                    'model_settings':model.settings(),
                     'normalization':manifest['normalization'],
                     'condition_normalization':manifest['condition_normalization'],
                     'model_state':copy.deepcopy(model.state_dict()),'epoch':epoch,

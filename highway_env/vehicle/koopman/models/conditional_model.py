@@ -2,20 +2,26 @@
 
 Shared lifting Phi and chassis decoder Psi are inherited from K0. Only latent
 A(theta), B(theta) and, where payload is permitted, the auxiliary LTR decoder
-are conditioned on the operating condition. No condition leakage in K1-F.
+are conditioned on the operating condition. K2 can optionally add a TruckSim-
+map-supervised engine/fuel readout without changing the default K2 path.
 """
 from __future__ import annotations
 import torch
 from torch import nn
+from torch.nn import functional as F
 from highway_env.vehicle.koopman.models.base_model import NeuralKoopmanK0, rollout_pose
+from highway_env.vehicle.koopman.models.fuel_readout import BilinearMapReadout
 
 VARIANTS={'K1-P':(0,), 'K1-F':(1,), 'K2':(0,1)}
 
 
 class ConditionalKoopman(NeuralKoopmanK0):
     def __init__(self, variant='K2', condition_mean=(0.0,0.5), condition_std=(1000.0,0.1),
-                 condition_hidden=64, **kwargs):
+                 condition_hidden=64, fuel_enabled=False, engine_torque_map_path=None,
+                 fuel_rate_map_path=None, fuel_rpm_max=2500.0, **kwargs):
         if variant not in VARIANTS:raise ValueError(f'Unknown conditional variant: {variant}')
+        if fuel_enabled and variant != 'K2':
+            raise ValueError('TruckSim fuel prediction is available only for K2')
         super().__init__(**kwargs)
         self.variant=variant
         indices=VARIANTS[variant]
@@ -30,6 +36,18 @@ class ConditionalKoopman(NeuralKoopmanK0):
         if 0 in indices:
             self.ltr_head=nn.Sequential(nn.Linear(d+1,self.hidden_dim),nn.SiLU(),
                                         nn.Linear(self.hidden_dim,1))
+        self.fuel_enabled=bool(fuel_enabled)
+        if self.fuel_enabled:
+            if not engine_torque_map_path or not fuel_rate_map_path:
+                raise ValueError('K2 fuel prediction requires both TruckSim engine and fuel maps')
+            self.engine_rpm_head=nn.Sequential(
+                nn.Linear(d,self.hidden_dim),nn.SiLU(),nn.Linear(self.hidden_dim,1))
+            self.throttle_head=nn.Sequential(
+                nn.Linear(d+2,self.hidden_dim),nn.SiLU(),nn.Linear(self.hidden_dim,1))
+            self.engine_torque_map=BilinearMapReadout(engine_torque_map_path)
+            self.fuel_rate_map=BilinearMapReadout(
+                fuel_rate_map_path,rpm_upper_clip=float(fuel_rpm_max))
+            self.fuel_rpm_max=float(fuel_rpm_max)
 
     def _conditions(self, conditions, batch):
         if conditions is None or conditions.shape != (batch,2):
@@ -65,11 +83,39 @@ class ConditionalKoopman(NeuralKoopmanK0):
         else:x=latent
         return torch.tanh(self.ltr_head(x).squeeze(-1))
 
+    def predict_fuel(self, latent, future_controls, dt):
+        if not self.fuel_enabled:
+            return {}
+        rpm=F.softplus(self.engine_rpm_head(latent).squeeze(-1))*1000.0
+        normalized_controls=self.normalize_control(future_controls)
+        throttle_input=torch.cat((latent[:,:-1],normalized_controls),dim=-1)
+        throttle=torch.sigmoid(self.throttle_head(throttle_input).squeeze(-1))
+        torque_start=self.engine_torque_map(rpm[:,:-1],throttle)
+        torque_end=self.engine_torque_map(rpm[:,1:],throttle)
+        fuel_start=self.fuel_rate_map(rpm[:,:-1],throttle)
+        fuel_end=self.fuel_rate_map(rpm[:,1:],throttle)
+        torque=0.5*(torque_start+torque_end)
+        fuel_rate=0.5*(fuel_start+fuel_end)
+        fuel_mass=fuel_rate*float(dt)
+        return {
+            'engine_rpm':rpm,
+            'throttle':throttle,
+            'engine_torque_nm':torque,
+            'fuel_rate_kgps':fuel_rate,
+            'fuel_mass_kg':fuel_mass,
+            'cumulative_fuel_kg':torch.cumsum(fuel_mass,dim=-1),
+        }
+
     def predict_all(self,state_hist,control_hist,future_controls,initial_pose=None,dt=0.1,conditions=None):
         states,latent=self.forward(state_hist,control_hist,future_controls,conditions)
         result={'states':states,'ltr':self.decode_ltr(latent,conditions),'latent':latent}
         if initial_pose is not None:result['pose']=rollout_pose(states,initial_pose,dt)
+        result.update(self.predict_fuel(latent,future_controls,dt))
         return result
 
     def settings(self):
-        return {**super().settings(),'variant':self.variant,'condition_hidden':self.condition_hidden}
+        result={**super().settings(),'variant':self.variant,'condition_hidden':self.condition_hidden,
+                'fuel_enabled':self.fuel_enabled}
+        if self.fuel_enabled:
+            result['fuel_rpm_max']=self.fuel_rpm_max
+        return result

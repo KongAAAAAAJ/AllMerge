@@ -128,6 +128,40 @@ def resample(t_raw, state, pose, ltr, u_native, u_ref, dt=0.1):
     }
 
 
+
+def resample_interval_integrals(t_raw, t_target, interval_integrals):
+    """Resample interval-integrated quantities by interpolating their cumulative integral."""
+    t_raw = np.asarray(t_raw, dtype=np.float64)
+    t_target = np.asarray(t_target, dtype=np.float64)
+    values = np.asarray(interval_integrals, dtype=np.float64)
+    if values.shape != (len(t_raw) - 1,):
+        raise ValueError("Interval-integral labels must have one value per raw transition")
+    cumulative = np.concatenate(([0.0], np.cumsum(values)))
+    return np.diff(np.interp(t_target, t_raw, cumulative))
+
+
+def resample_engine_fuel(t_raw, t_target, engine_rpm_raw, interval_labels):
+    """Align RPM states and interval throttle/torque/fuel labels to the Koopman rate."""
+    t_raw = np.asarray(t_raw, dtype=np.float64)
+    t_target = np.asarray(t_target, dtype=np.float64)
+    dt_raw = np.diff(t_raw)
+    dt_target = np.diff(t_target)
+    rpm = np.asarray(engine_rpm_raw, dtype=np.float64)
+    throttle = np.asarray(interval_labels["throttle_raw01"], dtype=np.float64)
+    torque = np.asarray(interval_labels["engine_torque_nm_raw"], dtype=np.float64)
+    fuel_mass = np.asarray(interval_labels["fuel_mass_kg_raw"], dtype=np.float64)
+
+    throttle_integral = resample_interval_integrals(t_raw, t_target, throttle * dt_raw)
+    torque_integral = resample_interval_integrals(t_raw, t_target, torque * dt_raw)
+    fuel_mass10 = resample_interval_integrals(t_raw, t_target, fuel_mass)
+    return {
+        "engine_rpm10": np.interp(t_target, t_raw, rpm),
+        "throttle10": throttle_integral / dt_target,
+        "engine_torque_nm10": torque_integral / dt_target,
+        "fuel_rate_kgps10": fuel_mass10 / dt_target,
+        "fuel_mass_kg10": fuel_mass10,
+    }
+
 def audit_npz(path):
     with np.load(path, allow_pickle=False) as z:
         t = z["t10_s"]
@@ -151,5 +185,41 @@ def audit_npz(path):
         ltr = z["ltr10"]
         if np.any(np.isfinite(ltr) & (np.abs(ltr) > 1.05)):
             issues.append("LTR out of expected range")
+        fuel_keys = ("engine_rpm10", "throttle10", "engine_torque_nm10",
+                     "fuel_rate_kgps10", "fuel_mass_kg10",
+                     "throttle_raw01", "engine_torque_nm_raw",
+                     "fuel_rate_kgps_raw", "fuel_mass_kg_raw")
+        present = [key in z.files for key in fuel_keys]
+        if any(present):
+            if not all(present):
+                issues.append("incomplete fuel-label arrays")
+            else:
+                raw_steps = len(z["t_raw_s"]) - 1
+                expected_shapes = {
+                    "engine_rpm10": (len(t),),
+                    "throttle10": (len(t)-1,),
+                    "engine_torque_nm10": (len(t)-1,),
+                    "fuel_rate_kgps10": (len(t)-1,),
+                    "fuel_mass_kg10": (len(t)-1,),
+                    "throttle_raw01": (raw_steps,),
+                    "engine_torque_nm_raw": (raw_steps,),
+                    "fuel_rate_kgps_raw": (raw_steps,),
+                    "fuel_mass_kg_raw": (raw_steps,),
+                }
+                for key, shape in expected_shapes.items():
+                    if z[key].shape != shape:
+                        issues.append(f"{key} shape mismatch")
+                    elif not np.isfinite(z[key]).all():
+                        issues.append(f"{key} contains nonfinite values")
+                if (np.any(z["throttle10"] < 0) or np.any(z["throttle10"] > 1) or
+                        np.any(z["throttle_raw01"] < 0) or np.any(z["throttle_raw01"] > 1)):
+                    issues.append("throttle labels outside [0,1]")
+                if (np.any(z["fuel_rate_kgps10"] < 0) or np.any(z["fuel_mass_kg10"] < 0) or
+                        np.any(z["fuel_rate_kgps_raw"] < 0) or np.any(z["fuel_mass_kg_raw"] < 0)):
+                    issues.append("negative fuel labels")
+                if not np.allclose(z["fuel_mass_kg10"],
+                                   z["fuel_rate_kgps10"] * np.diff(t),
+                                   rtol=1e-5, atol=1e-9):
+                    issues.append("10-Hz fuel rate/mass integral mismatch")
         return {"path": str(path), "valid": not issues, "issues": issues,
                 "steps": len(t)-1, "train_eligible": eligible}
