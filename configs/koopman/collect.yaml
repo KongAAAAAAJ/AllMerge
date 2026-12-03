@@ -16,8 +16,8 @@ trucksim:
   models:
     # Expand payload x friction ONLY; speed tiers are expanded into runs in Python.
     id_template: '{payload_tier}_{friction_tier}-Fuel'
-    simfile_template: 'D:\Users\Public\Documents\TruckSim2016.1_Data_now_using\TruckDrive_{payload_tier}_{friction_tier}.sim'
-    dll_template: 'D:\Users\Public\Documents\TruckSim2016.1_Data_now_using\Extensions\TruckDrive_lon_lat\{payload_tier}_{friction_tier}.dll'
+    simfile_template: D:\Users\Public\Documents\TruckSim2016.1_Data_now_using\{payload_tier}_{friction_tier}_fuel.sim
+    dll_template: D:\Users\Public\Documents\TruckSim2016.1_Data_now_using\Extensions\Multi_vehicle_lon_lat_Fuel\{payload_tier}_{friction_tier}.dll
     defaults:
       enabled: true
       verified_in_trucksim: true
