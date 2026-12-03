@@ -226,6 +226,7 @@ class AllMergeAnchorBuilder:
         self.control_steps = int(self.config["control_steps"])
         self.control_dt = float(self.config["control_dt"])
         self.wheelbase = float(self.config["wheelbase_m"])
+        self.reference_offset = float(self.config.get("reference_offset_m", 0.0))
         self.max_accel = float(self.config["max_accel_mps2"])
         self.max_decel = float(self.config["max_decel_mps2"])
         self.max_steer = float(self.config["max_steer_rad"])
@@ -566,7 +567,8 @@ class AllMergeAnchorBuilder:
         """
         controls = np.zeros((self.control_steps, 2), dtype=np.float32)
         dense_xy = np.zeros((self.control_steps, 2), dtype=np.float32)
-        x = y = psi = 0.0
+        x = -self.reference_offset
+        y = psi = 0.0
         velocity = max(float(initial_speed), 0.0)
         duration = self.control_steps * self.control_dt
         if emergency_stop:
@@ -618,7 +620,8 @@ class AllMergeAnchorBuilder:
             travelled += float(np.hypot(dx, dy))
             psi += float(yaw_step)
             velocity = next_v
-            dense_xy[i] = (x, y)
+            dense_xy[i] = (x + self.reference_offset * np.cos(psi),
+                           y + self.reference_offset * np.sin(psi))
         stride = self.control_steps // self.horizon_steps
         xy = dense_xy[stride - 1 :: stride].copy()
         assert xy.shape == (self.horizon_steps, 2)

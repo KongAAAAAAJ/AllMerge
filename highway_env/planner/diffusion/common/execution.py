@@ -67,6 +67,7 @@ def _metadata_from_checkpoint(checkpoint):
         raise ValueError('Expert context is exactly 5 states and 4 controls; K2 checkpoint differs')
     return {
         'model_type': 'K2',
+        **{k: checkpoint[k] for k in ('vehicle_id', 'reference_point') if k in checkpoint},
         'model_kwargs': dict(kwargs),
         'normalization': dict(checkpoint['normalization']),
         'condition_normalization': dict(checkpoint['condition_normalization']),
@@ -115,6 +116,9 @@ class VehicleExecution(nn.Module):
                 self.koopman_metadata = _metadata_from_checkpoint(checkpoint)
                 self.koopman = _make_k2(self.koopman_metadata)
                 self.koopman.load_state_dict(checkpoint['model_state'], strict=True)
+            for key in ('vehicle_id', 'reference_point'):
+                if key in self.cfg and self.koopman_metadata.get(key) != self.cfg[key]:
+                    raise ValueError(f'K2 checkpoint {key} does not match execution config: {self.cfg[key]}')
             self.koopman.requires_grad_(False)
             self.koopman.eval()
 

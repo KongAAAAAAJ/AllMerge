@@ -213,7 +213,7 @@ class AdaptiveCandidateBuilder:
             )
         count = controls.shape[0]
         dt, wb = self.base.control_dt, self.base.wheelbase
-        x = np.zeros(count, dtype=np.float64)
+        x = np.full(count, -self.base.reference_offset, dtype=np.float64)
         y = np.zeros(count, dtype=np.float64)
         psi = np.zeros(count, dtype=np.float64)
         velocity = np.full(count, max(float(initial_speed), 0.0), dtype=np.float64)
@@ -229,8 +229,8 @@ class AdaptiveCandidateBuilder:
             y += vmid * np.sin(heading_mid) * dt
             psi += yaw
             velocity = next_v
-            dense[:, step, 0] = x
-            dense[:, step, 1] = y
+            dense[:, step, 0] = x + self.base.reference_offset * np.cos(psi)
+            dense[:, step, 1] = y + self.base.reference_offset * np.sin(psi)
         stride = self.control_steps // self.horizon_steps
         coarse = dense[:, stride - 1::stride].copy()
         return (coarse, dense.copy()) if return_dense else coarse

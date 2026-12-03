@@ -1,0 +1,28 @@
+a1:
+  candidate_generation:
+    config_path: configs/anchors/control_candidate_pool.yaml
+    base:
+      wheelbase_m: 6.35
+      ego_length_m: 6.7
+      ego_width_m: 2.8945
+      reference_offset_m: 4.336
+  trajectory_weight: 1.0
+  control_weight: 1.0
+  control_steps: 40
+  dt: 0.1
+  wheelbase_m: 6.35
+  ego_length_m: 6.7
+  ego_width_m: 2.8945
+  max_accel_mps2: 2.5
+  max_decel_mps2: 4.0
+  max_steer_rad: 0.61
+  lane_change_distance_m: 65.0
+  road_edge_margin_m: 0.15
+  speed_delta_mps: 3.0
+  minimum_lane_change_speed_mps: 3.0
+road_geometry:
+  forward_min_m: 120.0
+  forward_max_m: 300.0
+  point_spacing_m: 1.5
+  max_lanes: 16
+  max_points_per_lane: 256

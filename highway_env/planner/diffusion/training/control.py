@@ -16,7 +16,7 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
-from data_pipeline.raw_expert_dataset import RawExpertDataset
+from data_pipeline.dataset_factory import build_expert_dataset
 from highway_env.planner.diffusion.models.control import ControlDiffusionPlanner
 from highway_env.planner.diffusion.config.experiment import load_mode_yaml, resolve_repo_file
 
@@ -58,11 +58,13 @@ def unpack(batch, device):
 
 def _make_loader(dataset_root, split, batch_size, workers, max_samples, shuffle,
                  include_platoon_reference=False, anchor_cache_dir=None, candidate_config=None,
-                 trajectory_source='polynomial', dynamics_cache=None, expected_platoon_size=None):
-    dataset = RawExpertDataset(
+                 trajectory_source='polynomial', dynamics_cache=None, expected_platoon_size=None,
+                 data_source='trucksim', truckdrive_options=None):
+    dataset = build_expert_dataset(
         Path(dataset_root), split=split,
         max_samples=(int(max_samples) if max_samples else None),
         include_platoon_reference=include_platoon_reference, trajectory_source=trajectory_source,
+        data_source=data_source, truckdrive_options=truckdrive_options,
     )
     if expected_platoon_size is not None and dataset.platoon_size != int(expected_platoon_size):
         raise ValueError(
@@ -126,6 +128,8 @@ def _restore_training_state(path, model, optimizer, cfg):
             'Resume requires a TRACE Safety-aware Diffusion Training V1 checkpoint'
         )
 
+    if saved.get('data_source', 'trucksim') != cfg['training'].get('data_source', 'trucksim'):
+        raise ValueError('Resume checkpoint data_source differs')
     for key, expected in (
         ('trajectory_source', cfg['training'].get('trajectory_source', 'polynomial')),
         ('platoon_size', int(cfg.get('platoon', {}).get('size', 3))),
@@ -188,6 +192,38 @@ def train(cfg, *, root, output_dir, train_split=None, val_split=None,
     if cfg.get('output_space') != 'control':
         raise ValueError('train_diffusion_control requires output_space: control')
     training_cfg = cfg['training']
+    data_source = training_cfg.get('data_source', 'trucksim')
+    data_contract = None
+    dataset_options = {}
+    if data_source == 'truckdrive':
+        import hashlib
+        import json
+        if int(cfg.get('platoon', {}).get('size', 3)) != 1:
+            raise ValueError('TruckDrive requires platoon.size=1')
+        if cfg['execution'].get('vehicle_id') != 'truckdrive' or cfg['execution'].get('reference_point') != 'cab_bbox_center':
+            raise ValueError('TruckDrive requires its own Cab-center K2 checkpoint')
+        if cfg['anchors']['strategy'] != 'a1' or anchor_cache_dir is not None:
+            raise ValueError('TruckDrive integration currently supports online A1 only')
+        fuel = cfg['losses']['fuel']['parameters']
+        if any(v is None for v in fuel.values()):
+            raise ValueError('Fill TruckDrive fuel parameters from the calibrated vehicle configuration before training')
+        control_root = resolve_repo_file(training_cfg['control_root'])
+        dataset_options = dict(control_root=control_root, history_attitude=training_cfg['history_attitude'],
+                               allow_smoke_split=training_cfg.get('allow_smoke_split', False))
+        p1=Path(root)/'reports/manifest.json'; p2=control_root/'manifest.json'
+        cm=json.loads(p2.read_text(encoding='utf-8')); vehicle=cm['config']['vehicle']
+        if not np.isclose(vehicle['wheelbase_m'],cfg['control']['wheelbase_m']):
+            raise ValueError('P2 wheelbase differs from diffusion configuration')
+        k2=resolve_repo_file(cfg['execution']['checkpoint'])
+        data_contract=dict(data_source='truckdrive', dataset_schema_version='trace_truckdrive_v2',
+                           control_reconstruction_version='trace_truckdrive_control_v2',reference_point='cab_bbox_center',
+                           dataset_manifest_sha256=hashlib.sha256(p1.read_bytes()).hexdigest(),
+                           control_manifest_sha256=hashlib.sha256(p2.read_bytes()).hexdigest(),
+                           execution_checkpoint_sha256=hashlib.sha256(k2.read_bytes()).hexdigest(),
+                           history_attitude=training_cfg['history_attitude'], safety_geometry='cab_only',
+                           smoke=bool(json.loads(p1.read_text(encoding='utf-8'))['smoke']))
+    elif data_source != 'trucksim':
+        raise ValueError(f'Unknown data_source: {data_source}')
     seed = int(training_cfg.get('seed', 0))
     random.seed(seed)
     np.random.seed(seed)
@@ -207,6 +243,10 @@ def train(cfg, *, root, output_dir, train_split=None, val_split=None,
         anchors_config=cfg['anchors'],
     ).to(selected_device)
     model._validate_objectives()
+    if data_source == 'truckdrive':
+        anchor_base = model.anchor_manager.builder.candidate_builder.base
+        if not np.isclose(anchor_base.reference_offset, -float(vehicle['cab_center_to_rear_axle_m'])) or not np.isclose(anchor_base.wheelbase, float(vehicle['wheelbase_m'])):
+            raise ValueError('TruckDrive A1 geometry differs from P2 nominal rear-axle geometry')
     if model.vehicle_model.kind != 'koopman_k2':
         raise ValueError('Safety-aware TRACE training requires frozen Koopman K2 execution')
     if any(parameter.requires_grad for parameter in model.vehicle_model.koopman.parameters()):
@@ -220,6 +260,8 @@ def train(cfg, *, root, output_dir, train_split=None, val_split=None,
 
     resume_path = resolve_repo_file(resume) if resume else None
     saved = _restore_training_state(resume_path, model, optimizer, cfg) if resume_path else None
+    if saved and data_source == 'truckdrive' and saved.get('data_contract') != data_contract:
+        raise ValueError('Resume checkpoint TruckDrive data/execution contract differs')
     history = list(saved['history']) if saved else []
     start_epoch = int(saved['epoch']) + 1 if saved else 1
     best = float(saved['best_val_loss']) if saved else float('inf')
@@ -261,6 +303,7 @@ def train(cfg, *, root, output_dir, train_split=None, val_split=None,
         anchor_cache_dir=anchor_cache_dir, candidate_config=candidate_config,
         trajectory_source=training_cfg.get("trajectory_source", "polynomial"),
         expected_platoon_size=expected_platoon_size,
+        data_source=data_source, truckdrive_options=dataset_options,
         **({"dynamics_cache": dynamics_caches[train_split or training_cfg.get("train_split", "train")]} if dynamics_caches else {}),
     )
     val_loader = _make_loader(
@@ -269,6 +312,7 @@ def train(cfg, *, root, output_dir, train_split=None, val_split=None,
         anchor_cache_dir=anchor_cache_dir, candidate_config=candidate_config,
         trajectory_source=training_cfg.get("trajectory_source", "polynomial"),
         expected_platoon_size=expected_platoon_size,
+        data_source=data_source, truckdrive_options=dataset_options,
         **({"dynamics_cache": dynamics_caches[val_split or training_cfg.get("val_split", "val")]} if dynamics_caches else {}),
     )
 
@@ -333,6 +377,8 @@ def train(cfg, *, root, output_dir, train_split=None, val_split=None,
 
         checkpoint = {
             'architecture': SAFETY_ARCHITECTURE,
+            'data_source': data_source,
+            **({'data_contract': data_contract} if data_contract is not None else {}),
             'trajectory_source': training_cfg.get('trajectory_source', 'polynomial'),
             'platoon_size': expected_platoon_size,
             'model_config': cfg['model'],
