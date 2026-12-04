@@ -111,7 +111,7 @@ def audit(dataset_root, split='train', batch_size=64, num_workers=0, max_batches
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--dataset-root', default='outputs/expert_dataset/expert_trucksim_k2_raw_100k')
+    parser.add_argument('--dataset-root', default='G:/all_merge/outputs/expert_dataset/expert_trucksim_k2_raw_100k')
     parser.add_argument('--split', choices=('train', 'val', 'test'), default='train')
     parser.add_argument('--batch-size', type=int, default=64)
     parser.add_argument('--num-workers', type=int, default=0)

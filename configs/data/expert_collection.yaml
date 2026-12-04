@@ -19,7 +19,7 @@ conditions:
   copy_instances_beside_source_dll: true
 collection:
   dataset_name: expert_trucksim_dual
-  output_root: outputs/expert_dataset
+  output_root: G:/all_merge/outputs/expert_dataset
   target_samples: 100000
   min_episodes: 0
   episode_duration_s: 12.0

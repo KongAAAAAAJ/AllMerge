@@ -121,7 +121,7 @@ reference_controller:
     steering_tau_s: 0.0
 
 batch:
-  output_dir: 'outputs/koopman/data/v1_fuel'
+  output_dir: 'G:/all_merge/outputs/koopman/data/v1_fuel'
   seeds: [0, 1, 2, 3, 4]  # 数据规模：一个seed对应 7个初始速度档位 * 7个附着系数档位 * 9个载荷档位 * 5个激励模式 = 2205 runs
   timeout_s_per_run: 120.0
   max_solver_steps_per_run: 100000

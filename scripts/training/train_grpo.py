@@ -397,7 +397,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--seed", type=int, default=7)
-    parser.add_argument("--output", type=Path, default=Path("outputs/grpo_smoke.pt"))
+    parser.add_argument("--output", type=Path, default=Path("G:/all_merge/outputs/grpo_smoke.pt"))
     return parser.parse_args()
 
 

@@ -16,9 +16,9 @@ Use `--jtp-config PATH`; the separate runtime file and
 
 ```bat
 python -m evaluation.eval_diffusion_open_loop ^
-  --checkpoint outputs\fuel_ablation\F3\best.pt ^
+  --checkpoint G:/all_merge/outputs/fuel_ablation/F3/best.pt ^
   --num-samples 64 --batch-size 2 --seeds 0 ^
-  --output-dir outputs\evaluation\paper_open_F3_smoke
+  --output-dir G:/all_merge/outputs/evaluation/paper_open_F3_smoke
 ```
 
 For verified paper comparisons, evaluate **F0 and F3 on the exact same held-out
@@ -55,15 +55,15 @@ all recorded sample identifiers before being placed in the combined table.
 
 ```bat
 python -m evaluation.eval_diffusion_closed_loop ^
-  --checkpoint outputs\fuel_ablation\F3\best.pt ^
+  --checkpoint G:/all_merge/outputs/fuel_ablation/F3/best.pt ^
   --methods "TRACE,Expert Planner" ^
   --scenarios straight,curved,merge_in,merge_out ^
   --episodes 10 --seed-start 0 ^
   --trucksim-case L4_MU08 ^
   --copy-dlls ^
-  --open-loop-dir F0=outputs\evaluation\paper_open_F0 ^
-  --open-loop-dir F3=outputs\evaluation\paper_open_F3 ^
-  --output-dir outputs\evaluation\TRACE_paper_v3
+  --open-loop-dir F0=G:/all_merge/outputs/evaluation/paper_open_F0 ^
+  --open-loop-dir F3=G:/all_merge/outputs/evaluation/paper_open_F3 ^
+  --output-dir G:/all_merge/outputs/evaluation/TRACE_paper_v3
 ```
 
 The *same* closed-loop entry supports aggregation of **previously executed**
@@ -71,11 +71,11 @@ native episodes without new TruckSim runs:
 
 ```bat
 python -m evaluation.eval_diffusion_closed_loop ^
-  --runs outputs\evaluation\TRACE_paper_v3\episodes\TRACE ^
-  --runs outputs\evaluation\TRACE_paper_v3\episodes\Expert_Planner ^
-  --open-loop-dir F0=outputs\evaluation\paper_open_F0 ^
-  --open-loop-dir F3=outputs\evaluation\paper_open_F3 ^
-  --output-dir outputs\evaluation\TRACE_paper_v3
+  --runs G:/all_merge/outputs/evaluation/TRACE_paper_v3/episodes/TRACE ^
+  --runs G:/all_merge/outputs/evaluation/TRACE_paper_v3/episodes/Expert_Planner ^
+  --open-loop-dir F0=G:/all_merge/outputs/evaluation/paper_open_F0 ^
+  --open-loop-dir F3=G:/all_merge/outputs/evaluation/paper_open_F3 ^
+  --output-dir G:/all_merge/outputs/evaluation/TRACE_paper_v3
 ```
 
 The folder `paper_results/` contains:

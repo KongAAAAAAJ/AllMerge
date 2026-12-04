@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-DEFAULT_DATASET = "outputs/expert_dataset/expert_trucksim_dual_100k_straight"
+DEFAULT_DATASET = "G:/all_merge/outputs/expert_dataset/expert_trucksim_dual_100k_straight"
 CURVATURE_THRESHOLD_1PM = 1e-3
 EXPECTED_EGOS = 3
 

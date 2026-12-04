@@ -2,8 +2,7 @@ from stable_baselines3 import PPO
 from pathlib import Path
 
 MODEL_PATH = (
-    Path(__file__).resolve().parents[1]
-    / "outputs"
+    Path("G:/all_merge/outputs")
     / "checkpoints"
     / "slow_down_1_best_model.zip"
 )

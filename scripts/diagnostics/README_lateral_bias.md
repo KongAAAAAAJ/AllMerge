@@ -7,9 +7,9 @@ or dataset shards. Run from the repository root.
 
 ```bash
 python scripts/diagnostics/analyze_lateral_bias.py \
-  --dataset-root outputs/expert_dataset/expert_trucksim_k2_raw_100k \
+  --dataset-root G:/all_merge/outputs/expert_dataset/expert_trucksim_k2_raw_100k \
   --split val \
-  --output-dir outputs/diagnostics/lateral_bias/val
+  --output-dir G:/all_merge/outputs/diagnostics/lateral_bias/val
 ```
 
 This computes:
@@ -33,11 +33,11 @@ sequence using the checkpoint's deployed Candidate Scoring selector:
 
 ```bash
 python scripts/diagnostics/compare_execution_models.py \
-  --dataset-root outputs/expert_dataset/expert_trucksim_k2_raw_100k \
+  --dataset-root G:/all_merge/outputs/expert_dataset/expert_trucksim_k2_raw_100k \
   --split test --sample-index 0 \
-  --checkpoint outputs/anchor_ablation/safety_diffusion_ckpt/A1/best.pt \
+  --checkpoint G:/all_merge/outputs/anchor_ablation/safety_diffusion_ckpt/A1/best.pt \
   --seed 2048 \
-  --output-dir outputs/diagnostics/execution_models/sample_0
+  --output-dir G:/all_merge/outputs/diagnostics/execution_models/sample_0
 ```
 
 This always compares Kinematic Bicycle and Koopman K2. To include the native
@@ -46,14 +46,14 @@ DLL:
 
 ```powershell
 python scripts/diagnostics/compare_execution_models.py `
-  --dataset-root outputs/expert_dataset/expert_trucksim_k2_raw_100k `
+  --dataset-root G:/all_merge/outputs/expert_dataset/expert_trucksim_k2_raw_100k `
   --split test --sample-index 0 `
-  --checkpoint outputs/anchor_ablation/safety_diffusion_ckpt/A1/best.pt `
+  --checkpoint G:/all_merge/outputs/anchor_ablation/safety_diffusion_ckpt/A1/best.pt `
   --trucksim-simfile "D:\\...\\Lx_MUy.sim" `
   --trucksim-dll "D:\\...\\Lx_MUy.dll" `
   --collect-config configs/koopman/collect.yaml `
   --expected-payload-kg 0 --expected-road-mu 0.8 `
-  --output-dir outputs/diagnostics/execution_models/sample_0
+  --output-dir G:/all_merge/outputs/diagnostics/execution_models/sample_0
 ```
 
 The payload and friction flags are explicit operator confirmations that the

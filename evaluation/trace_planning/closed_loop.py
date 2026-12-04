@@ -402,7 +402,7 @@ def main(argv=None):
     parser.add_argument('--duration',type=float,default=5.)
     parser.add_argument('--group-action',type=int,default=3)
     parser.add_argument('--platoon-size',type=int,default=None)
-    parser.add_argument('--output-dir',default='outputs/evaluation/trace_closed_loop')
+    parser.add_argument('--output-dir',default='G:/all_merge/outputs/evaluation/trace_closed_loop')
     parser.add_argument('--copy-dlls',action='store_true')
     parser.add_argument('--check-only',action='store_true')
     # Private subprocess arguments: one native process owns one single episode.

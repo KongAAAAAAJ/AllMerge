@@ -187,25 +187,25 @@ manifest instead of the multi-circle footprint. It does not invoke JTP.
 Anchor-only A0/A1 smoke (A2 scorer is not required):
 
 ```bat
-python evaluation/ablation/run_anchor.py --stage anchors --methods A0 A1 --dataset-root outputs/expert_dataset/expert_trucksim_k2_raw_100k --a0-bank outputs/anchor_ablation/ckpt/a0_fixed_control_anchors.npz --num-samples 500 --batch-size 128 --num-workers 0 --device auto
+python evaluation/ablation/run_anchor.py --stage anchors --methods A0 A1 --dataset-root G:/all_merge/outputs/expert_dataset/expert_trucksim_k2_raw_100k --a0-bank G:/all_merge/outputs/anchor_ablation/ckpt/a0_fixed_control_anchors.npz --num-samples 500 --batch-size 128 --num-workers 0 --device auto
 ```
 
 After A2 scorer training:
 
 ```bat
-python evaluation/ablation/run_anchor.py --stage anchors --methods A0 A1 A2 --dataset-root outputs/expert_dataset/expert_trucksim_k2_raw_100k --a0-bank outputs/anchor_ablation/ckpt/a0_fixed_control_anchors.npz --a2-scorer outputs/anchor_ablation/ckpt/A2_anchors/best.pt --num-samples 5000 --batch-size 128 --num-workers 0 --device auto
+python evaluation/ablation/run_anchor.py --stage anchors --methods A0 A1 A2 --dataset-root G:/all_merge/outputs/expert_dataset/expert_trucksim_k2_raw_100k --a0-bank G:/all_merge/outputs/anchor_ablation/ckpt/a0_fixed_control_anchors.npz --a2-scorer G:/all_merge/outputs/anchor_ablation/ckpt/A2_anchors/best.pt --num-samples 5000 --batch-size 128 --num-workers 0 --device auto
 ```
 
 Planning-only evaluation (legacy stage name `feasibility`):
 
 ```bat
-python evaluation/ablation/run_anchor.py --stage feasibility --methods A0 A1 A2 --checkpoint-a0 outputs/anchor_ablation/diffusion/A0/best.pt --checkpoint-a1 outputs/anchor_ablation/diffusion/A1/best.pt --checkpoint-a2 outputs/anchor_ablation/diffusion/A2/best.pt --dataset-root outputs/expert_dataset/expert_trucksim_k2_raw_100k --num-frames 200 --batch-size 16 --num-workers 0 --seeds 0,1,2 --device auto
+python evaluation/ablation/run_anchor.py --stage feasibility --methods A0 A1 A2 --checkpoint-a0 G:/all_merge/outputs/anchor_ablation/diffusion/A0/best.pt --checkpoint-a1 G:/all_merge/outputs/anchor_ablation/diffusion/A1/best.pt --checkpoint-a2 G:/all_merge/outputs/anchor_ablation/diffusion/A2/best.pt --dataset-root G:/all_merge/outputs/expert_dataset/expert_trucksim_k2_raw_100k --num-frames 200 --batch-size 16 --num-workers 0 --seeds 0,1,2 --device auto
 ```
 
 Complete eight-metric run (existing command arguments are unchanged):
 
 ```bat
-python evaluation/ablation/run_anchor.py --stage all --methods A0 A1 A2 --checkpoint-a0 outputs/anchor_ablation/diffusion/A0/best.pt --checkpoint-a1 outputs/anchor_ablation/diffusion/A1/best.pt --checkpoint-a2 outputs/anchor_ablation/diffusion/A2/best.pt --dataset-root outputs/expert_dataset/expert_trucksim_k2_raw_100k --num-frames 200 --batch-size 16 --num-workers 0 --seeds 0,1,2 --device auto
+python evaluation/ablation/run_anchor.py --stage all --methods A0 A1 A2 --checkpoint-a0 G:/all_merge/outputs/anchor_ablation/diffusion/A0/best.pt --checkpoint-a1 G:/all_merge/outputs/anchor_ablation/diffusion/A1/best.pt --checkpoint-a2 G:/all_merge/outputs/anchor_ablation/diffusion/A2/best.pt --dataset-root G:/all_merge/outputs/expert_dataset/expert_trucksim_k2_raw_100k --num-frames 200 --batch-size 16 --num-workers 0 --seeds 0,1,2 --device auto
 ```
 
 `--num-frames` controls synchronized frames in `feasibility/all`.

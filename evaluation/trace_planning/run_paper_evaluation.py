@@ -32,9 +32,9 @@ def main(argv=None):
     p.add_argument('--copy-dlls', action='store_true')
     p.add_argument('--figure-seed', type=int, default=0)
     p.add_argument('--figure-scenarios', default='straight,merge_in,curved')
-    p.add_argument('--output-dir', default='outputs/evaluation/TRACE_paper_v3')
+    p.add_argument('--output-dir', default='G:/all_merge/outputs/evaluation/TRACE_paper_v3')
     p.add_argument('--open-loop-dir',action='append',default=[],
-                   help='Repeat: F0=outputs/evaluation/open_f0; F3=...')
+                   help='Repeat: F0=G:/all_merge/outputs/evaluation/open_f0; F3=...')
     p.add_argument('--runs',action='append',default=[],
                    help='Aggregate existing native TruckSim episode folders, skip simulation')
     p.add_argument('--check-only', action='store_true')

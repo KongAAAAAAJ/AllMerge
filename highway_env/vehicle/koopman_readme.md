@@ -25,7 +25,7 @@ AllMerge-main/
 ├── scripts/
 │   └── run_koopman.py                         # 新增统一CLI
 │
-├── outputs/
+├── G:/all_merge/outputs/
 │   └── koopman/                               # 运行时生成
 │       ├── data/
 │       ├── checkpoints/

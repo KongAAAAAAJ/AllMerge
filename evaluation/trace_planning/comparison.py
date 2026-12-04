@@ -230,7 +230,7 @@ def main(argv=None):
     parser=argparse.ArgumentParser(description='Aggregate four-method real TruckSim comparisons')
     parser.add_argument('--runs',action='append',required=True,
                         help='Episode JSON file or directory; repeat for each method')
-    parser.add_argument('--output-dir',default='outputs/evaluation/trace_comparison')
+    parser.add_argument('--output-dir',default='G:/all_merge/outputs/evaluation/trace_comparison')
     parser.add_argument('--complete-paper',action='store_true',help='Require 4 methods and 5 scenes')
     parser.add_argument('--figure-seed',type=int,default=0)
     parser.add_argument('--figure-scenarios',default='straight,merge_in,curved')

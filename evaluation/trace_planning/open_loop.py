@@ -133,7 +133,7 @@ def _representative(pred, anchor_pred, truth, features, context, selected, sampl
 
 def evaluate(*, checkpoint, config, dataset_root=None, split='val', num_samples=0,
              batch_size=8, num_workers=0, device='auto', seeds='0,1,2,3,4',
-             output_dir='outputs/evaluation/trace_open_loop',
+             output_dir='G:/all_merge/outputs/evaluation/trace_open_loop',
              jtp_config='configs/projection/jtp.yaml', allow_kinematic=False,
              visualization_seed=0, figure_samples=8, chassis_stat_samples=64):
     from data_pipeline.raw_expert_dataset import RawExpertDataset
@@ -425,7 +425,7 @@ def main(argv=None):
     parser.add_argument('--num-workers',type=int,default=0)
     parser.add_argument('--device',default='auto')
     parser.add_argument('--seeds',default='0,1,2,3,4')
-    parser.add_argument('--output-dir',default='outputs/evaluation/trace_open_loop')
+    parser.add_argument('--output-dir',default='G:/all_merge/outputs/evaluation/trace_open_loop')
     parser.add_argument('--visualization-seed',type=int,default=0,
                         help='Random seed for reproducible figure sample selection')
     parser.add_argument('--figure-samples',type=int,default=8,

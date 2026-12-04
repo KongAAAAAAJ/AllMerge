@@ -10,13 +10,13 @@ control:
   training:
     data_source: truckdrive
     trajectory_source: observed_cab
-    dataset_root: outputs/expert_dataset/expert_truckdrive_v2
-    control_root: outputs/expert_dataset/expert_truckdrive_control_v2
-    output_dir: outputs/diffusion/truckdrive/A1
+    dataset_root: G:/all_merge/outputs/expert_dataset/expert_truckdrive_v2
+    control_root: G:/all_merge/outputs/expert_dataset/expert_truckdrive_control_v2
+    output_dir: G:/all_merge/outputs/diffusion/truckdrive/A1
     history_attitude: nominal_zero
     allow_smoke_split: false
   execution:
-    checkpoint: outputs/koopman/truckdrive/k2/best.pt
+    checkpoint: G:/all_merge/outputs/koopman/truckdrive/k2/best.pt
     vehicle_id: truckdrive
     reference_point: cab_bbox_center
   losses:
@@ -36,4 +36,4 @@ control:
         alpha2: null
 runtime:
   checkpoint:
-    control: outputs/diffusion/truckdrive/A1/best.pt
+    control: G:/all_merge/outputs/diffusion/truckdrive/A1/best.pt

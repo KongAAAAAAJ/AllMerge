@@ -4,15 +4,15 @@ stage: all              # anchors: 4 metrics | feasibility: 2 metrics | all: 6 m
 methods: [A0, A1, A2]   # Select one or several methods
 
 anchor_sources:
-  a0_bank: outputs/anchor_ablation/ckpt/A0_anchors/A0_control_anchors.npz
+  a0_bank: G:/all_merge/outputs/anchor_ablation/ckpt/A0_anchors/A0_control_anchors.npz
   a0_rollout:
     dt: 0.1
     wheelbase_m: 5.5
     max_accel_mps2: 4.0
     max_steer_rad: 0.5
-  a2_scorer: outputs/anchor_ablation/ckpt/A2_anchors/best.pt
-  a3_scorer: outputs/anchor_ablation/ckpt/A3_anchors/best.pt
-dataset_root: outputs/expert_dataset/expert_trucksim_dual_100k
+  a2_scorer: G:/all_merge/outputs/anchor_ablation/ckpt/A2_anchors/best.pt
+  a3_scorer: G:/all_merge/outputs/anchor_ablation/ckpt/A3_anchors/best.pt
+dataset_root: G:/all_merge/outputs/expert_dataset/expert_trucksim_dual_100k
 split: test
 num_frames: 20          # feasibility/all: 多少个场景帧
 num_samples: 500        # anchors: 多少个样本
@@ -25,7 +25,7 @@ sample_seed: 2026
 figure_scenes: 3        # Distinct frames; rows in the anchor comparison figure
 figure_candidate_samples: 100  # Random ego scenes from evaluated samples; rank by A2/A1 safety gap
 figure_seed: 2027       # Reproducible candidate sampling; does not change quantitative metrics
-output_dir: outputs/anchor_ablation/evaluation/new_200
+output_dir: G:/all_merge/outputs/anchor_ablation/evaluation/new_200
 
 
 

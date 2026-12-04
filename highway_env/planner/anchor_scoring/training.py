@@ -185,10 +185,10 @@ def train(args):
     )
     dataset_root = resolve_repo_file(cfg["dataset_root"])
     output_dir = resolve_repo_file(
-        args.output_dir or cfg.get("output_dir", "outputs/anchor_ablation/ckpt")
+        args.output_dir or cfg.get("output_dir", "G:/all_merge/outputs/anchor_ablation/ckpt")
     )
     cache_root = resolve_repo_file(
-        args.cache_dir or cfg.get("cache_dir", "outputs/anchor_ablation/cache_v3")
+        args.cache_dir or cfg.get("cache_dir", "G:/all_merge/outputs/anchor_ablation/cache_v3")
     )
     output_dir.mkdir(parents=True, exist_ok=True)
 

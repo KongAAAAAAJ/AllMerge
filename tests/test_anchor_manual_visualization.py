@@ -96,7 +96,7 @@ def test_model_order_rng_isolation():
 
 
 def test_config_validation():
-    base = dict(dataset_root='data',output_dir='outputs/example',models=[dict(id='a',checkpoint='a.pt')],
+    base = dict(dataset_root='data',output_dir='G:/all_merge/outputs/example',models=[dict(id='a',checkpoint='a.pt')],
                 scenes=[dict(episode=881,frame=16,ego=0)])
     assert manual.validate_config(base)['split'] == 'all'
     with pytest.raises(ValueError,match='Duplicate model'):

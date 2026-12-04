@@ -4,7 +4,7 @@ extends: ../diffusion.yaml
 
 control:
   training:
-    output_dir: outputs/anchor_ablation/safety_diffusion_ckpt/A1_anchor_consistent
+    output_dir: G:/all_merge/outputs/anchor_ablation/safety_diffusion_ckpt/A1_anchor_consistent
   losses:
     training_scheme: anchor_consistent
     anchor_consistency:

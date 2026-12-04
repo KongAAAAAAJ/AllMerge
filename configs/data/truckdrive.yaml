@@ -1,7 +1,7 @@
 # Offline P1 only. No controls or chassis dynamics are fabricated.
 dataset:
   raw_root: datasets/TruckDrive
-  output_root: outputs/expert_dataset/expert_truckdrive_v2
+  output_root: G:/all_merge/outputs/expert_dataset/expert_truckdrive_v2
 platoon:
   size: 1
 trajectory:

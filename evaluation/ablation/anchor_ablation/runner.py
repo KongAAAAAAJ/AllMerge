@@ -557,7 +557,7 @@ def run(args=None):
     )
 
     base_output = resolve_repo_file(parsed.output_dir or cfg.get(
-        "output_dir", "outputs/anchor_ablation/evaluation"
+        "output_dir", "G:/all_merge/outputs/anchor_ablation/evaluation"
     ))
     output_dir = base_output if parsed.output_dir else base_output / stage / "_".join(methods)
 

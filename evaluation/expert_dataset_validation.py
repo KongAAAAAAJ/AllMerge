@@ -37,7 +37,7 @@ def validate_dataset(root, *, split='test', diffusion_config='configs/train/diff
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--dataset-root', default='outputs/expert_dataset/expert_trucksim_k2_raw_100k')
+    parser.add_argument('--dataset-root', default='G:/all_merge/outputs/expert_dataset/expert_trucksim_k2_raw_100k')
     parser.add_argument('--split', choices=('train','val','test'), default='test')
     parser.add_argument('--diffusion-config', default='configs/train/diffusion.yaml')
     parser.add_argument('--batch-size', type=int, default=16)

@@ -176,7 +176,7 @@ def train_k0(cfg, project_root, data_root=None, epochs=None, device=None):
                               weight_decay=float(train_cfg.get('weight_decay', 1e-5)))
     max_epochs = int(epochs if epochs is not None else train_cfg.get('epochs', 60))
     if max_epochs < 1: raise ValueError('epochs must be >=1')
-    out = resolve_path(project_root, cfg['outputs'].get('checkpoints', 'outputs/koopman/checkpoints/k0_paper'))
+    out = resolve_path(project_root, cfg['outputs'].get('checkpoints', 'G:/all_merge/outputs/koopman/checkpoints/k0_paper'))
     out.mkdir(parents=True, exist_ok=True)
     report = describe_splits(split, kwargs['history_steps'], 40,
                              float(dc.get('warmup_s', 1.)), int(dc.get('train_stride', 2)), .1)

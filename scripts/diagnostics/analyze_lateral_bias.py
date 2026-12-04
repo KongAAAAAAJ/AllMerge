@@ -74,7 +74,7 @@ def collate_context(targets, device):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--dataset-root', default='outputs/expert_dataset/expert_trucksim_k2_raw_100k')
+    ap.add_argument('--dataset-root', default='G:/all_merge/outputs/expert_dataset/expert_trucksim_k2_raw_100k')
     ap.add_argument('--split', choices=['train', 'val', 'test'], default='val')
     ap.add_argument('--checkpoint', default=None, help='Optional trained ControlDiffusionPlanner checkpoint')
     ap.add_argument('--max-samples', type=int, default=0)
@@ -82,7 +82,7 @@ def main(argv=None):
     ap.add_argument('--workers', type=int, default=0)
     ap.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')
     ap.add_argument('--seed', type=int, default=2048)
-    ap.add_argument('--output-dir', default='outputs/diagnostics/lateral_bias')
+    ap.add_argument('--output-dir', default='G:/all_merge/outputs/diagnostics/lateral_bias')
     args = ap.parse_args(argv)
 
     root = Path(args.dataset_root)

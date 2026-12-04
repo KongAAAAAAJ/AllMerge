@@ -13,7 +13,7 @@ projection:
   qp:
     diagnostics:
       save_primal_infeasible: true
-      output_dir: outputs/jtp_qp_diagnostics
+      output_dir: G:/all_merge/outputs/jtp_qp_diagnostics
 ```
 
 The same settings are inherited by copied JTP YAML files when omitted. The

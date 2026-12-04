@@ -19,11 +19,11 @@ def write_config(tmp_path, cfg):
 
 def test_paths_and_no_cwd_side_effect(tmp_path, monkeypatch):
     path = write_config(tmp_path, {'vehicle_model': 'trucksim', 'collection': {
-        'output_root': 'outputs/expert_dataset', 'start_seed': 7}})
+        'output_root': 'G:/all_merge/outputs/expert_dataset', 'start_seed': 7}})
     monkeypatch.chdir(tmp_path)
     opts = collection_args(load_config(path))
     assert Path.cwd() == tmp_path
-    assert opts.output_root == ROOT / 'outputs/expert_dataset'
+    assert opts.output_root == ROOT / 'G:/all_merge/outputs/expert_dataset'
     assert opts.koopman_config == ROOT / 'configs/koopman/collect.yaml'
     assert opts.start_seed == 7
     assert np.isclose(opts.ego_wheelbase_m, 5.5)

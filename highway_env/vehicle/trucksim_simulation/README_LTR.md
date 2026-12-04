@@ -24,7 +24,7 @@ python -m highway_env.vehicle.trucksim_simulation.Trucksim_Simulation_ltr ^
   --dll "D:\...\new_solver_64.dll" ^
   --seconds 2 ^
   --steer-wheel-deg 0 ^
-  --csv "outputs\\koopman\\trucksim_ltr_probe.csv"
+  --csv "G:/all_merge/outputs/koopman//trucksim_ltr_probe.csv"
 ```
 
 The probe prints the actual `n_import`, `n_export`, timestep and time bounds,

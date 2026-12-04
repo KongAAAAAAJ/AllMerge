@@ -9,4 +9,4 @@ python -m evaluation.eval_diffusion_open_loop \
   --num-samples "${NUM_SAMPLES:-0}" \
   --batch-size "${BATCH_SIZE:-8}" \
   --seeds "${SEEDS:-0,1,2,3,4}" \
-  --output-dir "${OUTPUT_DIR:-outputs/evaluation/trace_open_loop}" "$@"
+  --output-dir "${OUTPUT_DIR:-G:/all_merge/outputs/evaluation/trace_open_loop}" "$@"

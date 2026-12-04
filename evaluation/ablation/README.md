@@ -6,9 +6,9 @@ python evaluation/ablation/run_anchor.py ^
   --stage all ^
   --methods A0 A1 A2 ^
   --split test ^
-  --checkpoint-a0 outputs/anchor_ablation/diffusion_ckpt/dual/A0_new/best_through_epoch_0045.pt ^
-  --checkpoint-a1 outputs/anchor_ablation/diffusion_ckpt/dual/A1_new/best_through_epoch_0045.pt ^
-  --checkpoint-a2 outputs/anchor_ablation/diffusion_ckpt/dual/A2_new/best_through_epoch_0045.pt ^
+  --checkpoint-a0 G:/all_merge/outputs/anchor_ablation/diffusion_ckpt/dual/A0_new/best_through_epoch_0045.pt ^
+  --checkpoint-a1 G:/all_merge/outputs/anchor_ablation/diffusion_ckpt/dual/A1_new/best_through_epoch_0045.pt ^
+  --checkpoint-a2 G:/all_merge/outputs/anchor_ablation/diffusion_ckpt/dual/A2_new/best_through_epoch_0045.pt ^
   --jtp-config configs/projection/jtp.yaml ^
   --num-workers 0
   <!-- --allow-trajectory-source-mismatch -->
@@ -25,21 +25,21 @@ python evaluation/ablation/run_jtp.py ^
   --config configs/evaluation/jtp_ablation.yaml ^
   --diffusion-config configs/train/ablation/diffusion_a0_fixed.yaml ^
   --jtp-config configs/projection/jtp.yaml ^
-  --checkpoint outputs/anchor_ablation/diffusion_ckpt/dual/A0_new/best.pt ^
+  --checkpoint G:/all_merge/outputs/anchor_ablation/diffusion_ckpt/dual/A0_new/best.pt ^
   --split test ^
   --num-frames 3000 ^
   --seeds "2" ^
   --workers 1 ^
   --worker-threads 1 ^
-  --output-dir outputs/jtp_ablation/A0_frame_3000 ^
+  --output-dir G:/all_merge/outputs/jtp_ablation/A0_frame_3000 ^
   --constraint-distributions
 
 
 ## Fuel Ablation，评估燃油loss消融：
 python evaluation/ablation/run_fuel_aware.py ^
   --config configs/train/diffusion.yaml ^
-  --checkpoint F0=outputs/fuel_ablation/F0/best.pt ^
-  --checkpoint F3=outputs/anchor_ablation/diffusion_ckpt/dual/A0_new/best.pt ^
+  --checkpoint F0=G:/all_merge/outputs/fuel_ablation/F0/best.pt ^
+  --checkpoint F3=G:/all_merge/outputs/anchor_ablation/diffusion_ckpt/dual/A0_new/best.pt ^
   --paper-ours F3 ^
   --split test ^
   --num-samples 0 ^
@@ -48,14 +48,14 @@ python evaluation/ablation/run_fuel_aware.py ^
   --batch-size 16 ^
   --num-workers 0 ^
   --device cuda ^
-  --output-dir outputs/fuel_ablation/test_A0
+  --output-dir G:/all_merge/outputs/fuel_ablation/test_A0
 
 ## 从评估数据重绘 JTP 稳定性图
 
 无需模型或重新评估，在 `all_merge` 目录运行：
 
 python evaluation/ablation/replot_jtp_stability.py ^
-  --input-dir outputs/jtp_ablation/final_A0_frame_1000
+  --input-dir G:/all_merge/outputs/jtp_ablation/final_A0_frame_1000
 
 
 

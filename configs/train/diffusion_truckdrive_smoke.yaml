@@ -2,9 +2,9 @@
 extends: diffusion_truckdrive.yaml
 control:
   training:
-    dataset_root: outputs/expert_dataset/expert_truckdrive_v2_smoke
-    control_root: outputs/expert_dataset/expert_truckdrive_control_v2_smoke
-    output_dir: outputs/diffusion/truckdrive/smoke
+    dataset_root: G:/all_merge/outputs/expert_dataset/expert_truckdrive_v2_smoke
+    control_root: G:/all_merge/outputs/expert_dataset/expert_truckdrive_control_v2_smoke
+    output_dir: G:/all_merge/outputs/diffusion/truckdrive/smoke
     train_split: smoke
     val_split: smoke
     allow_smoke_split: true
@@ -13,4 +13,4 @@ control:
     max_epochs: 1
 runtime:
   checkpoint:
-    control: outputs/diffusion/truckdrive/smoke/best.pt
+    control: G:/all_merge/outputs/diffusion/truckdrive/smoke/best.pt

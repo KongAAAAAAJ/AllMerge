@@ -8,11 +8,11 @@ Run from the `all_merge/` worktree root:
 
 ```bash
 python evaluation/ablation/run_jtp.py \
-  --checkpoint outputs/trace_control_koopman_d2/best.pt \
+  --checkpoint G:/all_merge/outputs/trace_control_koopman_d2/best.pt \
   --num-frames 3 --seeds 0
 
 python evaluation/ablation/run_jtp.py \
-  --checkpoint outputs/trace_control_koopman_d2/best.pt \
+  --checkpoint G:/all_merge/outputs/trace_control_koopman_d2/best.pt \
   --num-frames 100 --seeds 0,1,2,3,4 --split test
 
 python -m pytest -q tests/test_joint_trajectory_projection.py

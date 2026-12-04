@@ -26,8 +26,8 @@ control:
     inference_noise_scale: 1.0
   training:
     trajectory_source: polynomial
-    dataset_root: outputs/expert_dataset/expert_trucksim_dual_100k
-    output_dir: outputs/anchor_ablation/safety_diffusion_ckpt/A1
+    dataset_root: G:/all_merge/outputs/expert_dataset/expert_trucksim_dual_100k
+    output_dir: G:/all_merge/outputs/anchor_ablation/safety_diffusion_ckpt/A1
     train_split: train
     val_split: val
     batch_size: 64
@@ -41,7 +41,7 @@ control:
     seed: 0
   execution:
     model: koopman_k2
-    checkpoint: outputs/koopman/checkpoints/v0/k2/best.pt
+    checkpoint: G:/all_merge/outputs/koopman/checkpoints/v0/k2/best.pt
   losses:
     # Keep inference-compatible mode selection identical across both objectives.
     mode_selection: candidate_score
@@ -116,7 +116,7 @@ runtime:
   jtp_config: configs/projection/jtp.yaml
   jtp_control_execution_enabled: false
   checkpoint:
-    control: outputs/anchor_ablation/safety_diffusion_ckpt/A1/best.pt
+    control: G:/all_merge/outputs/anchor_ablation/safety_diffusion_ckpt/A1/best.pt
   diffusion_spline_enabled: false
   diffusion_execution_enabled: false
 

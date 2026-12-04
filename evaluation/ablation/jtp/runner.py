@@ -195,7 +195,7 @@ def evaluate(*, checkpoint: str, diffusion_config: str, evaluation_config: str,
     device_name=device_name or ev.get('device','auto')
     device=torch.device('cuda' if device_name=='auto' and torch.cuda.is_available() else
                         'cpu' if device_name=='auto' else device_name)
-    output=resolve_repo_file(output_dir or ev.get('output_dir','outputs/jtp_ablation/evaluation'))
+    output=resolve_repo_file(output_dir or ev.get('output_dir','G:/all_merge/outputs/jtp_ablation/evaluation'))
     model,payload=load_control_checkpoint(checkpoint_path,device='cpu')
     if model.vehicle_model.kind!='koopman_k2':
         raise ValueError('Paper JTP requires a frozen K2 execution model')

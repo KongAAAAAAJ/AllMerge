@@ -3,7 +3,7 @@
 # Run `python highway_env/vehicle/koopman/scripts/run_training.py split` ONCE after selecting accepted dataset snapshot.
 data:
   roots:
-    - outputs/koopman/data/v1_fuel
+    - G:/all_merge/outputs/koopman/data/v1_fuel
   accepted_only: true
   strict: false
   dt_s: 0.1
@@ -16,7 +16,7 @@ data:
   test_fraction: 0.10
 
 split:
-  path: outputs/koopman/splits/v1_fuel.json
+  path: G:/all_merge/outputs/koopman/splits/v1_fuel.json
 
 model:
   latent_dim: 32
@@ -63,7 +63,7 @@ training:
     cumulative_fuel: 0.25
 
 outputs:
-  checkpoints: outputs/koopman/checkpoints/v1_fuel
-  evaluation: outputs/koopman/evaluation/v1_fuel
+  checkpoints: G:/all_merge/outputs/koopman/checkpoints/v1_fuel
+  evaluation: G:/all_merge/outputs/koopman/evaluation/v1_fuel
 
 

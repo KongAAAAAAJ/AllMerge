@@ -25,7 +25,7 @@ def main(argv=None):
     p.add_argument('--seed', type=int, default=2026)
     p.add_argument('--top-r', type=int, default=60)
     p.add_argument('--device', default='auto')
-    p.add_argument('--output', default='outputs/anchor_ablation/real_data_runtime_validation.json')
+    p.add_argument('--output', default='G:/all_merge/outputs/anchor_ablation/real_data_runtime_validation.json')
     args = p.parse_args(argv)
     cfg = load_mode_yaml(args.diffusion_config)
     count = int(cfg['model'].get('num_modes', 10))

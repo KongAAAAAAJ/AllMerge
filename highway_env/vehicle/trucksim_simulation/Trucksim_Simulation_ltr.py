@@ -411,8 +411,8 @@ def main():
     seconds = 5.0              # Duration of the constant-input test
 
     case_label = 'manual_TruckSim_case'  # Label only; DOES NOT change payload or mu
-    csv_path = r'outputs\koopman\trucksim_ltr_probe.csv'
-    figure_path = r'outputs\koopman\trucksim_ltr_probe.png'
+    csv_path = r'G:/all_merge/outputs/koopman/trucksim_ltr_probe.csv'
+    figure_path = r'G:/all_merge/outputs/koopman/trucksim_ltr_probe.png'
     save_pdf = False           # True: also save a vector PDF of the SAME figure
     compute_ltr_from_fz = False  # Enable only AFTER confirming wheel-load sign/units
     native_terminate = False     # IMPORTANT: one-shot probe only; avoid DLL shutdown crash

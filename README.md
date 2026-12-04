@@ -16,14 +16,14 @@ python scripts/data/collect_expert_dataset.py
 
 Configuration is centralized in `configs/data/expert_collection.yaml`.
 The collection command writes only persistent anchor-independent raw episodes to
-`outputs/expert_dataset/expert_trucksim_k2_raw_100k/episodes/`, together with
+`G:/all_merge/outputs/expert_dataset/expert_trucksim_k2_raw_100k/episodes/`, together with
 resume state and reports. These raw episodes are used directly by training
 and evaluation. A1 anchors are generated online from observed ego state and road
 geometry using `configs/anchors/a1.yaml`; K is `control.model.num_modes` in
 `configs/train/diffusion.yaml`. No paired A1 dataset or offline build is needed.
 
 ```bash
-python scripts/diagnostics/validate_expert_dataset.py --dataset-root outputs/expert_dataset/expert_trucksim_k2_raw_100k
+python scripts/diagnostics/validate_expert_dataset.py --dataset-root G:/all_merge/outputs/expert_dataset/expert_trucksim_k2_raw_100k
 ```
 
 ## Diffusion training and evaluation
@@ -33,7 +33,7 @@ building A1 shards. The builder recovers contiguous 40-step executed expert
 commands from recorded histories, using only the episode-level training split:
 
 ```bash
-python scripts/data/build_a0_fixed_anchors.py --dataset-root outputs/expert_dataset/expert_trucksim_k2_raw_100k --output outputs/anchor_ablation/ckpt/A0_anchors/a0_fixed_control_anchors.npz
+python scripts/data/build_a0_fixed_anchors.py --dataset-root G:/all_merge/outputs/expert_dataset/expert_trucksim_k2_raw_100k --output G:/all_merge/outputs/anchor_ablation/ckpt/A0_anchors/a0_fixed_control_anchors.npz
 ```
 
 Before clustering, only complete control windows within `--max-accel-mps2`

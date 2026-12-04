@@ -353,14 +353,14 @@ def main() -> int:
     parser.add_argument(
         "--json-out",
         default=(
-            "outputs/simulation/reward_validation/"
+            "G:/all_merge/outputs/simulation/reward_validation/"
             "polynomial_baseline.json"
         ),
     )
     parser.add_argument(
         "--markdown-out",
         default=(
-            "outputs/simulation/reward_validation/"
+            "G:/all_merge/outputs/simulation/reward_validation/"
             "POLYNOMIAL_BASELINE_REPORT.md"
         ),
     )

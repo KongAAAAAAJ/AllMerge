@@ -409,7 +409,7 @@ def build_fixed_anchor_bank(
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Build A0 fixed anchors by direct control-sequence K-means")
-    parser.add_argument("--dataset-root", default="outputs/expert_dataset/expert_trucksim_k2_raw_100k")
+    parser.add_argument("--dataset-root", default="G:/all_merge/outputs/expert_dataset/expert_trucksim_k2_raw_100k")
     parser.add_argument("--split", default="train", choices=("train",))
     parser.add_argument("--num-anchors", type=int, default=None,
                         help="Number of fixed anchors; defaults to control.model.num_modes.")
@@ -422,7 +422,7 @@ def main(argv=None) -> int:
     parser.add_argument("--max-samples", type=int, default=0, help="Cap recovered raw control windows; 0 uses all TRAIN episodes")
     parser.add_argument("--max-accel-mps2", type=float, default=2.5)
     parser.add_argument("--max-steer-rad", type=float, default=0.08)
-    parser.add_argument("--output", default="outputs/anchor_ablation/ckpt/A0_anchors/A0_control_anchors.npz")
+    parser.add_argument("--output", default="G:/all_merge/outputs/anchor_ablation/ckpt/A0_anchors/A0_control_anchors.npz")
     args = parser.parse_args(argv)
     num_anchors = args.num_anchors
     if num_anchors is None:

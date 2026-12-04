@@ -8,7 +8,7 @@ open_loop:
   num_workers: 0
   device: auto
   seeds: "0,1,2,3,4"
-  output_dir: outputs/evaluation/trace_open_loop
+  output_dir: G:/all_merge/outputs/evaluation/trace_open_loop
   jtp_config: configs/projection/jtp.yaml
 
 closed_loop:
@@ -22,12 +22,12 @@ closed_loop:
   jtp_config: configs/projection/jtp.yaml
   duration: 5.0
   group_action: 3
-  output_dir: outputs/evaluation/trace_closed_loop
+  output_dir: G:/all_merge/outputs/evaluation/trace_closed_loop
 
 comparison:
   figure_seed: 0
   figure_scenarios: straight,merge_in,curved # only existing scenario classes
-  output_dir: outputs/evaluation/trace_comparison
+  output_dir: G:/all_merge/outputs/evaluation/trace_comparison
 
 # Paper's proposed, but NOT yet registered in this code snapshot:
 paper_requirements:

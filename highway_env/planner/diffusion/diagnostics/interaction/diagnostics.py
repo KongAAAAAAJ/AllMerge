@@ -322,14 +322,14 @@ def main() -> int:
     parser.add_argument(
         "--json-out",
         default=(
-            "outputs/simulation/reward_validation/"
+            "G:/all_merge/outputs/simulation/reward_validation/"
             "interaction_diagnostics.json"
         ),
     )
     parser.add_argument(
         "--markdown-out",
         default=(
-            "outputs/simulation/reward_validation/"
+            "G:/all_merge/outputs/simulation/reward_validation/"
             "INTERACTION_DIAGNOSTICS.md"
         ),
     )

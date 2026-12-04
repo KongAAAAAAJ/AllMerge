@@ -3,10 +3,10 @@ extends: diffusion_a2_adaptive.yaml
 control:
   anchors:
     strategy: a3
-    scorer_checkpoint: outputs/anchor_ablation/ckpt/A3_anchors/best.pt
+    scorer_checkpoint: G:/all_merge/outputs/anchor_ablation/ckpt/A3_anchors/best.pt
   training:
     trajectory_source: trucksim_closed_loop
-    output_dir: outputs/anchor_ablation/diffusion_ckpt/dual/A3
+    output_dir: G:/all_merge/outputs/anchor_ablation/diffusion_ckpt/dual/A3
 runtime:
   checkpoint:
-    control: outputs/anchor_ablation/diffusion_ckpt/dual/A3/best.pt
+    control: G:/all_merge/outputs/anchor_ablation/diffusion_ckpt/dual/A3/best.pt

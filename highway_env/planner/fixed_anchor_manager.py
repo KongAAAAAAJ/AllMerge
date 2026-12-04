@@ -41,7 +41,7 @@ class FixedAnchorManager:
             raise ValueError("A0 rollout dt and wheelbase must be positive")
 
         bank_value = self.config.get(
-            "bank_path", "outputs/anchor_ablation/a0_fixed_control_anchors.npz"
+            "bank_path", "G:/all_merge/outputs/anchor_ablation/a0_fixed_control_anchors.npz"
         )
         self.bank_path = resolve_repo_file(bank_value)
         if not self.bank_path.is_file():

@@ -23,7 +23,7 @@ traffic and road features, not expert future trajectory labels.
 From the `all_merge` directory:
 
 ```powershell
-python scripts/data/train_a2_anchors.py --config configs/train/a2_scorer.yaml --max-epochs 1 --max-batches 2 --max-samples 64 --output-dir outputs/anchor_ablation/ckpt/A2_smoke --cache-dir outputs/anchor_ablation/cache_A2_smoke
+python scripts/data/train_a2_anchors.py --config configs/train/a2_scorer.yaml --max-epochs 1 --max-batches 2 --max-samples 64 --output-dir G:/all_merge/outputs/anchor_ablation/ckpt/A2_smoke --cache-dir G:/all_merge/outputs/anchor_ablation/cache_A2_smoke
 ```
 
 For full training, omit the three `--max-*` options and use separate output
@@ -43,13 +43,13 @@ After this road-definition change, run from the `all_merge` directory:
 
 ```powershell
 python scripts/data/train_a2_anchors.py --config configs/train/a2_scorer.yaml --prepare-cache-only
-python scripts/data/train_a2_anchors.py --config configs/train/a2_scorer.yaml --output-dir outputs/anchor_ablation/ckpt/A2_road_union
+python scripts/data/train_a2_anchors.py --config configs/train/a2_scorer.yaml --output-dir G:/all_merge/outputs/anchor_ablation/ckpt/A2_road_union
 ```
 
 Cache V5 automatically uses a different fingerprint; the original candidate/label
 cache is not overwritten. Run fresh training rather than resuming an old scorer.
 Then rerun anchor/planning evaluation for A0/A1/A2/Expert with the same samples
-and inference seeds, passing `--a2-scorer outputs/anchor_ablation/ckpt/A2_road_union/best.pt`
+and inference seeds, passing `--a2-scorer G:/all_merge/outputs/anchor_ablation/ckpt/A2_road_union/best.pt`
 and a new output directory. This scorer override also applies to `all` and
 `feasibility` stages; diffusion weights are not retrained by the override.
 Old tables must be regenerated under the new road definition. Raw expert data,

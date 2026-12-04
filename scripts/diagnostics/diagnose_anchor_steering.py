@@ -19,13 +19,13 @@ from data_pipeline.raw_expert_dataset import raw_episode_paths
 
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--dataset-root', default='outputs/expert_dataset/expert_trucksim_k2_raw_100k')
-    p.add_argument('--a0-bank', default='outputs/anchor_ablation/ckpt/A0_anchors/A0_control_anchors.npz')
+    p.add_argument('--dataset-root', default='G:/all_merge/outputs/expert_dataset/expert_trucksim_k2_raw_100k')
+    p.add_argument('--a0-bank', default='G:/all_merge/outputs/anchor_ablation/ckpt/A0_anchors/A0_control_anchors.npz')
     p.add_argument('--diffusion-config', default='configs/train/diffusion.yaml')
     p.add_argument('--episode', type=int, default=469)
     p.add_argument('--frame', type=int, default=9)
     p.add_argument('--ego', type=int, default=0)
-    p.add_argument('--output-dir', default='outputs/anchor_ablation/diagnostics/steering')
+    p.add_argument('--output-dir', default='G:/all_merge/outputs/anchor_ablation/diagnostics/steering')
     args=p.parse_args(argv)
     root=resolve_repo_file(args.dataset_root)
     inventories = [raw_episode_paths(root, split)[0] for split in ('train','val','test')]

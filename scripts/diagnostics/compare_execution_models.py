@@ -115,7 +115,7 @@ def run_trucksim(controls, initial_vx_mps, simfile, dll, collect_config, expecte
 
 def main(argv=None):
     ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--dataset-root',default='outputs/expert_dataset/expert_trucksim_k2_raw_100k')
+    ap.add_argument('--dataset-root',default='G:/all_merge/outputs/expert_dataset/expert_trucksim_k2_raw_100k')
     ap.add_argument('--split',choices=['train','val','test'],default='test')
     ap.add_argument('--sample-index',type=int,default=0)
     ap.add_argument('--checkpoint',required=True)
@@ -128,7 +128,7 @@ def main(argv=None):
     ap.add_argument('--collect-config',default='configs/koopman/collect.yaml')
     ap.add_argument('--expected-payload-kg',type=float,default=None)
     ap.add_argument('--expected-road-mu',type=float,default=None)
-    ap.add_argument('--output-dir',default='outputs/diagnostics/execution_models')
+    ap.add_argument('--output-dir',default='G:/all_merge/outputs/diagnostics/execution_models')
     args=ap.parse_args(argv)
     root=Path(args.dataset_root); root=root if root.is_absolute() else ROOT/root
     ckpt=Path(args.checkpoint); ckpt=ckpt if ckpt.is_absolute() else ROOT/ckpt

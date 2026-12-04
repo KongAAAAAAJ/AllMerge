@@ -46,7 +46,7 @@ def build_sources(methods, cfg, *, bank_path=None, scorer_path=None,
             from highway_env.planner.fixed_anchor_manager import FixedAnchorManager
             config = {'strategy': 'fixed', 'num_selected': num_modes,
                       'bank_path': bank_path or settings.get('a0_bank',
-                          'outputs/anchor_ablation/ckpt/a0_fixed_control_anchors.npz')}
+                          'G:/all_merge/outputs/anchor_ablation/ckpt/a0_fixed_control_anchors.npz')}
             manager = FixedAnchorManager(
                 config, num_modes=num_modes, **settings.get('a0_rollout', {})
             )

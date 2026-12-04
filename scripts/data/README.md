@@ -10,8 +10,8 @@ python scripts\data\collect_expert_dataset.py ^
 
 ## 构建 A0 anchor 命令：
 python scripts/data/build_a0_fixed_anchors.py --max-accel-mps2 2.5 --max-steer-rad 0.08 ^
---dataset-root outputs/expert_dataset/expert_trucksim_dual_100k ^
---output outputs/anchor_ablation/ckpt/dual/A0_anchors/A0_control_anchors.npz
+--dataset-root G:/all_merge/outputs/expert_dataset/expert_trucksim_dual_100k ^
+--output G:/all_merge/outputs/anchor_ablation/ckpt/dual/A0_anchors/A0_control_anchors.npz
 
 ## 构建 A1 anchoor：
 A1 在 diffusion 训练、开环/闭环推理及消融评估时根据 raw 场景在线生成，无需单独构建或保存锚点库。数量读取 diffusion.yaml 的 control.model.num_modes，生成参数位于 configs/anchors/a1.yaml。
@@ -19,32 +19,32 @@ A1 在 diffusion 训练、开环/闭环推理及消融评估时根据 raw 场景
 ## 训练 A2 anchor 命令：
 python scripts/data/train_a2_anchors.py ^
   --config configs/train/a2_scorer.yaml ^
-  --dataset-root outputs/expert_dataset/expert_trucksim_dual_100k ^
+  --dataset-root G:/all_merge/outputs/expert_dataset/expert_trucksim_dual_100k ^
   --max-epochs 30 ^
-  --output-dir outputs/anchor_ablation/ckpt/dual/A2_anchors ^
-  --cache-dir outputs/anchor_ablation/dual/cache_A2 ^
+  --output-dir G:/all_merge/outputs/anchor_ablation/ckpt/dual/A2_anchors ^
+  --cache-dir G:/all_merge/outputs/anchor_ablation/dual/cache_A2 ^
   --precompute-workers 4
 
 ## A2 续训：
 python scripts/data/train_a2_anchors.py ^
   --config configs/train/a2_scorer.yaml ^
-  --dataset-root outputs/expert_dataset/expert_trucksim_dual_100k ^
+  --dataset-root G:/all_merge/outputs/expert_dataset/expert_trucksim_dual_100k ^
   --max-epochs 30 ^
-  --output-dir outputs/anchor_ablation/ckpt/dual/A2_anchors ^
-  --cache-dir outputs/anchor_ablation/dual/cache_A2 ^
+  --output-dir G:/all_merge/outputs/anchor_ablation/ckpt/dual/A2_anchors ^
+  --cache-dir G:/all_merge/outputs/anchor_ablation/dual/cache_A2 ^
   --precompute-workers 4 ^
-  --resume outputs/anchor_ablation/ckpt/dual/A2_anchors/last.pt
+  --resume G:/all_merge/outputs/anchor_ablation/ckpt/dual/A2_anchors/last.pt
 
 
 ## 构建A3 anchor 命令：
 python scripts/data/train_a2_anchors.py ^
   --config configs/train/a3_scorer.yaml ^
-  --dataset-root outputs/expert_dataset/expert_trucksim_dual_100k ^
+  --dataset-root G:/all_merge/outputs/expert_dataset/expert_trucksim_dual_100k ^
   --max-epochs 30 ^
-  --output-dir outputs/anchor_ablation/ckpt/dual/A3_anchors ^
-  --cache-dir outputs/anchor_ablation/dual/cache_A3 ^
+  --output-dir G:/all_merge/outputs/anchor_ablation/ckpt/dual/A3_anchors ^
+  --cache-dir G:/all_merge/outputs/anchor_ablation/dual/cache_A3 ^
   --precompute-workers 4
-  <!-- --resume outputs/anchor_ablation/ckpt/dual/A3_anchors/last.pt -->
+  <!-- --resume G:/all_merge/outputs/anchor_ablation/ckpt/dual/A3_anchors/last.pt -->
 
 
 
@@ -91,7 +91,7 @@ checkpoint 和 resolved config 记录来源；切换来源应使用新的训练�
 可用 `--workers` 调整进程数；例如：
 
 ```cmd
-python scripts/data/build_anchor_candidate_cache.py --dataset-root outputs/expert_dataset/expert_trucksim_dual_100k --cache-dir outputs/anchor_ablation/cache_candidates_parallel --workers 4
+python scripts/data/build_anchor_candidate_cache.py --dataset-root G:/all_merge/outputs/expert_dataset/expert_trucksim_dual_100k --cache-dir G:/all_merge/outputs/anchor_ablation/cache_candidates_parallel --workers 4
 ```
 
 开始时输出索引与进程池状态，每完成一个 episode 输出样本完成数、百分比、episode 完成数、
@@ -113,10 +113,10 @@ A2 scorer 与 `build_anchor_candidate_cache.py` 共用 episode 级 CPU 多进程
 ```cmd
 python scripts/data/train_a2_anchors.py ^
   --config configs/train/a2_scorer.yaml ^
-  --dataset-root outputs/expert_dataset/expert_trucksim_dual_100k ^
+  --dataset-root G:/all_merge/outputs/expert_dataset/expert_trucksim_dual_100k ^
   --max-epochs 30 ^
-  --output-dir outputs/anchor_ablation/ckpt/A2_anchors ^
-  --cache-dir outputs/anchor_ablation/cache_A2 ^
+  --output-dir G:/all_merge/outputs/anchor_ablation/ckpt/A2_anchors ^
+  --cache-dir G:/all_merge/outputs/anchor_ablation/cache_A2 ^
   --precompute-workers 4
 ```
 
@@ -125,7 +125,7 @@ python scripts/data/train_a2_anchors.py ^
 只准备缓存可在上述命令追加 `--prepare-cache-only`，也可使用独立入口：
 
 ```cmd
-python -m highway_env.planner.anchor_scoring.prepare_cache --config configs/train/a2_scorer.yaml --dataset-root outputs/expert_dataset/expert_trucksim_dual_100k --cache-dir outputs/anchor_ablation/cache_A2 --precompute-workers 4
+python -m highway_env.planner.anchor_scoring.prepare_cache --config configs/train/a2_scorer.yaml --dataset-root G:/all_merge/outputs/expert_dataset/expert_trucksim_dual_100k --cache-dir G:/all_merge/outputs/anchor_ablation/cache_A2 --precompute-workers 4
 ```
 
 候选算法、教师标签和缓存格式未变，进程数不参与缓存指纹；已有匹配缓存会直接复用，

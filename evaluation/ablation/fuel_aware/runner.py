@@ -260,7 +260,7 @@ def main(argv=None):
     parser.add_argument('--payload-tolerance-kg',type=float,default=1.0)
     parser.add_argument('--sample-seed',type=int,default=2026)
     parser.add_argument('--progress-threshold-m',type=float,default=60.)
-    parser.add_argument('--output-dir',default='outputs/fuel_ablation/open_loop_eval')
+    parser.add_argument('--output-dir',default='G:/all_merge/outputs/fuel_ablation/open_loop_eval')
     args=parser.parse_args(argv)
     specs=parse_multi_checkpoint_specs(args.checkpoint)
     cfg=load_mode_yaml(args.config)

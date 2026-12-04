@@ -11,7 +11,7 @@ bootstrap_repeats: 2000
 device: auto
 workers: 1                 # independent frame processes; try 2 on a single GPU
 worker_threads: 1          # CPU threads per parallel worker; serial mode unchanged
-output_dir: outputs/jtp_ablation/evaluation
+output_dir: G:/all_merge/outputs/jtp_ablation/evaluation
 jtp_config: configs/projection/jtp.yaml
 k2_consistency_tolerance: 0.0001
 tolerances:

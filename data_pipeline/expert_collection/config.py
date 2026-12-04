@@ -74,7 +74,7 @@ def load_config(filename=DEFAULT_CONFIG):
         raise ValueError("collection must be a mapping")
     defaults = {
         "dataset_name": "expert_trucksim_k2_raw_100k",
-        "output_root": "outputs/expert_dataset",
+        "output_root": "G:/all_merge/outputs/expert_dataset",
         "target_samples": 100000,
         "min_episodes": 0,
         "episode_duration_s": 12.0,
