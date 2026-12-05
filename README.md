@@ -1,5 +1,7 @@
 # AllMerge / TRACE
 
+Project artifacts are stored under `G:/all_merge/outputs/`. Dataset, checkpoint, evaluation, and simulation defaults use this root; explicit output arguments can select another directory. Move existing artifacts to this location manually before running tasks that read them.
+
 ## Unified expert data pipeline
 
 The project has exactly one expert-data collection workflow. The Polynomial

@@ -57,5 +57,3 @@ python evaluation/ablation/run_fuel_aware.py ^
 python evaluation/ablation/replot_jtp_stability.py ^
   --input-dir G:/all_merge/outputs/jtp_ablation/final_A0_frame_1000
 
-
-

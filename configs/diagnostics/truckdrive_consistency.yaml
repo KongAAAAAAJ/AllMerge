@@ -1,0 +1,19 @@
+# Optional P3 diagnostic only. Formal training/evaluation does not load this file.
+dataset:
+  p1_root: outputs/expert_dataset/expert_truckdrive_v2_smoke
+  p2_root: outputs/expert_dataset/expert_truckdrive_control_v2_smoke
+  scene_id: scene_28_1
+  dt_s: 0.1
+  horizon_steps: 40
+selection:
+  num_windows: 4
+  max_abs_initial_lateral_speed_mps: 0.30
+  max_abs_initial_yaw_rate_radps: 0.03
+  max_abs_initial_articulation_deg: 2.0
+  min_initial_speed_mps: 5.0
+  max_initial_speed_mps: 35.0
+simulation:
+  # Commands are updated at 10 Hz and held between controller updates.
+  controller_update_dt_s: 0.1
+  native_terminate: false
+  output_root: outputs/diagnostics/truckdrive_trucksim_consistency_v1

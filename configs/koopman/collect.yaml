@@ -127,6 +127,6 @@ batch:
   max_solver_steps_per_run: 100000
   plot_first_per_pattern: true
   stop_on_error: false
-  allow_overwrite: false
+  allow_overwrite: true
 
 

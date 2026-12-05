@@ -1,0 +1,76 @@
+# TruckDrive-only runtime configuration.
+# SIM/DLL paths are the user's currently selected TruckDrive_Fuel model.
+# The filename contains MU02; verify the actual road friction inside TruckSim.
+trucksim:
+  simfile: 'D:\Users\Public\Documents\TruckSim2016.1_Data_now_using\TruckDrive_L0_MU02_fuel.sim'
+  dll: 'D:\Users\Public\Documents\TruckSim2016.1_Data_now_using\Extensions\TruckDrive_Fuel\s_ss__ss.dll'
+  expected_n_import: 3
+  expected_n_export: 37
+  initial_speed_keyword: SV_VXS
+  native_terminate: false
+  initial_statements: {}
+
+io:
+  imports:
+    throttle_pct: 0
+    brake_mpa: 1
+    steering_wheel_deg: 2
+  # Fill these indices from the manually configured 37-channel Export list.
+  # Null entries are intentionally left unmapped; no channel order is guessed.
+  exports:
+    cab_x_m: null
+    cab_y_m: null
+    cab_yaw_deg: null
+    cab_vx_kmh: null
+    cab_vy_kmh: null
+    cab_ax_g: null
+    cab_ay_g: null
+    cab_roll_deg: null
+    cab_roll_rate_deg_s: null
+    cab_pitch_deg: null
+    cab_pitch_rate_deg_s: null
+    cab_yaw_rate_deg_s: null
+    cab_steer_left_deg: null
+    cab_steer_right_deg: null
+    engine_rpm: null
+    trailer_x_m: null
+    trailer_y_m: null
+    trailer_yaw_deg: null
+    trailer_vx_kmh: null
+    trailer_vy_kmh: null
+    trailer_ax_g: null
+    trailer_ay_g: null
+    trailer_roll_deg: null
+    trailer_roll_rate_deg_s: null
+    trailer_pitch_deg: null
+    trailer_pitch_rate_deg_s: null
+    trailer_yaw_rate_deg_s: null
+    articulation_deg: null
+
+reference:
+  # Offset from each exported TruckSim reference point to the annotated body center,
+  # expressed in that body's longitudinal/lateral axes. Zero is a provisional value.
+  cab_export_reference_to_cab_center_body_m: [0.0, 0.0]
+  trailer_export_reference_to_trailer_center_body_m: [0.0, 0.0]
+  reference_offsets_verified: false
+
+actuator:
+  calibrated: false
+  update_dt_s: 0.1
+  # These are TruckDrive-specific calibration parameters, not inherited from
+  # the original 4.455-t TruckSim model. Fill after controller calibration.
+  longitudinal:
+    kp: null
+    ki: null
+    kd: null
+    throttle_pct_per_mps2: null
+    brake_mpa_per_mps2: null
+    max_throttle_pct: 35.0
+    max_brake_mpa: 2.0
+  lateral:
+    kp: null
+    ki: null
+    kd: null
+    steering_ratio: null
+    max_steering_wheel_deg: 450.0
+    max_steering_rate_deg_s: 180.0

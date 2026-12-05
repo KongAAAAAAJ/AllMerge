@@ -19,7 +19,7 @@ jtp = [
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["highway_env*", "data_pipeline*", "learning*", "simulation*", "evaluation*", "scripts*"]
+include = ["highway_env*", "data_pipeline*", "learning*", "simulation*", "evaluation*", "scripts*", "truckdrive_runtime*", "diagnostics*"]
 exclude = ["tests*", "outputs*"]
 
 [tool.setuptools.package-data]

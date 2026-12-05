@@ -7,4 +7,5 @@ python highway_env/vehicle/koopman/scripts/run_evaluation.py compare --split tes
 # 只对比指定模型
 python highway_env/vehicle/koopman/scripts/run_evaluation.py compare --split test --models EDMDc K0 K1-P K1-F K2
 
-
+# Koopman动力学数据集采集
+python highway_env/vehicle/koopman/scripts/run_dataset.py collect
