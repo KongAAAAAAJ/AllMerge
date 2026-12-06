@@ -1,3 +1,4 @@
+# Ablation 1
 ## Anchor Ablation，评估A0 A1 A2命令：
 开环指标：
 python evaluation/ablation/run_anchor.py --stage anchors --methods A0 A1 A2
@@ -20,6 +21,10 @@ python -m evaluation.ablation.anchor_ablation.manual_visualization ^
   --config configs/evaluation/anchor_manual_visualization.yaml
 
 
+
+
+
+# Ablation 2
 ## JTP Ablation，评估投影前后模型命令：
 python evaluation/ablation/run_jtp.py ^
   --config configs/evaluation/jtp_ablation.yaml ^
@@ -35,6 +40,15 @@ python evaluation/ablation/run_jtp.py ^
   --constraint-distributions
 
 
+## 从评估数据重绘 JTP 稳定性图
+无需模型或重新评估，在 `all_merge` 目录运行：
+python evaluation/ablation/replot_jtp_stability.py ^
+  --input-dir G:/all_merge/outputs/jtp_ablation/final_A0_frame_1000
+
+
+
+
+# Ablation 3
 ## Fuel Ablation，评估燃油loss消融：
 python evaluation/ablation/run_fuel_aware.py ^
   --config configs/train/diffusion.yaml ^
@@ -49,11 +63,3 @@ python evaluation/ablation/run_fuel_aware.py ^
   --num-workers 0 ^
   --device cuda ^
   --output-dir G:/all_merge/outputs/fuel_ablation/test_A0
-
-## 从评估数据重绘 JTP 稳定性图
-
-无需模型或重新评估，在 `all_merge` 目录运行：
-
-python evaluation/ablation/replot_jtp_stability.py ^
-  --input-dir G:/all_merge/outputs/jtp_ablation/final_A0_frame_1000
-
