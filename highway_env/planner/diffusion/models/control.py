@@ -25,7 +25,9 @@ from highway_env.planner.diffusion.common.encoders import StructuredSceneEncoder
 from highway_env.planner.diffusion.common.tensor_adapter import PlannerTensorAdapter
 from .blocks import CrossAttentionBlock, SinusoidalTimeEmbedding
 from highway_env.planner.diffusion.common.execution import VehicleExecution
-from highway_env.planner.diffusion.common.fuel import FuelParameters, vt_cpfm_from_states
+from highway_env.planner.diffusion.common.fuel import (
+    FuelParameters, compute_fuel_objective,
+)
 from highway_env.planner.diffusion.common.progress import centerline_progress
 from highway_env.planner.diffusion.common.candidate_scoring import score_candidate_modes
 from highway_env.planner.diffusion.common.safety_losses import (
@@ -305,24 +307,48 @@ class ControlDiffusionPlanner(nn.Module):
             if not 0 < limit < 1:
                 raise ValueError('LTR limit must be in (0,1)')
         if scheme == 'goal_endpoint':
+            fuel_cfg = cfg['fuel']
+            source = str(fuel_cfg.get('source', 'vt_cpfm'))
+            if source not in ('koopman_fuel', 'vt_cpfm', 'none'):
+                raise ValueError(f'Unsupported fuel objective source: {source}')
             if self._weight('fuel') > 0:
-                self._fuel_parameters()
+                if source == 'none':
+                    raise ValueError('fuel.source=none requires fuel.weight=0')
+                if self.vehicle_model.fuel_enabled != (source == 'koopman_fuel'):
+                    raise ValueError(f'{source} requires the matching K2 execution checkpoint')
+                if source == 'vt_cpfm':
+                    self._fuel_parameters()
+            elif source == 'none' and self.vehicle_model.fuel_enabled:
+                raise ValueError('fuel.source=none requires ordinary K2 execution')
         else:
             if self.vehicle_model.kind != 'koopman_k2':
                 raise ValueError('anchor_consistent training requires frozen Koopman K2 execution')
             anchor_cfg = cfg.get('anchor_consistency')
-            if not isinstance(anchor_cfg, dict):
-                raise ValueError('anchor_consistent training requires losses.anchor_consistency')
-            anchor_weight = float(anchor_cfg.get('weight', 0.0))
-            if anchor_weight <= 0:
+            if not isinstance(anchor_cfg, dict) or float(anchor_cfg.get('weight', 0.0)) <= 0:
                 raise ValueError('anchor_consistency.weight must be positive')
-            relative_fuel_weight = float(cfg['fuel'].get('relative_weight', 0.0))
-            relative_epsilon = float(cfg['fuel'].get('relative_epsilon', 1e-8))
-            if relative_fuel_weight <= 0:
-                raise ValueError('fuel.relative_weight must be positive for anchor_consistent training')
+            fuel_cfg = cfg['fuel']
+            source = str(fuel_cfg.get('source', 'vt_cpfm'))
+            if source not in ('koopman_fuel', 'vt_cpfm', 'none'):
+                raise ValueError(f'Unsupported fuel objective source: {source}')
+            relative_fuel_weight = float(fuel_cfg.get('relative_weight', 0.0))
+            relative_epsilon = float(fuel_cfg.get('relative_epsilon', 1e-8))
             if relative_epsilon <= 0:
                 raise ValueError('fuel.relative_epsilon must be positive')
-            self._fuel_parameters()
+            if source == 'none':
+                if relative_fuel_weight != 0 or self.vehicle_model.fuel_enabled:
+                    raise ValueError('fuel.source=none requires zero relative weight and ordinary K2')
+            else:
+                if relative_fuel_weight <= 0:
+                    raise ValueError(f'fuel.relative_weight must be positive for {source}')
+                if self.vehicle_model.fuel_enabled != (source == 'koopman_fuel'):
+                    raise ValueError(f'{source} requires the matching K2 execution checkpoint')
+                if source == 'vt_cpfm':
+                    self._fuel_parameters()
+            if 'source' in fuel_cfg:
+                scoring_fuel_weight = float(
+                    cfg['candidate_scoring']['efficiency'].get('fuel_weight', 0.0))
+                if scoring_fuel_weight != 0:
+                    raise ValueError('Fuel ablation requires candidate_scoring.efficiency.fuel_weight=0')
         if self._weight('progress') > 0 and float(cfg['progress']['minimum_progress_m']) < 0:
             raise ValueError('progress.minimum_progress_m must be nonnegative')
 
@@ -341,36 +367,37 @@ class ControlDiffusionPlanner(nn.Module):
         denominator = weights.sum().clamp_min(torch.finfo(values.dtype).eps)
         return (values * weights).sum() / denominator
 
-    def _relative_fuel_objective(self, generated_speeds, anchor_speeds,
+    def _relative_fuel_objective(self, generated_prediction, anchor_prediction,
                                  payload_kg, valid_mask):
-        """Per-anchor relative VT-CPFM fuel change in frozen-K2 execution space.
-
-        A negative value denotes a fuel reduction relative to the corresponding
-        anchor; zero denotes parity. Anchor fuel is detached from autograd.
-        """
-        batch, modes, steps = generated_speeds.shape
-        if anchor_speeds.shape != generated_speeds.shape:
+        """Compare each generated mode with its paired frozen execution anchor."""
+        speeds = generated_prediction['speeds']
+        batch, modes = speeds.shape[:2]
+        if anchor_prediction['speeds'].shape != speeds.shape:
             raise ValueError('Generated and anchor K2 speeds must have identical [B,M,H+1] shapes')
         if valid_mask.shape != (batch, modes):
             raise ValueError('mode_valid_mask must match [B,M] fuel candidates')
-        payload = payload_kg.to(generated_speeds).reshape(batch)
-        repeated_payload = payload[:, None].expand(batch, modes).reshape(-1)
-        parameters = self._fuel_parameters()
-        generated = vt_cpfm_from_states(
-            generated_speeds.reshape(batch * modes, steps), repeated_payload,
-            parameters, dt=self.ctrl_cfg.dt,
-        )['fuel_total'].reshape(batch, modes)
+        source = str(self.loss_config['fuel'].get('source', 'vt_cpfm'))
+        if source == 'none':
+            generated = speeds.new_zeros((batch, modes))
+            anchor = torch.zeros_like(generated)
+            zero = speeds.new_zeros(())
+            return {'loss': zero, 'ratio': zero + 1.0, 'improvement_pct': zero,
+                    'generated_fuel': generated, 'anchor_fuel': anchor}
+
+        parameters = self._fuel_parameters() if source == 'vt_cpfm' else None
+        generated = compute_fuel_objective(
+            generated_prediction, payload_kg, source,
+            params=parameters, dt=self.ctrl_cfg.dt)
         with torch.no_grad():
-            anchor = vt_cpfm_from_states(
-                anchor_speeds.detach().reshape(batch * modes, steps), repeated_payload,
-                parameters, dt=self.ctrl_cfg.dt,
-            )['fuel_total'].reshape(batch, modes)
+            anchor = compute_fuel_objective(
+                anchor_prediction, payload_kg, source,
+                params=parameters, dt=self.ctrl_cfg.dt)
         epsilon = float(self.loss_config['fuel'].get('relative_epsilon', 1e-8))
         ratio = generated / anchor.clamp_min(epsilon)
         relative_change = ratio - 1.0
         loss = self._masked_mode_mean(relative_change, valid_mask)
         mean_ratio = self._masked_mode_mean(ratio, valid_mask)
-        improvement_pct = -100.0 * self._masked_mode_mean(relative_change, valid_mask)
+        improvement_pct = -100.0 * loss
         return {
             'loss': loss,
             'ratio': mean_ratio,
@@ -676,10 +703,13 @@ class ControlDiffusionPlanner(nn.Module):
         if self._weight('fuel') > 0:
             if context is None or 'koopman_payload_kg' not in context:
                 raise KeyError('Fuel loss needs physical koopman_payload_kg [B] in expert context')
-            payload = context['koopman_payload_kg'].to(selected_speeds).reshape(batch)
-            fuel_result = vt_cpfm_from_states(
-                selected_speeds, payload, self._fuel_parameters(), dt=cfg.dt)
-            fuel_total = fuel_result['fuel_total']
+            source = str(self.loss_config['fuel'].get('source', 'vt_cpfm'))
+            parameters = self._fuel_parameters() if source == 'vt_cpfm' else None
+            fuel_all = compute_fuel_objective(
+                pred, context['koopman_payload_kg'], source,
+                params=parameters, dt=cfg.dt,
+            )
+            fuel_total = fuel_all[batch_ix, selected]
             fuel_loss = fuel_total.mean()
         if self._weight('progress') > 0:
             minimum_progress = float(self.loss_config['progress']['minimum_progress_m'])
@@ -832,7 +862,7 @@ class ControlDiffusionPlanner(nn.Module):
             ltr_loss = self._masked_mode_mean(per_mode_ltr, valid_modes)
 
         relative_fuel = self._relative_fuel_objective(
-            speeds_all, anchor_pred['speeds'], context['koopman_payload_kg'], valid_modes,
+            pred, anchor_pred, context['koopman_payload_kg'], valid_modes,
         )
         fuel_loss = relative_fuel['loss']
         fuel_relative_ratio = relative_fuel['ratio']
@@ -956,4 +986,10 @@ class ControlDiffusionPlanner(nn.Module):
             result['states'] = pred['states'][idx, mode]
             result['ltr_candidates'] = pred['ltr']
             result['states_candidates'] = pred['states']
+        for key in ('engine_rpm', 'throttle', 'engine_torque_nm',
+                    'fuel_rate_kgps', 'fuel_mass_kg', 'cumulative_fuel_kg'):
+            if key in pred:
+                result[key] = pred[key][idx, mode]
+        if 'cumulative_fuel_kg' in result:
+            result['native_fuel_total_kg'] = result['cumulative_fuel_kg'][:, -1]
         return result

@@ -96,6 +96,7 @@ class VehicleExecution(nn.Module):
         if self.dt <= 0:
             raise ValueError('Positive execution dt required')
         self.koopman_metadata = None
+        self.fuel_enabled = False
         if self.kind not in ('kinematic', 'koopman_k2'):
             raise ValueError('execution.model must be kinematic or koopman_k2')
         if self.kind == 'koopman_k2':
@@ -116,6 +117,7 @@ class VehicleExecution(nn.Module):
                 self.koopman_metadata = _metadata_from_checkpoint(checkpoint)
                 self.koopman = _make_k2(self.koopman_metadata)
                 self.koopman.load_state_dict(checkpoint['model_state'], strict=True)
+            self.fuel_enabled = bool(self.koopman_metadata['model_kwargs'].get('fuel_enabled', False))
             for key in ('vehicle_id', 'reference_point'):
                 if key in self.cfg and self.koopman_metadata.get(key) != self.cfg[key]:
                     raise ValueError(f'K2 checkpoint {key} does not match execution config: {self.cfg[key]}')
@@ -160,5 +162,10 @@ class VehicleExecution(nn.Module):
                                    poses_world[..., 2] - psi0), dim=-1)
         states = out['states'].reshape(b, m, h + 1, 5)
         ltr = out['ltr'].reshape(b, m, h + 1)
-        return {'poses': poses_local, 'speeds': states[..., 0],
-                'states': states, 'ltr': ltr}
+        result = {'poses': poses_local, 'speeds': states[..., 0],
+                  'states': states, 'ltr': ltr}
+        for key in ('engine_rpm', 'throttle', 'engine_torque_nm',
+                    'fuel_rate_kgps', 'fuel_mass_kg', 'cumulative_fuel_kg'):
+            if key in out:
+                result[key] = out[key].reshape(b, m, out[key].shape[1])
+        return result

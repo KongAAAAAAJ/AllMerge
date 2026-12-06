@@ -1,72 +1,138 @@
-# TruckDrive-only runtime configuration.
-# SIM/DLL paths are the user's currently selected TruckDrive_Fuel model.
-# The filename contains MU02; verify the actual road friction inside TruckSim.
 trucksim:
-  simfile: 'D:\Users\Public\Documents\TruckSim2016.1_Data_now_using\TruckDrive_L0_MU02_fuel.sim'
-  dll: 'D:\Users\Public\Documents\TruckSim2016.1_Data_now_using\Extensions\TruckDrive_Fuel\s_ss__ss.dll'
+  simfile: D:\Users\Public\Documents\TruckSim2016.1_Data_now_using\TruckDrive_L0_MU02_fuel.sim
+  dll: D:\Users\Public\Documents\TruckSim2016.1_Data_now_using\Extensions\TruckDrive_Fuel\s_ss__ss.dll
   expected_n_import: 3
   expected_n_export: 37
   initial_speed_keyword: SV_VXS
   native_terminate: false
   initial_statements: {}
-
 io:
-  # Import physical command units are percent, MPa and steering-wheel degrees.
-  # The native scale is configurable per channel. If this .sim expects
-  # normalized throttle [0, 1], change throttle_pct.scale from 1.0 to 0.01.
   imports:
-    throttle_pct: {index: 0, scale: 1.0, offset: 0.0}
-    brake_mpa: {index: 1, scale: 1.0, offset: 0.0}
-    steering_wheel_deg: {index: 2, scale: 1.0, offset: 0.0}
+    throttle_pct:
+      index: 0
+      scale: 1.0
+      offset: 0.0
+    brake_mpa:
+      index: 1
+      scale: 1.0
+      offset: 0.0
+    steering_wheel_deg:
+      index: 2
+      scale: 1.0
+      offset: 0.0
   import_limits:
-    throttle_pct: [0.0, 35.0]
-    brake_mpa: [0.0, 2.0]
-    steering_wheel_deg: [-450.0, 450.0]
-  # Fill these indices from the active TruckDrive Export Variables list.
-  # The VS API returns positional vectors only. Do not copy the separate
-  # 19-channel LTR export map. Null entries remain raw-only until verified.
+    throttle_pct:
+    - 0.0
+    - 35.0
+    brake_mpa:
+    - 0.0
+    - 2.0
+    steering_wheel_deg:
+    - -450.0
+    - 450.0
   exports:
-    cab_x_m: null
-    cab_y_m: null
-    cab_yaw_deg: null
-    cab_vx_kmh: null
-    cab_vy_kmh: null
-    cab_ax_g: null
-    cab_ay_g: null
-    cab_roll_deg: null
+    cab_x_m:
+      index: 4
+      scale: 1.0
+      offset: 0.0
+    cab_y_m:
+      index: 5
+      scale: 1.0
+      offset: 0.0
+    cab_yaw_deg:
+      index: 10
+      scale: 1.0
+      offset: 0.0
+    cab_vx_kmh:
+      index: 2
+      scale: 1.0
+      offset: 0.0
+    cab_vy_kmh:
+      index: 3
+      scale: 1.0
+      offset: 0.0
+    cab_ax_g:
+      index: 0
+      scale: 1.0
+      offset: 0.0
+    cab_ay_g:
+      index: 1
+      scale: 1.0
+      offset: 0.0
+    cab_roll_deg:
+      index: 6
+      scale: 1.0
+      offset: 0.0
     cab_roll_rate_deg_s: null
-    cab_pitch_deg: null
+    cab_pitch_deg:
+      index: 8
+      scale: 1.0
+      offset: 0.0
     cab_pitch_rate_deg_s: null
     cab_yaw_rate_deg_s: null
-    cab_steer_left_deg: null
-    cab_steer_right_deg: null
-    engine_rpm: null
-    trailer_x_m: null
-    trailer_y_m: null
-    trailer_yaw_deg: null
-    trailer_vx_kmh: null
-    trailer_vy_kmh: null
-    trailer_ax_g: null
-    trailer_ay_g: null
-    trailer_roll_deg: null
+    cab_steer_left_deg:
+      index: 13
+      scale: 1.0
+      offset: 0.0
+    cab_steer_right_deg:
+      index: 14
+      scale: 1.0
+      offset: 0.0
+    engine_rpm:
+      index: 12
+      scale: 1.0
+      offset: 0.0
+    trailer_x_m:
+      index: 29
+      scale: 1.0
+      offset: 0.0
+    trailer_y_m:
+      index: 30
+      scale: 1.0
+      offset: 0.0
+    trailer_yaw_deg:
+      index: 35
+      scale: 1.0
+      offset: 0.0
+    trailer_vx_kmh:
+      index: 27
+      scale: 1.0
+      offset: 0.0
+    trailer_vy_kmh:
+      index: 28
+      scale: 1.0
+      offset: 0.0
+    trailer_ax_g:
+      index: 25
+      scale: 1.0
+      offset: 0.0
+    trailer_ay_g:
+      index: 26
+      scale: 1.0
+      offset: 0.0
+    trailer_roll_deg:
+      index: 31
+      scale: 1.0
+      offset: 0.0
     trailer_roll_rate_deg_s: null
-    trailer_pitch_deg: null
+    trailer_pitch_deg:
+      index: 33
+      scale: 1.0
+      offset: 0.0
     trailer_pitch_rate_deg_s: null
     trailer_yaw_rate_deg_s: null
     articulation_deg: null
-
 reference:
-  # Offset from each exported TruckSim reference point to the annotated body center,
-  # expressed in that body's longitudinal/lateral axes. Zero is a provisional value.
-  cab_export_reference_to_cab_center_body_m: [0.0, 0.0]
-  trailer_export_reference_to_trailer_center_body_m: [0.0, 0.0]
+  cab_export_reference_to_cab_center_body_m:
+  - 0.0
+  - 0.0
+  trailer_export_reference_to_trailer_center_body_m:
+  - 0.0
+  - 0.0
   reference_offsets_verified: false
-
 actuator:
   calibrated: false
   update_dt_s: 0.1
-  # These are TruckDrive-specific calibration parameters, not inherited from
-  # the original 4.455-t TruckSim model. Fill after controller calibration.
   longitudinal:
     kp: null
     ki: null

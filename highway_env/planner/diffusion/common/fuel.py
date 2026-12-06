@@ -1,7 +1,7 @@
-"""Differentiable VT-CPFM power-based fuel objective (prepared for Koopman D2).
+"""Shared fuel objectives for TRACE K2-Fuel and independent VT-CPFM evaluation.
 
-Coefficients are REQUIRED from calibrated source; this module deliberately
-has no invented truck-specific coefficient defaults. Flat road only.
+VT-CPFM coefficients are required from a calibrated source; no truck-specific
+default coefficients are introduced. The power model assumes a flat road.
 """
 from __future__ import annotations
 from dataclasses import dataclass
@@ -68,3 +68,34 @@ def ltr_soft_objective(pred_ltr: torch.Tensor):
     if pred_ltr.ndim != 2 or pred_ltr.shape[1] < 2:
         raise ValueError('LTR prediction must be [B,H+1]')
     return pred_ltr[:, 1:].square().mean()
+
+
+def compute_fuel_objective(prediction: dict, payload_kg: torch.Tensor,
+                           source: str, *, params: FuelParameters | None = None,
+                           dt: float = 0.1) -> torch.Tensor:
+    """Return per-candidate fuel over the horizon as [B,M].
+
+    ``koopman_fuel`` uses the frozen K2-Fuel readout (kg); ``vt_cpfm``
+    evaluates predicted K2 speeds with the independent power model; ``none``
+    disables the objective.
+    """
+    speeds = prediction['speeds']
+    if speeds.ndim != 3:
+        raise ValueError('Fuel objective expects predicted speeds [B,M,H+1]')
+    batch, modes, steps = speeds.shape
+    if source == 'none':
+        return speeds.new_zeros((batch, modes))
+    if source == 'koopman_fuel':
+        cumulative = prediction['cumulative_fuel_kg']
+        if cumulative.shape != (batch, modes, steps - 1):
+            raise ValueError('K2-Fuel cumulative output must be [B,M,H]')
+        return cumulative[..., -1]
+    if source == 'vt_cpfm':
+        if params is None:
+            raise ValueError('VT-CPFM fuel objective requires calibrated parameters')
+        payload = payload_kg.to(speeds).reshape(batch)
+        repeated_payload = payload[:, None].expand(batch, modes).reshape(-1)
+        result = vt_cpfm_from_states(
+            speeds.reshape(batch * modes, steps), repeated_payload, params, dt=dt)
+        return result['fuel_total'].reshape(batch, modes)
+    raise ValueError(f'Unknown fuel objective source: {source}')

@@ -1,0 +1,13 @@
+# Ablation: ordinary K2 execution without a fuel optimization objective.
+extends: base.yaml
+
+control:
+  training:
+    output_dir: G:/all_merge/outputs/fuel_ablation/k2
+  execution:
+    model: koopman_k2
+    checkpoint: G:/all_merge/outputs/koopman/checkpoints/v0/k2/best.pt
+  losses:
+    fuel:
+      source: none
+      relative_weight: 0.0

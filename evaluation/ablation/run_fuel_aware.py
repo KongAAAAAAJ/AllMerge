@@ -1,4 +1,4 @@
-"""Evaluate the paper fuel-aware training ablation."""
+"""Evaluate the TRACE three-chain fuel ablation."""
 if __package__ in (None, ''):
     import sys
     from pathlib import Path

@@ -1,22 +1,26 @@
 """Multi-seed statistics with properly pooled distance-normalized fuel."""
 from __future__ import annotations
+
 import csv
 import math
-from pathlib import Path
 from collections import defaultdict
+from pathlib import Path
+
 import numpy as np
+
 from .validation import REQUIRED_LABELS
 
 METRICS = ('fuel_l_per_100km', 'fuel_l_per_4s', 'progress_m',
            'pvr_pct', 'ade_m', 'fde_m')
 
+
 def parse_multi_checkpoint_specs(specs: list[str]):
-    """Parse F0=path or F0@TRAIN_SEED=path; insist on matched training seeds."""
+    """Parse METHOD=path or METHOD@TRAIN_SEED=path for all three methods."""
     result = {}
     for spec in specs:
         name, sep, value = spec.partition('=')
         if not sep or not value:
-            raise ValueError(f'Expected --checkpoint F0[@train_seed]=PATH: {spec}')
+            raise ValueError(f'Expected --checkpoint METHOD[@train_seed]=PATH: {spec}')
         label, at, train_seed = name.partition('@')
         label = label.upper()
         if label not in REQUIRED_LABELS or (at and not train_seed.strip()):
@@ -27,16 +31,16 @@ def parse_multi_checkpoint_specs(specs: list[str]):
             raise ValueError(f'Duplicate checkpoint {key}')
         result[key] = Path(value)
     by_method = defaultdict(set)
-    for method, tr_seed in result:
-        by_method[method].add(tr_seed)
-    if 'F0' not in by_method:
-        raise ValueError('Must provide F0 baseline checkpoint')
-    baseline_set = by_method['F0']
-    for method, ids in by_method.items():
-        if ids != baseline_set:
-            raise ValueError(f'Unpaired training seeds: {method}={sorted(ids)}, F0={sorted(baseline_set)}')
-    if len(baseline_set) > 1 and 'single' in baseline_set:
-        raise ValueError('Use explicit train-seed IDs (F0@0 etc.) for repeated trainings')
+    for method, train_seed in result:
+        by_method[method].add(train_seed)
+    if set(by_method) != set(REQUIRED_LABELS):
+        raise ValueError('Provide exactly these checkpoints: ' + ', '.join(REQUIRED_LABELS))
+    baseline_seeds = by_method['K2']
+    for method, seeds in by_method.items():
+        if seeds != baseline_seeds:
+            raise ValueError(f'Unpaired training seeds: {method}={sorted(seeds)}, K2={sorted(baseline_seeds)}')
+    if len(baseline_seeds) > 1 and 'single' in baseline_seeds:
+        raise ValueError('Use explicit train-seed IDs (K2@0 etc.) for repeated trainings')
     return result
 
 
@@ -80,15 +84,10 @@ def _avg_sd(vals):
 
 
 def summarize_multiseed(by_method_train_inference):
-    """Each per-inference statistic is first pooled over identical dataset samples.
-
-    If multiple independently trained checkpoints exist, the headline SD is
-    across the training-seed averages; otherwise it is across inference seeds.
-    This avoids treating 1000 correlated samples as 1000 independent runs.
-    """
+    """Pool identical samples per inference run, then summarize repeated runs."""
     result = {}
     details = []
-    for method in sorted(by_method_train_inference, key=lambda m: REQUIRED_LABELS.index(m)):
+    for method in REQUIRED_LABELS:
         train_groups = by_method_train_inference[method]
         training_mean_stats = defaultdict(list)
         within_training_std = defaultdict(list)
@@ -100,9 +99,9 @@ def summarize_multiseed(by_method_train_inference):
                                     inference_seed=inference_seed, **stats))
                 run_stats.append(stats)
             for metric in METRICS:
-                m, sd = _avg_sd([s[metric] for s in run_stats])
-                training_mean_stats[metric].append(m)
-                within_training_std[metric].append(sd)
+                mean, std = _avg_sd([row[metric] for row in run_stats])
+                training_mean_stats[metric].append(mean)
+                within_training_std[metric].append(std)
         n_train = len(train_groups)
         n_inference = len(next(iter(train_groups.values())))
         row = dict(method=method, n_train_seeds=n_train, n_inference_seeds=n_inference,
@@ -121,7 +120,7 @@ def summarize_multiseed(by_method_train_inference):
 
 
 def summarize_per_sample_repeats(rows):
-    """A seed-aware per-sample summary; avoid pseudo-independent sample replicates."""
+    """Summarize repeated predictions per source sample without pseudo-replication."""
     grouped = defaultdict(lambda: defaultdict(list))
     for row in rows:
         grouped[(row['method'], row['sample_index'], row['shard_name'],
@@ -134,13 +133,18 @@ def summarize_per_sample_repeats(rows):
         record = dict(method=method, sample_index=sample_index, shard_name=shard_name,
                       shard_sample_index=shard_idx, n_train_seeds=len(trainings),
                       n_evaluation_runs=sum(len(x) for x in trainings.values()),
-                      std_basis='training_seeds' if len(trainings)>1 else 'inference_seeds')
+                      std_basis='training_seeds' if len(trainings) > 1 else 'inference_seeds')
         for key in fields:
-            train_means = [np.mean([r[key] for r in reps]) for reps in trainings.values()]
+            train_means = [np.mean([row[key] for row in reps]) for reps in trainings.values()]
             mean, train_std = _avg_sd(train_means)
-            infer_stds = [_avg_sd([r[key] for r in reps])[1] for reps in trainings.values()]
-            record[key+'_mean'] = mean
-            record[key+'_std'] = train_std if len(trainings)>1 else float(np.mean(infer_stds))
+            infer_stds = [_avg_sd([row[key] for row in reps])[1] for reps in trainings.values()]
+            record[key + '_mean'] = mean
+            record[key + '_std'] = train_std if len(trainings) > 1 else float(np.mean(infer_stds))
+        native = [row['native_fuel_kg'] for reps in trainings.values()
+                  for row in reps if row.get('native_fuel_kg') is not None]
+        if native:
+            record['native_fuel_kg_mean'] = float(np.mean(native))
+            record['native_fuel_kg_std'] = float(np.std(native, ddof=1)) if len(native) > 1 else 0.0
         result.append(record)
     return result
 
@@ -149,7 +153,7 @@ def _write_csv(path, rows):
     if not rows:
         raise ValueError('No CSV rows')
     fields = list(rows[0])
-    with path.open('w', newline='', encoding='utf-8') as f:
-        w = csv.DictWriter(f, fieldnames=fields, extrasaction='ignore')
-        w.writeheader()
-        w.writerows(rows)
+    with path.open('w', newline='', encoding='utf-8') as stream:
+        writer = csv.DictWriter(stream, fieldnames=fields, extrasaction='ignore')
+        writer.writeheader()
+        writer.writerows(rows)

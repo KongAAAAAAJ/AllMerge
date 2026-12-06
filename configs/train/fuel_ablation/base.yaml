@@ -1,0 +1,14 @@
+# Shared TRACE three-chain fuel ablation settings.
+extends: ../diffusion.yaml
+
+control:
+  losses:
+    candidate_scoring:
+      efficiency:
+        fuel_weight: 0.0
+        progress_weight: 1.0
+    fuel:
+      weight: 0.0
+      source: none
+      relative_weight: 0.0
+      relative_epsilon: 1.0e-8

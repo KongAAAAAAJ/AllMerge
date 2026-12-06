@@ -95,45 +95,66 @@ def _arc_path(xy):
                             for k in range(2)])
 
 
-def select_figure_samples(groups, payloads, records, traces, ours):
-    """Keep the best trajectory half, then rank fuel saving and speed contrast."""
+def select_figure_samples(groups, payloads, records, traces):
+    """Select one representative sample per payload across all three methods."""
+    from .validation import REQUIRED_LABELS
+
     rows = defaultdict(list)
     for row in records:
-        if row['method'] in ('F0', ours):
-            rows[row['sample_index'], row['method']].append(row)
+        rows[row['sample_index'], row['method']].append(row)
     selected, details = {}, {}
     for payload in payloads:
         candidates = []
         for idx in groups[payload]:
-            baseline, comparison = rows[idx, 'F0'], rows[idx, ours]
-            fuel = [sum(r['fuel_l'] for r in reps) / sum(r['distance_m'] for r in reps)
-                    for reps in (baseline, comparison)]
-            paths = [[_arc_path(r['xy']) for r in traces[idx][method]]
-                     for method in ('F0', ours)]
-            speeds = [np.mean([r['speeds_kmh'] for r in traces[idx][method]], axis=0)
-                      for method in ('F0', ours)]
-            candidates.append(dict(sample_index=idx,
-                original_sample_index=baseline[0]['original_sample_index'],
-                worst_ade_m=max(float(np.mean([r['ade_m'] for r in reps]))
-                                for reps in (baseline, comparison)),
-                worst_fde_m=max(float(np.mean([r['fde_m'] for r in reps]))
-                                for reps in (baseline, comparison)),
-                path_gap_m=float(np.linalg.norm(np.asarray(paths[0]) - paths[1], axis=2).mean()),
-                fuel_saving_rate=(fuel[0] - fuel[1]) / fuel[0],
-                speed_gap_kmh=float(np.abs(speeds[0][1:] - speeds[1][1:]).mean())))
-        quality = np.maximum.reduce([_percentiles([c[key] for c in candidates])
-            for key in ('worst_ade_m', 'worst_fde_m', 'path_gap_m')])
+            method_rows = [rows[idx, method] for method in REQUIRED_LABELS]
+            fuel_intensity = [
+                sum(r['fuel_l'] for r in reps) / sum(r['distance_m'] for r in reps)
+                for reps in method_rows
+            ]
+            paths = {
+                method: [_arc_path(r['xy']) for r in traces[idx][method]]
+                for method in REQUIRED_LABELS
+            }
+            speeds = {
+                method: np.mean([r['speeds_kmh'] for r in traces[idx][method]], axis=0)
+                for method in REQUIRED_LABELS
+            }
+            path_gaps = []
+            speed_gaps = []
+            for i, method_a in enumerate(REQUIRED_LABELS):
+                for method_b in REQUIRED_LABELS[i + 1:]:
+                    path_gaps.append(float(np.linalg.norm(
+                        np.asarray(paths[method_a]) - np.asarray(paths[method_b]), axis=2).mean()))
+                    speed_gaps.append(float(np.abs(
+                        speeds[method_a][1:] - speeds[method_b][1:]).mean()))
+            all_rows = [row for reps in method_rows for row in reps]
+            candidates.append(dict(
+                sample_index=idx,
+                original_sample_index=method_rows[0][0]['original_sample_index'],
+                worst_ade_m=max(float(np.mean([r['ade_m'] for r in reps])) for reps in method_rows),
+                worst_fde_m=max(float(np.mean([r['fde_m'] for r in reps])) for reps in method_rows),
+                path_gap_m=float(np.mean(path_gaps)),
+                fuel_spread_rate=(max(fuel_intensity) - min(fuel_intensity)) /
+                    max(max(fuel_intensity), 1e-12),
+                speed_gap_kmh=float(np.mean(speed_gaps)),
+                payload_kg=float(all_rows[0]['payload_kg']),
+            ))
+        quality = np.maximum.reduce([
+            _percentiles([candidate[key] for candidate in candidates])
+            for key in ('worst_ade_m', 'worst_fde_m', 'path_gap_m')
+        ])
         for candidate, score in zip(candidates, quality):
             candidate['quality_score'] = float(score)
-        candidates.sort(key=lambda c: (c['quality_score'], c['original_sample_index']))
+        candidates.sort(key=lambda row: (row['quality_score'], row['original_sample_index']))
         qualified = candidates[:math.ceil(len(candidates) / 2)]
-        scores = (_percentiles([c['fuel_saving_rate'] for c in qualified])
-                  + _percentiles([c['speed_gap_kmh'] for c in qualified])) / 2
-        for candidate, score in zip(qualified, scores):
+        combined = (_percentiles([row['fuel_spread_rate'] for row in qualified])
+                    + _percentiles([row['speed_gap_kmh'] for row in qualified])) / 2
+        for candidate, score in zip(qualified, combined):
             candidate['combined_score'] = float(score)
-        best = min(qualified, key=lambda c: (-c['combined_score'], -c['fuel_saving_rate'],
-            -c['speed_gap_kmh'], c['quality_score'], c['original_sample_index']))
+        best = min(qualified, key=lambda row: (
+            -row['combined_score'], -row['fuel_spread_rate'],
+            -row['speed_gap_kmh'], row['quality_score'], row['original_sample_index']))
         selected[payload] = best['sample_index']
-        details[payload] = {k: v for k, v in best.items()
-                            if k not in ('sample_index', 'original_sample_index')}
+        details[payload] = {key: value for key, value in best.items()
+                            if key not in ('sample_index', 'original_sample_index')}
     return selected, details
