@@ -23,7 +23,7 @@ model:
   hidden_dim: 128
   condition_hidden: 64
   fuel:
-    enabled: false  # Set true only when training K2 with TruckSim fuel labels.
+    enabled: true  # Set true only when training K2 with TruckSim fuel labels.
     engine_torque_map_path: highway_env/vehicle/parameters/maps/Engine_175kw_Diesel_3000RPM.csv
     fuel_rate_map_path: highway_env/vehicle/parameters/maps/FuelRate_175kw_Diesel_3000RPM.csv
     fuel_rpm_max: 2500.0
