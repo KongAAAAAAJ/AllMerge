@@ -1,0 +1,10 @@
+initial_speed_kmh: 25.0
+controller_update_dt_s: 0.1
+stages:
+  - {name: hold, acceleration_mps2: 0.0, front_steer_rad: 0.0, duration_s: 1.0}
+  - {name: accel_1, acceleration_mps2: 0.4, front_steer_rad: 0.0, duration_s: 2.0}
+  - {name: coast, acceleration_mps2: 0.0, front_steer_rad: 0.0, duration_s: 2.0}
+  - {name: brake_1, acceleration_mps2: -0.3, front_steer_rad: 0.0, duration_s: 2.0}
+  - {name: steer_left, acceleration_mps2: 0.0, front_steer_rad: 0.015, duration_s: 2.0}
+  - {name: steer_right, acceleration_mps2: 0.0, front_steer_rad: -0.015, duration_s: 2.0}
+  - {name: return, acceleration_mps2: 0.0, front_steer_rad: 0.0, duration_s: 1.0}

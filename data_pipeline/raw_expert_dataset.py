@@ -8,14 +8,17 @@ from torch.utils.data import Dataset
 from data_pipeline.expert_collection.trajectories import TRAJECTORY_SOURCES, expert_local_poses
 
 
+DEFAULT_DATASET_ROOT = Path("outputs/expert_dataset/expert_trucksim_dual_100k")
+RAW_DATASET_SCHEMA = "trace_expert_raw_k2_v3"
+
 def raw_episode_paths(root: Path, split: str):
-    """Shared immutable raw inventory and episode split for A0 and evaluation."""
-    if split not in ("train", "val", "test"):
-        raise ValueError("Raw split must be train, val, or test")
+    """Read the current dual-track TruckSim raw dataset and deterministic episode split."""
+    if split not in ("all", "train", "val", "test"):
+        raise ValueError("Raw split must be all, train, val, or test")
     manifest_path = root / 'reports/manifest.json'
     manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
-    if not manifest.get('complete') or manifest.get('schema_version') != 'trace_expert_raw_k2_v3':
-        raise ValueError('Expected a completed trace_expert_raw_k2_v3 dataset')
+    if not manifest.get('complete') or manifest.get('schema_version') != RAW_DATASET_SCHEMA:
+        raise ValueError(f'Expected a completed {RAW_DATASET_SCHEMA} dataset at {root}')
     if not np.isclose(float(manifest['trajectory']['dt_s']), 0.1):
         raise ValueError('Raw A0 controls require a 0.1 s observation grid')
     records = manifest['episode_files']
@@ -46,14 +49,19 @@ def raw_episode_paths(root: Path, split: str):
         counts[active[:len(paths)]] = 1
     indices = np.arange(len(paths))
     np.random.RandomState(int(manifest['split_seed'])).shuffle(indices)
-    offset = {"train": 0, "val": int(counts[0]), "test": int(counts[0] + counts[1])}[split]
-    count = int(counts[("train", "val", "test").index(split)])
-    selected = [paths[i] for i in indices[offset:offset+count]]
+    if split == 'all':
+        selected = paths
+    else:
+        offset = {"train": 0, "val": int(counts[0]), "test": int(counts[0] + counts[1])}[split]
+        count = int(counts[("train", "val", "test").index(split)])
+        selected = [paths[i] for i in indices[offset:offset+count]]
     if not selected:
         raise ValueError(f'Raw dataset has no {split} episodes')
     return selected, by_name, {
+        'dataset_schema_version': manifest['schema_version'],
+        'declared_platoon_size': manifest.get('platoon_size'),
         'source_manifest_sha256': hashlib.sha256(manifest_path.read_bytes()).hexdigest(),
-        'split_seed': int(manifest['split_seed']), 'split_ratios': ratios.tolist(),
+        'split': split, 'split_seed': int(manifest['split_seed']), 'split_ratios': ratios.tolist(),
         'selected_episode_files': [p.name for p in selected],
         **({'training_episode_files': [p.name for p in selected]} if split == 'train' else {}),
         'split_counts': dict(zip(('train', 'val', 'test'), counts.astype(int).tolist())),
@@ -72,8 +80,12 @@ class RawExpertDataset(Dataset):
     CONTEXT_KEYS = ('koopman_state_hist_si', 'koopman_control_hist_si', 'koopman_pose0_si',
                     'koopman_payload_kg', 'koopman_road_mu')
 
-    def __init__(self, root, split='test', max_samples=None, include_platoon_reference=False, trajectory_source='polynomial'):
-        self.shard_paths, records, self.split_manifest = raw_episode_paths(Path(root), split)
+    def __init__(self, root=DEFAULT_DATASET_ROOT, split='test', max_samples=None, include_platoon_reference=False, trajectory_source='polynomial'):
+        self.root = Path(root)
+        self.split = split
+        self.data_source = 'trucksim'
+        self.shard_paths, records, self.split_manifest = raw_episode_paths(self.root, split)
+        self.dataset_schema_version = self.split_manifest['dataset_schema_version']
         if trajectory_source not in TRAJECTORY_SOURCES:
             raise ValueError(f'Unknown trajectory_source: {trajectory_source}')
         self.trajectory_source = trajectory_source
@@ -133,6 +145,11 @@ class RawExpertDataset(Dataset):
             self._index.extend((file_index, row) for row in range(remaining))
             if max_samples is not None and len(self._index) >= max_samples:
                 break
+        declared_platoon_size = self.split_manifest.get('declared_platoon_size')
+        if declared_platoon_size is not None and self.platoon_size != int(declared_platoon_size):
+            raise ValueError(
+                f'Raw manifest platoon_size={declared_platoon_size} differs from episode shards={self.platoon_size}'
+            )
 
     def __len__(self):
         return len(self._index)
@@ -207,5 +224,7 @@ class RawExpertDataset(Dataset):
             if key in data:
                 targets[key] = tensor(key).float()
         metadata = {key: int(data[key][row]) for key in ('episode_index', 'frame_index', 'ego_index', 'seed') if key in data}
-        metadata.update(shard_path=str(self.shard_paths[file_index]), shard_sample_index=row)
+        metadata.update(data_source=self.data_source, dataset_split=self.split,
+                        dataset_schema_version=self.dataset_schema_version,
+                        shard_path=str(self.shard_paths[file_index]), shard_sample_index=row)
         return features, targets, metadata

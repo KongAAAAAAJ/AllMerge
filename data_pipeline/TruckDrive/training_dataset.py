@@ -7,6 +7,9 @@ from .dataset import TruckDriveExpertDataset
 
 
 class TruckDriveTrainingDataset(TruckDriveExpertDataset):
+    CONTEXT_KEYS = ('koopman_state_hist_si', 'koopman_control_hist_si', 'koopman_pose0_si',
+                    'koopman_payload_kg', 'koopman_road_mu')
+
     def __init__(self, root, control_root, split, max_samples=None, *, history_attitude, allow_smoke_split=False):
         super().__init__(root, split=split)
         if self.manifest['reference_point'] != 'cab_bbox_center':
@@ -71,7 +74,9 @@ class TruckDriveTrainingDataset(TruckDriveExpertDataset):
                        koopman_pose0_si=torch.zeros(3),koopman_payload_kg=torch.tensor(self.payload),
                        koopman_road_mu=torch.tensor(self.mu))
         # Preserve source validity masks; do not label nominal values as observations.
-        meta.update(data_source='truckdrive',reference_point='cab_bbox_center',history_attitude='nominal_zero',
+        meta.update(data_source='truckdrive',dataset_split=self.split,
+                    dataset_schema_version=self.dataset_schema_version,
+                    reference_point='cab_bbox_center',history_attitude='nominal_zero',
                     steering_source='reconstructed_previous_interval')
         if not all(torch.isfinite(x).all() for x in features.values()):
             raise ValueError(f'{meta["scene_id"]}: nonfinite model feature')

@@ -1,0 +1,25 @@
+{
+  "package_id": "TRACE_TruckDrive_Actuator_Calibration_Runtime_Correction_Installer_V2_20261205",
+  "installed_at_utc": "20261206T063645Z",
+  "backup_root": ".trace_backups\\TRACE_TruckDrive_Actuator_Calibration_Runtime_Correction_Installer_V2_20261205_20261206T063645Z",
+  "backed_up_files": 4,
+  "installed_files": [
+    "configs/calibration/truckdrive_actuator_open_loop.yaml",
+    "configs/calibration/truckdrive_closed_loop.yaml",
+    "configs/vehicles/truckdrive_calibration_v2.yaml",
+    "scripts/truckdrive_calibration/__init__.py",
+    "scripts/truckdrive_calibration/README.md",
+    "scripts/truckdrive_calibration/run.py",
+    "tests/test_truckdrive_actuator_calibration_v2.py",
+    "truckdrive_runtime/actuator_controller.py",
+    "truckdrive_runtime/backend.py",
+    "truckdrive_runtime/calibration.py",
+    "truckdrive_runtime/signal_adapter.py",
+    "truckdrive_runtime/vehicle_config.py"
+  ],
+  "notes": [
+    "The original configs/vehicles/truckdrive.yaml and legacy TruckSim interfaces are preserved.",
+    "The new workflow uses configs/vehicles/truckdrive_calibration_v2.yaml.",
+    "Actual TruckSim DLL integration must be validated on the Windows TruckSim host."
+  ]
+}

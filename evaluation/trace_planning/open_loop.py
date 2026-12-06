@@ -48,15 +48,67 @@ def _sync(device):
         torch.cuda.synchronize(device)
 
 
-def _preflight(ds, *, require_k2=True, strategy='a1'):
+def _preflight(ds, *, require_k2=True, vehicle_geometry_model='rigid'):
     if not len(ds):
-        raise ValueError('Raw evaluation split is empty')
+        raise ValueError('Open-loop evaluation split is empty')
     features, targets, _ = ds[0]
     missing = [key for key in ds.ROAD_KEYS if key not in features]
     if require_k2:
-        missing += [key for key in ds.CONTEXT_KEYS if key not in targets]
+        from highway_env.planner.diffusion.common.execution import K2_CONTEXT
+        missing += [key for key in K2_CONTEXT if key not in targets]
+    if vehicle_geometry_model == 'articulated':
+        missing += [key for key in ('ego_body_poses_initial', 'ego_body_dimensions',
+                                    'ego_articulation_angle') if key not in features]
     if missing:
-        raise KeyError(f'Raw evaluation input is missing fields: {missing}')
+        raise KeyError(f'Open-loop evaluation dataset is missing required fields: {missing}')
+    if vehicle_geometry_model == 'articulated':
+        if tuple(features['ego_body_poses_initial'].shape) != (2, 3):
+            raise ValueError('TruckDrive initial Cab/Trailer poses must have shape [2,3]')
+        if tuple(features['ego_body_dimensions'].shape) != (2, 2):
+            raise ValueError('TruckDrive Cab/Trailer dimensions must have shape [2,2]')
+
+
+def _build_evaluation_dataset(cfg, root, split, num_samples):
+    from data_pipeline.dataset_factory import build_expert_dataset
+    from highway_env.planner.diffusion.config.experiment import resolve_repo_file
+
+    training = cfg['training']
+    data_source = training.get('data_source', 'trucksim')
+    trajectory_source = training.get('trajectory_source', 'polynomial')
+    truckdrive_options = None
+    if data_source == 'truckdrive':
+        truckdrive_options = {
+            'control_root': resolve_repo_file(training['control_root']),
+            'history_attitude': training['history_attitude'],
+            'allow_smoke_split': bool(training.get('allow_smoke_split', False)),
+        }
+    dataset = build_expert_dataset(
+        root, split=split, max_samples=(int(num_samples) or None),
+        data_source=data_source, trajectory_source=trajectory_source,
+        truckdrive_options=truckdrive_options,
+    )
+    return dataset, data_source
+
+
+def _metadata_row(batch_metadata, index):
+    """Convert default-collated Dataset metadata to one portable sample row."""
+    row = {}
+    for key, values in batch_metadata.items():
+        if torch.is_tensor(values):
+            value = values[index].item()
+        elif isinstance(values, (list, tuple)):
+            value = values[index]
+        elif isinstance(values, np.ndarray):
+            value = values[index].item() if values[index].ndim == 0 else values[index].tolist()
+        else:
+            value = values
+        if isinstance(value, np.generic):
+            value = value.item()
+        row[key] = value
+    shard_path = row.pop('shard_path', None)
+    if shard_path is not None:
+        row['shard'] = Path(str(shard_path)).name
+    return row
 
 
 def _anchor_prediction(model, features, context):
@@ -136,7 +188,6 @@ def evaluate(*, checkpoint, config, dataset_root=None, split='val', num_samples=
              output_dir='G:/all_merge/outputs/evaluation/trace_open_loop',
              jtp_config='configs/projection/jtp.yaml', allow_kinematic=False,
              visualization_seed=0, figure_samples=8, chassis_stat_samples=64):
-    from data_pipeline.raw_expert_dataset import RawExpertDataset
     from highway_env.planner.diffusion.config.experiment import load_mode_yaml, resolve_repo_file
     from highway_env.planner.diffusion.training.control import load_control_checkpoint
     from highway_env.planner.diffusion.projection.config import load_jtp_config
@@ -173,9 +224,34 @@ def evaluate(*, checkpoint, config, dataset_root=None, split='val', num_samples=
         fuel = None
     model.to(dev).eval()
     root = resolve_repo_file(dataset_root or cfg['training']['dataset_root'])
-    ds = RawExpertDataset(root, split=split, max_samples=(int(num_samples) or None))
+    ds, data_source = _build_evaluation_dataset(cfg, root, split, num_samples)
+    checkpoint_data_source = payload.get('data_source', 'trucksim')
+    if checkpoint_data_source != data_source:
+        raise ValueError(
+            f'Checkpoint data_source={checkpoint_data_source!r} does not match evaluation config '
+            f'data_source={data_source!r}'
+        )
+    expected_platoon_size = int(cfg.get('platoon', {}).get('size', ds.platoon_size))
+    if int(ds.platoon_size) != expected_platoon_size:
+        raise ValueError(
+            f'Evaluation dataset platoon_size={ds.platoon_size} does not match config '
+            f'platoon.size={expected_platoon_size}'
+        )
+    saved_platoon_size = payload.get('platoon_size')
+    if saved_platoon_size is not None and int(saved_platoon_size) != int(ds.platoon_size):
+        raise ValueError('Checkpoint platoon_size does not match evaluation dataset')
+    expected_trajectory_source = cfg['training'].get('trajectory_source', 'polynomial')
+    saved_trajectory_source = payload.get('trajectory_source', 'polynomial')
+    if saved_trajectory_source != expected_trajectory_source:
+        raise ValueError('Checkpoint trajectory_source does not match evaluation config')
+    safety_config = (model.loss_config or {}).get('safety', {})
+    geometry_model = safety_config.get('vehicle_geometry', {}).get('model', 'rigid')
+    configured_geometry = cfg['losses'].get('safety', {}).get('vehicle_geometry', {'model': 'rigid'})
+    checkpoint_geometry = safety_config.get('vehicle_geometry', {'model': 'rigid'})
+    if configured_geometry != checkpoint_geometry:
+        raise ValueError('Checkpoint vehicle geometry differs from evaluation configuration')
     _preflight(ds, require_k2=(model.vehicle_model.kind == 'koopman_k2'),
-               strategy=model.anchors_config.get('strategy', 'dynamic'))
+               vehicle_geometry_model=geometry_model)
     loader = DataLoader(ds, batch_size=int(batch_size), shuffle=False,
                         num_workers=int(num_workers),
                         pin_memory=dev.type == 'cuda',
@@ -202,7 +278,6 @@ def evaluate(*, checkpoint, config, dataset_root=None, split='val', num_samples=
     for seed in steps:
         generator = torch.Generator(device=dev).manual_seed(seed)
         run_rows, global_idx, elapsed_times = [], 0, []
-        shard_metadata_cache = {}
         with torch.inference_mode():
             for features_cpu, targets_cpu, metadata_cpu in loader:
                 feats = {k: v.to(dev, non_blocking=True) for k,v in features_cpu.items()}
@@ -235,18 +310,9 @@ def evaluate(*, checkpoint, config, dataset_root=None, split='val', num_samples=
                 temporal_count += int(displacement.shape[0])
                 batch = int(truth.shape[0])
                 for j in range(batch):
-                    shard_id, shard_idx = ds._index[global_idx+j]
-                    if shard_id not in shard_metadata_cache:
-                        with np.load(ds.shard_paths[shard_id],allow_pickle=False) as part:
-                            shard_metadata_cache[shard_id] = {
-                                k: np.asarray(part[k]) for k in (
-                                    'episode_index','frame_index','ego_index','seed') if k in part.files}
-                    ids = shard_metadata_cache[shard_id]
                     row = {
-                        **{key:int(v[shard_idx]) for key,v in ids.items()},
+                        **_metadata_row(metadata_cpu, j),
                         'inference_seed':seed, 'sample_index':global_idx+j,
-                        'shard':ds.shard_paths[shard_id].name,
-                        'shard_sample_index':shard_idx,
                         'execution_model':model.vehicle_model.kind,
                         'selected_mode':int(metrics['selected_mode'][j].item()),
                         'inference_ms_per_sample_throughput':elapsed_ms/batch,
@@ -367,6 +433,10 @@ def evaluate(*, checkpoint, config, dataset_root=None, split='val', num_samples=
         'checkpoint_execution_config':payload.get('execution_config'),
         'checkpoint_anchors_config':payload.get('anchors_config'),
         'yaml':str(resolve_repo_file(config)), 'dataset':str(root),
+        'data_source':data_source,
+        'dataset_schema_version':getattr(ds, 'dataset_schema_version', None),
+        'dataset_split':split, 'dataset_platoon_size':int(ds.platoon_size),
+        'trajectory_source':cfg['training'].get('trajectory_source', 'polynomial'),
         'split':split,'samples_per_seed':len(ds),'seeds':steps,
         'jtp_enabled':False,
         'jtp_note':'Open-loop evaluation is NOMINAL K2: JTP requires synchronized geometric road inputs; test full TRACE in TruckSim closed loop.',
@@ -400,6 +470,7 @@ def evaluate(*, checkpoint, config, dataset_root=None, split='val', num_samples=
         '',f'- Checkpoint: `{cp}`',f'- Dataset: `{root}`',
         f'- Split: `{split}`',f'- Samples per inference seed: {len(ds)}',
         f'- Inference seeds: {steps}',
+        f'- Data source: `{data_source}`; schema: `{getattr(ds, "dataset_schema_version", "unknown")}`.',
         '- K2 predicts trajectories and chassis responses; no TruckSim is stepped.',
         '- JTP is disabled. These are not closed-loop success/collision/spacing metrics.',
         '- Paper minADE_K/minFDE_K use the 40-step **valid** candidate set.',
@@ -419,7 +490,7 @@ def main(argv=None):
     parser.add_argument('--checkpoint',required=True)
     parser.add_argument('--config',default='configs/train/diffusion.yaml')
     parser.add_argument('--dataset-root',default=None)
-    parser.add_argument('--split',choices=('all','train','val','test'),default='val')
+    parser.add_argument('--split',choices=('all','train','val','test','smoke'),default='val')
     parser.add_argument('--num-samples',type=int,default=0,help='0 = full split')
     parser.add_argument('--batch-size',type=int,default=8)
     parser.add_argument('--num-workers',type=int,default=0)
