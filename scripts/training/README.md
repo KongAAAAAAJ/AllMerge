@@ -1,3 +1,4 @@
+# Anchor Ablation训练：
 ## A1/A2 共享候选池缓存
 python scripts/data/build_anchor_candidate_cache.py ^
   --dataset-root G:/all_merge/outputs/expert_dataset/expert_trucksim_dual_100k ^
@@ -77,3 +78,15 @@ python scripts/training/run_diffusion.py ^
 --resume 恢复模型、优化器、轮次、历史最佳验证损失和早停计数。
 --max-epochs 是总轮次上限；第 8 轮 checkpoint 会从第 9 轮继续。
 
+
+
+
+# Fuel Ablation训练：
+## 训练K2：无燃油优化
+python scripts/training/run_diffusion.py --config configs/train/fuel_ablation/k2.yaml --device cuda
+
+## K2 + VT-CPFM：独立燃油模型
+python scripts/training/run_diffusion.py --config configs/train/fuel_ablation/k2_vt_cpfm.yaml --device cuda
+
+## K2-Fuel：主实验
+python scripts/training/run_diffusion.py --config configs/train/fuel_ablation/k2_fuel.yaml --device cuda

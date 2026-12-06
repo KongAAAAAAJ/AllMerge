@@ -37,7 +37,7 @@ edmd:
   ridge: 0.001
 
 training:
-  device: auto
+  device: cuda
   seed: 18  # 20
   epochs: 60
   batch_size: 64

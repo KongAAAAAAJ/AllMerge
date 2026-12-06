@@ -18,7 +18,7 @@ model:
     enabled: true
 
 执行：
-python highway_env/vehicle/koopman/scripts/run_training.py train --model K2 --device cuda --outputs G:/all_merge/outputs/koopman/checkpoints/v1_fuel
+python highway_env/vehicle/koopman/scripts/run_training.py train --model K2
 
 
 # 训练koopman k2模型，不包含fuel标签

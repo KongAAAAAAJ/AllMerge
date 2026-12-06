@@ -47,24 +47,7 @@ python evaluation/ablation/replot_jtp_stability.py ^
 
 # Ablation 3
 ## Fuel Ablation：K2-Fuel  /  K2 + VT-CPFM  /  K2
-
-三组方法使用同一 Anchor-Consistent 规划训练架构：
-
-- `K2_FUEL`：主实验，使用带原生燃油 Readout 的冻结 K2-Fuel 执行模型。
-- `K2_VT_CPFM`：独立燃油模型消融，使用普通冻结 K2 和 VT-CPFM 相对燃油目标。
-- `K2`：无燃油优化基线，使用与 `K2_VT_CPFM` 完全相同的普通 K2 Checkpoint。
-
-训练配置：
-python -m highway_env.planner.diffusion.training.control --config configs/train/fuel_ablation/k2.yaml
-python -m highway_env.planner.diffusion.training.control --config configs/train/fuel_ablation/k2_vt_cpfm.yaml
-python -m highway_env.planner.diffusion.training.control --config configs/train/fuel_ablation/k2_fuel.yaml
-
-
-all_merge\configs\koopman\experiment.yaml的`model.fuel.enabled` 必须为 `true`。普通 K2 Checkpoint 为
-`G:/all_merge/outputs/koopman/checkpoints/v0/k2/best.pt`。K2-Fuel 与普通 K2 应使用相同的数据划分和归一化统计；
-评估器会检查模型结构与归一化签名。三个规划模型使用相同数据、随机种子和 Anchor 配置。
-
-统一评估命令：
+三模型统一评估命令：
 python evaluation/ablation/run_fuel_aware.py ^
   --config configs/train/fuel_ablation/base.yaml ^
   --checkpoint K2=G:/all_merge/outputs/fuel_ablation/k2/best.pt ^
