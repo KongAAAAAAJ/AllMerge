@@ -23,6 +23,12 @@ control:
     safety:
       vehicle_length_m: 6.7
       vehicle_width_m: 2.8945
+      vehicle_geometry:
+        model: articulated
+        body_order: [cab, trailer]
+        cab_center_to_rear_axle_m: -4.336
+        fifth_wheel_ahead_of_rear_axle_m: 0.1
+        trailer_kingpin_to_axle_group_m: 11.0
     fuel:
       parameters:
         # Entire empty tractor + trailer mass. No silent inheritance of original vehicle coefficients.

@@ -18,6 +18,7 @@ from .safety_losses import (
     pairwise_vehicle_safety,
     road_boundary_safety_loss,
 )
+from .vehicle_geometry import resolve_ego_body_geometry
 from .fuel import FuelParameters, vt_cpfm_from_states
 from .progress import centerline_progress
 
@@ -140,6 +141,14 @@ def score_candidate_modes(
     safety = safety_config
     dimensions = flat_poses.new_tensor((float(safety["vehicle_length_m"]),
                                         float(safety["vehicle_width_m"]))).expand(batch * modes, 2)
+    geometry_features = {
+        key: _repeat_batch(features[key], modes)
+        for key in ("ego_body_poses_initial", "ego_body_dimensions", "ego_articulation_angle")
+        if key in features
+    }
+    ego_geometry_poses, ego_geometry_dimensions = resolve_ego_body_geometry(
+        flat_poses, dimensions, safety.get("vehicle_geometry"), geometry_features, dt=dt,
+    )
     zero = flat_poses.new_zeros(batch * modes)
 
     # All currently observed surrounding vehicles, including controlled
@@ -165,7 +174,7 @@ def score_candidate_modes(
         other_dims = _repeat_batch(other_dims, modes)
         other_valid = _repeat_batch(other_valid, modes)
         pair = pairwise_vehicle_safety(
-            flat_poses, dimensions, other_poses, other_dims, other_valid,
+            ego_geometry_poses, ego_geometry_dimensions, other_poses, other_dims, other_valid,
             dt=dt,
             collision_margin_m=float(safety["collision_margin_m"]),
             ttc_threshold_s=float(safety["ttc_threshold_s"]),
@@ -189,7 +198,7 @@ def score_candidate_modes(
         road_max_violation = zero
     else:
         road = road_boundary_safety_loss(
-            flat_poses, dimensions,
+            ego_geometry_poses, ego_geometry_dimensions,
             _repeat_batch(features["road_lane_geometry"], modes),
             _repeat_batch(features["road_lane_point_mask"], modes),
             _repeat_batch(features["road_lane_mask"], modes),

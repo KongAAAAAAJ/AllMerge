@@ -102,6 +102,9 @@ class PlannerTensorAdapter:
             if key in features:
                 result[key] = torch.as_tensor(features[key], device=self.device,
                     dtype=torch.bool if key.endswith('_mask') else torch.float32)
+        for key in ("ego_body_poses_initial", "ego_body_dimensions", "ego_articulation_angle"):
+            if key in features:
+                result[key] = torch.as_tensor(features[key], device=self.device, dtype=torch.float32)
         from data_pipeline.raw_expert_dataset import RawExpertDataset
         for key in RawExpertDataset.ROAD_KEYS:
             if key in features:

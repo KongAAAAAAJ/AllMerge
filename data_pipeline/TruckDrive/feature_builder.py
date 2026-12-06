@@ -1,6 +1,6 @@
 """Convert observed tracks and lane graph to TRACE's existing tensor contract."""
 import numpy as np
-from .geometry import arc, interpolate, local_point, local_vector, project, wrap
+from .geometry import arc, interpolate, local_point, local_poses, local_vector, project, wrap
 from .lane_map import lane_match, connected
 
 
@@ -103,10 +103,18 @@ def build_features(pose, motion, future, lanes, tracks, t, cfg):
         if gap>5. or budget<length-s+gap: truncated=True; break
         seen.add(key); budget-=length-s+gap; key=nxt; s=0.
     target_point=local_point(interpolate(lanes[key].center,min(s+budget,arc(lanes[key].center)[-1])),pose)
+    body_indices=tracks['ego_body_indices'][t]
+    if (body_indices < 0).any(): raise RejectedWindow('missing_ego_body')
+    ego_bodies=tracks['track_states'][t,body_indices]
+    ego_body_poses=local_poses(ego_bodies[:,:3],pose).astype(np.float32)
+    ego_body_dimensions=ego_bodies[:,7:9].astype(np.float32)
+    ego_articulation_angle=np.float32(wrap(ego_body_poses[0,2]-ego_body_poses[1,2]))
     features=dict(ego_state=ego,agent_states=states,agent_valid_mask=mask,map_polylines=mp,map_valid_mask=mm,
                   target_point=target_point.astype(np.float32),target_lane_polyline=target_poly,
                   road_lane_geometry=geom,road_lane_point_mask=pm,road_lane_mask=lm,road_lane_meta=meta,road_lane_connections=conn,
-                  road_current_lane_slot=np.int64(cur_slot),road_target_lane_slot=np.int64(tar_slot))
+                  road_current_lane_slot=np.int64(cur_slot),road_target_lane_slot=np.int64(tar_slot),
+                  ego_body_poses_initial=ego_body_poses,ego_body_dimensions=ego_body_dimensions,
+                  ego_articulation_angle=ego_articulation_angle)
     quality=dict(ego_state_observed_mask=observed,ego_state_estimated_mask=estimated,agent_track_slots=slots,
                  road_lane_degraded=degraded,road_lane_ids=ids,road_lane_line_types=types,road_lane_directed_connections=directed,
                  road_lane_lateral_roles=lateral,road_current_forward_m=np.float32(lane_ranges[cur][2]),

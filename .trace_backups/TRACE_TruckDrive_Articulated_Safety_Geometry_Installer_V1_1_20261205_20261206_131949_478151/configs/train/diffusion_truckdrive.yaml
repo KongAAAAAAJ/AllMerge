@@ -1,0 +1,39 @@
+# Same planner and loss; independent real-data branch. Fill calibrated fuel values and K2 path before training.
+extends: diffusion.yaml
+platoon:
+  size: 1
+control:
+  anchors:
+    a1_config: configs/anchors/a1_truckdrive.yaml
+  dynamics:
+    wheelbase_m: 6.35
+  training:
+    data_source: truckdrive
+    trajectory_source: observed_cab
+    dataset_root: G:/all_merge/outputs/expert_dataset/expert_truckdrive_v2
+    control_root: G:/all_merge/outputs/expert_dataset/expert_truckdrive_control_v2
+    output_dir: G:/all_merge/outputs/diffusion/truckdrive/A1
+    history_attitude: nominal_zero
+    allow_smoke_split: false
+  execution:
+    checkpoint: G:/all_merge/outputs/koopman/truckdrive/k2/best.pt
+    vehicle_id: truckdrive
+    reference_point: cab_bbox_center
+  losses:
+    safety:
+      vehicle_length_m: 6.7
+      vehicle_width_m: 2.8945
+    fuel:
+      parameters:
+        # Entire empty tractor + trailer mass. No silent inheritance of original vehicle coefficients.
+        empty_mass_kg: null
+        rolling_resistance: null
+        drag_coefficient: null
+        frontal_area_m2: null
+        drivetrain_efficiency: null
+        alpha0: null
+        alpha1: null
+        alpha2: null
+runtime:
+  checkpoint:
+    control: G:/all_merge/outputs/diffusion/truckdrive/A1/best.pt

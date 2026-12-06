@@ -33,6 +33,7 @@ from highway_env.planner.diffusion.common.safety_losses import (
     pairwise_vehicle_safety,
     road_boundary_safety_loss,
 )
+from highway_env.planner.diffusion.common.vehicle_geometry import resolve_ego_body_geometry
 
 
 @dataclass
@@ -224,6 +225,7 @@ class ControlDiffusionPlanner(nn.Module):
         for key in (
             'road_lane_geometry', 'road_lane_point_mask', 'road_lane_mask',
             'road_lane_connections', 'road_current_lane_slot', 'road_target_lane_slot',
+            'ego_body_poses_initial', 'ego_body_dimensions', 'ego_articulation_angle',
         ):
             if key in features and key not in prepared:
                 prepared[key] = features[key]
@@ -466,9 +468,18 @@ class ControlDiffusionPlanner(nn.Module):
             ego_dimensions = ego_poses.new_tensor(
                 [float(safety['vehicle_length_m']), float(safety['vehicle_width_m'])]
             ).expand(count, 2)
+            geometry_features = {
+                key: features[key].index_select(0, batch_indices)
+                for key in ('ego_body_poses_initial', 'ego_body_dimensions', 'ego_articulation_angle')
+                if key in features
+            }
+            ego_geometry_poses, ego_geometry_dimensions = resolve_ego_body_geometry(
+                ego_poses, ego_dimensions, safety.get('vehicle_geometry'),
+                geometry_features, dt=self.ctrl_cfg.dt,
+            )
 
             bg_stats = pairwise_vehicle_safety(
-                ego_poses, ego_dimensions,
+                ego_geometry_poses, ego_geometry_dimensions,
                 background_poses.index_select(0, batch_indices),
                 background_dimensions.index_select(0, batch_indices),
                 background_valid.index_select(0, batch_indices),
@@ -493,7 +504,7 @@ class ControlDiffusionPlanner(nn.Module):
                 accum['intertruck_min_gap_m'] = accum['intertruck_min_gap_m'] + platoon_stats['min_gap'] * count
             take = lambda key: road_safety_features[key].index_select(0, batch_indices)
             road_stats = road_boundary_safety_loss(
-                ego_poses, ego_dimensions,
+                ego_geometry_poses, ego_geometry_dimensions,
                 take('road_lane_geometry'), take('road_lane_point_mask'),
                 take('road_lane_mask'), take('road_lane_connections'),
                 take('road_current_lane_slot'), take('road_target_lane_slot'),
@@ -584,6 +595,15 @@ class ControlDiffusionPlanner(nn.Module):
         ego_dimensions = selected_poses.new_tensor(
             [float(safety['vehicle_length_m']), float(safety['vehicle_width_m'])]
         ).expand(batch, 2)
+        geometry_features = {
+            key: features[key]
+            for key in ('ego_body_poses_initial', 'ego_body_dimensions', 'ego_articulation_angle')
+            if key in features
+        }
+        ego_geometry_poses, ego_geometry_dimensions = resolve_ego_body_geometry(
+            selected_poses, ego_dimensions, safety.get('vehicle_geometry'),
+            geometry_features, dt=cfg.dt,
+        )
 
         background_poses, background_dimensions, background_valid = background_constant_velocity_poses(
             features['agent_states'], features['agent_valid_mask'], features['ego_state'],
@@ -598,7 +618,7 @@ class ControlDiffusionPlanner(nn.Module):
             'ttc_distance_scale_m': float(safety['ttc_distance_scale_m']),
         }
         background_stats = pairwise_vehicle_safety(
-            selected_poses, ego_dimensions,
+            ego_geometry_poses, ego_geometry_dimensions,
             background_poses, background_dimensions, background_valid,
             **collision_args,
         )
@@ -629,7 +649,7 @@ class ControlDiffusionPlanner(nn.Module):
             intertruck_min_gap = selected_poses.new_zeros(())
 
         road_stats = road_boundary_safety_loss(
-            selected_poses, ego_dimensions,
+            ego_geometry_poses, ego_geometry_dimensions,
             road_safety_features['road_lane_geometry'],
             road_safety_features['road_lane_point_mask'],
             road_safety_features['road_lane_mask'],

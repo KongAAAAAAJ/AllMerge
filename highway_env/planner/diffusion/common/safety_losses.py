@@ -126,6 +126,91 @@ def _obb_pairwise_geometry(
     return signed_gap, ttc_axis_margin
 
 
+def _pairwise_vehicle_safety_multi_body(
+    ego_body_poses: torch.Tensor,
+    ego_body_dimensions: torch.Tensor,
+    other_poses: torch.Tensor,
+    other_dimensions: torch.Tensor,
+    other_valid_mask: torch.Tensor,
+    *,
+    dt: float,
+    collision_margin_m: float,
+    ttc_threshold_s: float,
+    softplus_temperature_m: float,
+    collision_distance_scale_m: float,
+    ttc_distance_scale_m: float,
+):
+    """Evaluate the unchanged pairwise safety objective over all ego bodies."""
+    batch, body_count, steps = ego_body_poses.shape[:3]
+    body_gaps = []
+    body_closing = []
+    body_axis_gaps = []
+    for body in range(body_count):
+        gap, (closing, axis_gaps) = _obb_pairwise_geometry(
+            ego_body_poses[:, body], ego_body_dimensions[:, body],
+            other_poses, other_dimensions, dt,
+        )
+        body_gaps.append(gap)
+        body_closing.append(closing)
+        body_axis_gaps.append(axis_gaps)
+
+    signed_gap = torch.stack(body_gaps, dim=1)       # [B,K,A,T]
+    closing_speed = torch.stack(body_closing, dim=1) # [B,K,A,T,4]
+    axis_gaps = torch.stack(body_axis_gaps, dim=1)   # [B,K,A,T,4]
+    valid = other_valid_mask.bool()
+    has_other = valid.any(dim=1)
+    valid_pair_time = valid[:, None, :, None]
+
+    collision_violation = float(collision_margin_m) - signed_gap
+    collision_violation = collision_violation.masked_fill(~valid_pair_time, -torch.inf)
+    worst_collision_per_time = collision_violation.amax(dim=(1, 2))
+    worst_collision_per_time = torch.where(
+        has_other[:, None], worst_collision_per_time,
+        torch.zeros_like(worst_collision_per_time),
+    )
+    collision_hinge = _smooth_hinge(worst_collision_per_time, softplus_temperature_m)
+    collision_loss_per_sample = (collision_hinge / collision_distance_scale_m).square().mean(dim=1)
+    collision_loss = collision_loss_per_sample.mean()
+
+    ttc_axis_violation = (
+        float(ttc_threshold_s) * closing_speed
+        - (axis_gaps - float(collision_margin_m))
+    )
+    pair_ttc_violation = ttc_axis_violation.amin(dim=-1)
+    pair_ttc_violation = pair_ttc_violation.masked_fill(~valid_pair_time, -torch.inf)
+    worst_ttc_per_time = pair_ttc_violation.amax(dim=(1, 2))
+    worst_ttc_per_time = torch.where(
+        has_other[:, None], worst_ttc_per_time, torch.zeros_like(worst_ttc_per_time)
+    )
+    ttc_hinge = _smooth_hinge(worst_ttc_per_time, softplus_temperature_m)
+    ttc_loss_per_sample = (ttc_hinge / ttc_distance_scale_m).square().mean(dim=1)
+    ttc_loss = ttc_loss_per_sample.mean()
+
+    sample_collision = ((signed_gap < 0.0) & valid_pair_time).any(dim=(1, 2, 3))
+    sample_margin_violation = (
+        (signed_gap < float(collision_margin_m)) & valid_pair_time
+    ).any(dim=(1, 2, 3))
+    sample_ttc_violation = ((pair_ttc_violation > 0.0) & valid_pair_time).any(dim=(1, 2, 3))
+    valid_gaps = signed_gap.masked_fill(~valid_pair_time, torch.inf)
+    sample_min_gap = valid_gaps.amin(dim=(1, 2, 3))
+    min_gap = sample_min_gap[has_other].mean() if has_other.any() else ego_body_poses.new_zeros(())
+
+    return {
+        'collision_loss': collision_loss,
+        'ttc_loss': ttc_loss,
+        'collision_loss_per_sample': collision_loss_per_sample,
+        'ttc_loss_per_sample': ttc_loss_per_sample,
+        'collision_rate': sample_collision.float().mean(),
+        'collision_rate_per_sample': sample_collision.float(),
+        'collision_margin_violation_rate': sample_margin_violation.float().mean(),
+        'margin_violation_per_sample': sample_margin_violation,
+        'ttc_violation_rate': sample_ttc_violation.float().mean(),
+        'ttc_violation_per_sample': sample_ttc_violation,
+        'min_gap': min_gap,
+        'min_gap_per_sample': sample_min_gap,
+    }
+
+
 def pairwise_vehicle_safety(
     ego_poses: torch.Tensor,
     ego_dimensions: torch.Tensor,
@@ -140,7 +225,21 @@ def pairwise_vehicle_safety(
     collision_distance_scale_m: float,
     ttc_distance_scale_m: float,
 ):
-    """OBB collision and TTC losses for one ego against reference vehicles."""
+    """OBB collision and TTC losses for one ego against reference vehicles.
+
+    A rigid vehicle uses [B,T,3]/[B,2]. An articulated vehicle uses
+    [B,K,T,3]/[B,K,2], with the same collision and TTC equations aggregated
+    over all ego bodies at each prediction time.
+    """
+    if ego_poses.ndim == 4:
+        return _pairwise_vehicle_safety_multi_body(
+            ego_poses, ego_dimensions, other_poses, other_dimensions,
+            other_valid_mask, dt=dt, collision_margin_m=collision_margin_m,
+            ttc_threshold_s=ttc_threshold_s,
+            softplus_temperature_m=softplus_temperature_m,
+            collision_distance_scale_m=collision_distance_scale_m,
+            ttc_distance_scale_m=ttc_distance_scale_m,
+        )
     batch, agents, steps = other_poses.shape[:3]
     signed_gap, (closing_speed, axis_gaps) = _obb_pairwise_geometry(
         ego_poses, ego_dimensions, other_poses, other_dimensions, dt
@@ -254,7 +353,7 @@ def _vehicle_footprint_samples(poses: torch.Tensor, dimensions: torch.Tensor):
     )
 
 
-def road_boundary_safety_loss(
+def _road_boundary_footprint_violation(
     ego_poses: torch.Tensor,
     ego_dimensions: torch.Tensor,
     road_lane_geometry: torch.Tensor,
@@ -263,15 +362,8 @@ def road_boundary_safety_loss(
     road_lane_connections: torch.Tensor,
     road_current_lane_slot: torch.Tensor,
     road_target_lane_slot: torch.Tensor,
-    *,
-    softplus_temperature_m: float,
-    distance_scale_m: float,
 ):
-    """Penalize rectangular footprint points outside the connected drivable-road union.
-
-    Internal lane boundaries are excluded: each footprint point may lie in any
-    lane corridor connected to the current or target lane.
-    """
+    """Return the maximum footprint-point violation for each time step."""
     batch, steps = ego_poses.shape[:2]
     lane_valid = _connected_drivable_lanes(
         road_lane_mask, road_lane_connections,
@@ -351,7 +443,46 @@ def road_boundary_safety_loss(
     )
     violation = lateral_distance - width * 0.5
     violation = violation.masked_fill(~valid_selected[:, :, None, :, :], torch.inf)
-    footprint_violation = violation.amin(dim=(-1, -2)).amax(dim=-1)
+    return violation.amin(dim=(-1, -2)).amax(dim=-1)
+
+
+def road_boundary_safety_loss(
+    ego_poses: torch.Tensor,
+    ego_dimensions: torch.Tensor,
+    road_lane_geometry: torch.Tensor,
+    road_lane_point_mask: torch.Tensor,
+    road_lane_mask: torch.Tensor,
+    road_lane_connections: torch.Tensor,
+    road_current_lane_slot: torch.Tensor,
+    road_target_lane_slot: torch.Tensor,
+    *,
+    softplus_temperature_m: float,
+    distance_scale_m: float,
+):
+    """Penalize ego body footprints outside the connected drivable-road union.
+
+    Rigid vehicles use the original [B,T,3] path. Articulated vehicles pass
+    [B,K,T,3] body poses and [B,K,2] dimensions; the maximum body violation at
+    each time is fed to the unchanged road-boundary objective.
+    """
+    if ego_poses.ndim == 3:
+        footprint_violation = _road_boundary_footprint_violation(
+            ego_poses, ego_dimensions, road_lane_geometry, road_lane_point_mask,
+            road_lane_mask, road_lane_connections, road_current_lane_slot,
+            road_target_lane_slot,
+        )
+    elif ego_poses.ndim == 4:
+        batch, body_count = ego_poses.shape[:2]
+        body_violations = []
+        for body in range(body_count):
+            body_violations.append(_road_boundary_footprint_violation(
+                ego_poses[:, body], ego_dimensions[:, body], road_lane_geometry,
+                road_lane_point_mask, road_lane_mask, road_lane_connections,
+                road_current_lane_slot, road_target_lane_slot,
+            ))
+        footprint_violation = torch.stack(body_violations, dim=1).amax(dim=1)
+    else:
+        raise ValueError("ego_poses must be [B,T,3] or [B,K,T,3]")
 
     road_hinge = _smooth_hinge(footprint_violation, softplus_temperature_m)
     loss_per_sample = (road_hinge / distance_scale_m).square().mean(dim=1)

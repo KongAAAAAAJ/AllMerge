@@ -46,6 +46,12 @@ class TruckDriveExpertDataset(Dataset):
             return a.bool() if a.dtype==torch.bool else a.long() if not a.is_floating_point() else a.float()
         features={k:tensor(k) for k in (*self.FEATURE_KEYS,*self.ROAD_KEYS)}
         targets={k:tensor(k) for k in self.TARGET_KEYS}
+        # Current articulated geometry is a present-time observation used by
+        # the shared safety-geometry interface. Future body annotations remain
+        # targets and are never exposed to prediction-time safety evaluation.
+        features['ego_body_poses_initial'] = targets['ego_body_poses_hist'][-1]
+        features['ego_body_dimensions'] = targets['ego_body_dimensions']
+        features['ego_articulation_angle'] = targets['ego_articulation_hist'][-1]
         meta={k:data[k][row].item() for k in self.META_KEYS}
         meta.update(scene_id=self.shard_paths[file_i].stem,shard_path=str(self.shard_paths[file_i]),shard_sample_index=row)
         return features,targets,meta
