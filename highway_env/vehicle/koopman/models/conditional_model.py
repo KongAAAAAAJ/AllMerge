@@ -9,7 +9,7 @@ from __future__ import annotations
 import torch
 from torch import nn
 from torch.nn import functional as F
-from highway_env.vehicle.koopman.models.base_model import NeuralKoopmanK0, rollout_pose
+from highway_env.vehicle.koopman.models.base_model import NeuralKoopmanK0, rollout_pose, rollout_trailer_pose
 from highway_env.vehicle.koopman.models.fuel_readout import BilinearMapReadout
 
 VARIANTS={'K1-P':(0,), 'K1-F':(1,), 'K2':(0,1)}
@@ -106,10 +106,15 @@ class ConditionalKoopman(NeuralKoopmanK0):
             'cumulative_fuel_kg':torch.cumsum(fuel_mass,dim=-1),
         }
 
-    def predict_all(self,state_hist,control_hist,future_controls,initial_pose=None,dt=0.1,conditions=None):
+    def predict_all(self,state_hist,control_hist,future_controls,initial_pose=None,initial_trailer_pose=None,dt=0.1,conditions=None):
         states,latent=self.forward(state_hist,control_hist,future_controls,conditions)
         result={'states':states,'ltr':self.decode_ltr(latent,conditions),'latent':latent}
-        if initial_pose is not None:result['pose']=rollout_pose(states,initial_pose,dt)
+        if initial_pose is not None:
+            result['pose'] = rollout_pose(states, initial_pose, dt)
+        if self.state_dim == 11 and initial_trailer_pose is not None:
+            result['trailer_pose'] = rollout_trailer_pose(states, initial_trailer_pose, dt)
+        elif self.state_dim == 11 and initial_pose is not None:
+            raise ValueError('K2-CabTrailer requires initial_trailer_pose for Trailer pose rollout')
         result.update(self.predict_fuel(latent,future_controls,dt))
         return result
 

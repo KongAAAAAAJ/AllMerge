@@ -1,0 +1,6 @@
+# TruckDrive diffusion training/evaluation with the fuel-enabled Cab/Trailer K2.
+extends: diffusion_truckdrive.yaml
+
+control:
+  execution:
+    checkpoint: G:/all_merge/outputs/koopman/truckdrive_fuel_k2_cabtrailer_v2/k2/best.pt

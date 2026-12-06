@@ -78,33 +78,46 @@ def future_states(times,xy,yaw,causal,i,H,window):
 
 def reconstruct(data,cfg):
     vcfg=cfg['vehicle']; c=cfg['reconstruction']; L=float(vcfg['wheelbase_m']); dt=.1; H=40
-    t=np.asarray(data['box_time'],float); cab=data['cab_pose_world']; yaw=cab[:,2]
+    t=np.asarray(data['pose_time'],float); cab=data['cab_pose_world']; yaw=cab[:,2]
+    if len(t) != len(cab) or np.any(np.diff(t) <= 0):
+        raise ValueError('P1 multi-rate contract requires Cab states on the monotonic 10 Hz Pose timeline')
     offset=float(vcfg['cab_center_to_rear_axle_m']); rear=nominal_rear(cab,offset)
     causal=causal_velocity(t,rear,int(c['causal_window']))
-    causal_state=speed_heading(causal,yaw)
+    causal_yaw=np.asarray(data['cab_pose_causal_world'],dtype=np.float64)[:,2]
+    if len(causal_yaw) != len(t):
+        raise ValueError('P1 causal Cab yaw must align with the Pose master timeline')
+    causal_state=speed_heading(causal,causal_yaw)
     u_hist_all,hist_valid=invert(causal_state,t,L,c['min_speed_mps'])
     rows=[]
     for row,i in enumerate(data['frame_index']):
         i=int(i); hist=np.arange(i-4,i+1); fut=np.arange(i,i+H+1)
         fs=future_states(t,rear,yaw,causal,i,H,int(c['future_window']))
+        # Current yaw is causal; only future target states may use interpolated annotations.
+        fs[0,1]=causal_yaw[i]
         u,valid=invert(fs,t[fut],L,c['min_speed_mps'])
         limits=np.array([c['max_accel_mps2'],c['max_steer_rad']]); valid &= (abs(u)<=limits).all(axis=1)
         hu=u_hist_all[hist[:-1]]; hv=hist_valid[hist[:-1]] & (abs(hu)<=limits).all(axis=1)
-        origin=cab[i]
-        hp=local_poses(cab[hist],origin); fp=local_poses(cab[fut],origin)
-        # P1/P2 must agree on the full SE(2) frame and all expert poses.
-        np.testing.assert_allclose(origin,data['pose0_world'][row],atol=1e-8,rtol=0)
-        np.testing.assert_allclose(hp,data['ego_pose_history'][row],atol=2e-5,rtol=0)
-        np.testing.assert_allclose(fp,data['trajectory_poses'][row],atol=2e-5,rtol=0)
+        # P1 stores causal history/current reference and interpolated future targets.
+        # Reuse the exact P1 frame to avoid changing the P1/P2 alignment contract.
+        origin=np.asarray(data['pose0_world'][row],dtype=np.float64)
+        hp=np.asarray(data['ego_pose_history'][row],dtype=np.float64)
+        fp=np.asarray(data['trajectory_poses'][row],dtype=np.float64)
+        if origin.shape != (3,) or hp.shape != (5,3) or fp.shape != (41,3):
+            raise ValueError('P1 multi-rate window has invalid pose tensor shapes')
         pred=np.full_like(fp,np.nan); speeds=np.full(H+1,np.nan)
         if valid.all():
             pred,speeds=rollout(u,fs[0,0],dt,L)
             pred[:,:2]+=np.array([offset,0.])-offset*direction(pred[:,2])
         err=np.linalg.norm(pred[:,:2]-fp[:,:2],axis=1)
+        native_mask=np.asarray(data['trajectory_observed_mask'][row],dtype=bool)
+        eval_mask=native_mask.copy(); eval_mask[0]=False
+        native_errors=err[eval_mask]
+        native_last=int(np.flatnonzero(native_mask)[-1])
         rows.append(dict(frame_index=i,sync_key=data['sync_key'][row],pose0_world=origin,
             ego_pose_history=hp,trajectory_poses=fp,kinematic_history_speed=causal_state[hist,0],kinematic_future_speed=fs[:,0],
             reconstructed_control_hist=hu,reconstructed_expert_controls=u,control_history_valid_mask=hv,control_future_valid_mask=valid,
-            forward_trajectory_poses=pred,forward_speed=speeds,forward_ade_m=np.mean(err[1:]),forward_fde_m=err[-1],
+            forward_trajectory_poses=pred,forward_speed=speeds,forward_native_observation_mask=native_mask,
+            forward_ade_m=float(np.mean(native_errors)) if native_errors.size else np.nan,forward_fde_m=float(err[native_last]),
             history_complete=hv.all(),future_complete=valid.all(),training_ready=False))
     out={k:np.stack([r[k] for r in rows]) for k in rows[0]}
     out.update(nominal_payload_kg=np.float32(vcfg['nominal_payload_kg']),nominal_road_mu=np.float32(vcfg['nominal_road_mu']),
@@ -147,6 +160,8 @@ def run(root,output,cfg):
     root=Path(root); output=Path(output)
     if root.resolve()==output.resolve(): raise ValueError('P2 output must differ from P1 dataset')
     manifest=json.loads((root/'reports/manifest.json').read_text(encoding='utf-8'))
+    if manifest.get('timeline_policy') != 'pose_10hz_box_5hz_lane_1hz_causal_v1':
+        raise ValueError('P1 must be regenerated with the multi-rate Pose-master timeline installer')
     if manifest['schema_version']!=SCHEMA or manifest['reference_point']!='cab_bbox_center' or manifest['platoon_size']!=1 or not manifest['complete']: raise ValueError('Cab-center P1 schema v2 required; regenerate with preprocess_truckdrive')
     if manifest['trajectory']['dt_s']!=.1 or manifest['trajectory']['history_steps']!=5 or manifest['trajectory']['horizon_steps']!=40: raise ValueError('expected 5/40 at 10 Hz')
     if (output/'manifest.json').exists(): raise ValueError('choose a new P2 output directory')
@@ -158,7 +173,7 @@ def run(root,output,cfg):
         if cfg['reconstruction']['visualize']:
             path=output/'diagnostics'/record['scene_id']; path.mkdir(parents=True,exist_ok=True); visualize(out,path)
     (output/'quality_report.json').write_text(json.dumps(reports,indent=2),encoding='utf-8')
-    (output/'manifest.json').write_text(json.dumps(dict(schema_version='trace_truckdrive_control_v2',source_dataset=str(root.resolve()),splits=manifest['splits'],scene_files=manifest['scene_files'],config=cfg,training_ready=False,control_semantics='kinematic equivalent, not actuator command',reference_point='cab_bbox_center',internal_kinematic_reference='nominal rear axle',future_controls='offline consistency diagnostics only'),indent=2),encoding='utf-8')
+    (output/'manifest.json').write_text(json.dumps(dict(schema_version='trace_truckdrive_control_v2',source_dataset=str(root.resolve()),splits=manifest['splits'],scene_files=manifest['scene_files'],config=cfg,timeline_policy=manifest['timeline_policy'],training_ready=False,control_semantics='kinematic equivalent, not actuator command',reference_point='cab_bbox_center',internal_kinematic_reference='nominal rear axle',future_controls='offline consistency diagnostics only'),indent=2),encoding='utf-8')
     return reports
 
 

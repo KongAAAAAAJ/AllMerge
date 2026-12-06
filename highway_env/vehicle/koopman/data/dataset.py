@@ -20,7 +20,8 @@ from torch.utils.data import Dataset
 class Episode:
     def __init__(self, path, states, controls, poses, time_s, info, ltr=None,
                  engine_rpm=None, throttle=None, engine_torque=None,
-                 fuel_rate=None, fuel_mass=None):
+                 fuel_rate=None, fuel_mass=None, trailer_poses=None,
+                 ltr_cab=None, ltr_trailer=None):
         self.path = Path(path)
         self.states = states
         self.controls = controls
@@ -33,6 +34,9 @@ class Episode:
         self.engine_torque = None if engine_torque is None else np.asarray(engine_torque, dtype=np.float32)
         self.fuel_rate = None if fuel_rate is None else np.asarray(fuel_rate, dtype=np.float32)
         self.fuel_mass = None if fuel_mass is None else np.asarray(fuel_mass, dtype=np.float32)
+        self.trailer_poses = None if trailer_poses is None else np.asarray(trailer_poses, dtype=np.float32)
+        self.ltr_cab = None if ltr_cab is None else np.asarray(ltr_cab, dtype=np.float32)
+        self.ltr_trailer = None if ltr_trailer is None else np.asarray(ltr_trailer, dtype=np.float32)
 
     @property
     def id(self):
@@ -40,7 +44,7 @@ class Episode:
 
 
 def discover_episodes(roots, project_root, require_accepted=True, expected_dt=0.1,
-                      strict=False, require_fuel=False):
+                      strict=False, require_fuel=False, state_dim=5):
     """Snapshot completed files; skip staging/incomplete/invalid artifacts."""
     paths = {}
     for root in roots:
@@ -73,7 +77,12 @@ def discover_episodes(roots, project_root, require_accepted=True, expected_dt=0.
                 if 'ltr10' not in npz:
                     raise ValueError('Missing TruckSim LTR label ltr10; paper K0 requires LTR supervision')
                 ltr = np.asarray(npz['ltr10'], dtype=np.float32)
+                trailer_poses = (np.asarray(npz['trailer_pose10_si'], dtype=np.float32)
+                                 if 'trailer_pose10_si' in npz else None)
+                ltr_cab = np.asarray(npz['ltr_cab10'], dtype=np.float32) if 'ltr_cab10' in npz else None
+                ltr_trailer = np.asarray(npz['ltr_trailer10'], dtype=np.float32) if 'ltr_trailer10' in npz else None
                 info = {k: npz[k].item() for k in ('model_id','payload_kg','road_mu','vx_init_kmh') if k in npz}
+                info['reference_point'] = str(npz['reference_point'].item()) if 'reference_point' in npz else None
                 info['excitation_sha256'] = str(npz['excitation_sha256'].item()) if 'excitation_sha256' in npz else None
                 fuel_names = ('engine_rpm10', 'throttle10', 'engine_torque_nm10',
                               'fuel_rate_kgps10', 'fuel_mass_kg10')
@@ -88,8 +97,17 @@ def discover_episodes(roots, project_root, require_accepted=True, expected_dt=0.
                     fuel_mass = np.asarray(npz['fuel_mass_kg10'], dtype=np.float32)
                 else:
                     engine_rpm = throttle = engine_torque = fuel_rate = fuel_mass = None
-            if states.ndim != 2 or states.shape != (len(ts),5): raise ValueError('state shape')
+            if states.ndim != 2 or states.shape != (len(ts),int(state_dim)):
+                raise ValueError(f'state shape; expected [T,{int(state_dim)}]')
             if poses.shape != (len(ts),3): raise ValueError('pose shape')
+            if int(state_dim) == 11 and trailer_poses is None:
+                raise ValueError('K2-CabTrailer requires trailer_pose10_si')
+            if trailer_poses is not None and (trailer_poses.shape != (len(ts),3) or not np.isfinite(trailer_poses).all()):
+                raise ValueError('trailer pose shape/content')
+            if int(state_dim) == 11 and info['reference_point'] != 'trucksim_sprung_mass_origin':
+                raise ValueError('K2-CabTrailer data must use trucksim_sprung_mass_origin')
+            if ltr_cab is not None and ltr_cab.shape != (len(ts),): raise ValueError('Cab LTR shape')
+            if ltr_trailer is not None and ltr_trailer.shape != (len(ts),): raise ValueError('Trailer LTR shape')
             if ltr.shape != (len(ts),): raise ValueError('ltr shape')
             if not np.isfinite(ltr).any(): raise ValueError('No valid LTR samples for supervised K0')
             if controls.shape != (len(ts)-1,2): raise ValueError('control alignment')
@@ -108,7 +126,8 @@ def discover_episodes(roots, project_root, require_accepted=True, expected_dt=0.
             episodes.append(Episode(file.resolve(), states, controls, poses, ts, info, ltr=ltr,
                                     engine_rpm=engine_rpm, throttle=throttle,
                                     engine_torque=engine_torque, fuel_rate=fuel_rate,
-                                    fuel_mass=fuel_mass))
+                                    fuel_mass=fuel_mass, trailer_poses=trailer_poses,
+                                    ltr_cab=ltr_cab, ltr_trailer=ltr_trailer))
         except (OSError, KeyError, ValueError, RuntimeError, TypeError) as exc:
             skipped.append((str(file), str(exc)))
             if strict: raise ValueError(f"Rejected dataset {file}: {exc}") from exc
@@ -183,6 +202,11 @@ class KoopmanWindowDataset(Dataset):
             'conditions': torch.tensor([float(ep.info['payload_kg']), float(ep.info['road_mu'])], dtype=torch.float32),
             'target_ltr': torch.from_numpy(np.nan_to_num(ep.ltr[k:k+t+1], nan=0.0, posinf=0.0, neginf=0.0).copy()),
             'ltr_valid': torch.from_numpy(np.isfinite(ep.ltr[k:k+t+1]).copy()),
+            **({'target_trailer_poses': torch.from_numpy(ep.trailer_poses[k:k+t+1].copy())}
+               if ep.trailer_poses is not None else {}),
+            **({'target_ltr_cab': torch.from_numpy(ep.ltr_cab[k:k+t+1].copy()),
+                'target_ltr_trailer': torch.from_numpy(ep.ltr_trailer[k:k+t+1].copy())}
+               if ep.ltr_cab is not None and ep.ltr_trailer is not None else {}),
             **({
                 'target_engine_rpm': torch.from_numpy(ep.engine_rpm[k:k+t+1].copy()),
                 'target_throttle': torch.from_numpy(ep.throttle[k:k+t].copy()),

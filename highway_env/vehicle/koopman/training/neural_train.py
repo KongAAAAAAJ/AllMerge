@@ -23,7 +23,8 @@ def construct_model(kind, cfg, manifest):
     dc=cfg['data']; mc=cfg['model']
     kwargs={'history_steps':int(dc.get('history_steps',5)),
             'latent_dim':int(mc.get('latent_dim',32)),
-            'hidden_dim':int(mc.get('hidden_dim',128))}
+            'hidden_dim':int(mc.get('hidden_dim',128)),
+            'state_dim':int(mc.get('state_dim',5))}
     norm=manifest['normalization']
     if kind=='K0':
         model=NeuralKoopmanK0(**kwargs,**norm)
@@ -49,6 +50,8 @@ def construct_model(kind, cfg, manifest):
 
 def prediction(model,kind,batch,dt):
     kwargs={'initial_pose':batch['target_poses'][:,0],'dt':dt}
+    if 'target_trailer_poses' in batch:
+        kwargs['initial_trailer_pose'] = batch['target_trailer_poses'][:,0]
     if kind!='K0':kwargs['conditions']=batch['conditions']
     return model.predict_all(batch['state_hist'],batch['control_hist'],batch['future_controls'],**kwargs)
 
@@ -64,6 +67,11 @@ def objective(model,kind,batch,cfg):
     multi=smooth(residual[:,1:],torch.zeros_like(residual[:,1:]))
     err=(pred['pose'][:,1:,:2]-batch['target_poses'][:,1:,:2])/float(tr.get('position_scale_m',5.))
     traj=smooth(err,torch.zeros_like(err))
+    if 'target_trailer_poses' in batch and 'trailer_pose' in pred:
+        trailer_err=(pred['trailer_pose'][:,1:,:2]-batch['target_trailer_poses'][:,1:,:2])/float(tr.get('position_scale_m',5.))
+        trailer_traj=smooth(trailer_err,torch.zeros_like(trailer_err))
+    else:
+        trailer_traj=traj.new_zeros(())
     mask=batch['ltr_valid'][:,1:]
     if mask.any():
         ltr_err=(pred['ltr'][:,1:][mask]-batch['target_ltr'][:,1:][mask])/float(tr.get('ltr_scale',.1))
@@ -73,6 +81,7 @@ def objective(model,kind,batch,cfg):
     if kind!='K0':mat=mat+1e-2*model.condition_net[-1].weight.square().mean()
     total=(float(w.get('reconstruction',.1))*recon+float(w.get('one_step',.2))*one+
            float(w.get('rollout',1.))*multi+float(w.get('trajectory',.05))*traj+
+           float(w.get('trailer_trajectory',.10))*trailer_traj+
            float(w.get('ltr',.15))*ltr+float(w.get('matrix_regularization',1e-4))*mat)
     # Paper lifted consistency: Phi(h_{k+1}) should agree with predicted z_{k+1}.
     if float(w.get('dynamics',0.0))>0:
@@ -160,6 +169,8 @@ def train_neural(kind,cfg,project_root,splits,manifest,epochs=None,device=None):
         tr_loss,val_loss=losses
         records.append({'epoch':epoch,'train_loss':tr_loss,'val_loss':val_loss})
         checkpoint={'model_type':kind,'architecture':'Koopman_Neural_StageC',
+                    'vehicle_id':cfg['model'].get('vehicle_id'),
+                    'reference_point':cfg['model'].get('reference_point'),
                     'model_kwargs':kwargs,'condition_hidden':int(cfg['model'].get('condition_hidden',64)),
                     'model_settings':model.settings(),
                     'normalization':manifest['normalization'],

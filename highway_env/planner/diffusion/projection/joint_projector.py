@@ -8,7 +8,7 @@ from typing import Any
 
 import torch
 
-from highway_env.planner.diffusion.common.execution import K2_CONTEXT, VehicleExecution
+from highway_env.planner.diffusion.common.execution import K2_CONTEXT, K2_TRAILER_CONTEXT, VehicleExecution
 
 from .config import load_jtp_config, validate_jtp_config
 from .constraints import stability_residual
@@ -69,26 +69,29 @@ class JointTrajectoryProjector:
         return cls(execution, cfg)
 
     @staticmethod
-    def _to_context(context: dict, *, n: int, device, dtype) -> dict:
+    def _to_context(context: dict, *, n: int, state_dim: int, device, dtype) -> dict:
         if not isinstance(context, dict):
             raise TypeError("K2 context must be a dictionary")
-        missing = [key for key in K2_CONTEXT if key not in context]
+        context_keys = K2_TRAILER_CONTEXT if state_dim == 11 else K2_CONTEXT
+        missing = [key for key in context_keys if key not in context]
         if missing:
             raise KeyError(f"JTP requires synchronized K2 context fields: {missing}")
         result = {}
-        for key in K2_CONTEXT:
+        for key in context_keys:
             tensor = torch.as_tensor(context[key], device=device, dtype=dtype)
             if tensor.ndim == 0 or tensor.shape[0] != n:
                 raise ValueError(f"Context field {key} must have leading dimension N={n}")
             if not torch.isfinite(tensor).all():
                 raise ValueError(f"Context field {key} contains NaN/Inf")
             result[key] = tensor
-        if result["koopman_state_hist_si"].shape != (n, 5, 5):
-            raise ValueError("koopman_state_hist_si must be [N,5,5]")
+        if result["koopman_state_hist_si"].shape != (n, 5, state_dim):
+            raise ValueError(f"koopman_state_hist_si must be [N,5,{state_dim}]")
         if result["koopman_control_hist_si"].shape != (n, 4, 2):
             raise ValueError("koopman_control_hist_si must be [N,4,2]")
         if result["koopman_pose0_si"].shape != (n, 3):
             raise ValueError("koopman_pose0_si must be [N,3]")
+        if state_dim == 11 and result["koopman_trailer_pose0_si"].shape != (n, 3):
+            raise ValueError("koopman_trailer_pose0_si must be [N,3]")
         if result["koopman_payload_kg"].reshape(n).lt(0).any():
             raise ValueError("Payload must be nonnegative")
         mu = result["koopman_road_mu"].reshape(n)
@@ -117,7 +120,10 @@ class JointTrajectoryProjector:
             raise KeyError(f"JTP execution function missing outputs: {missing}")
         n = controls.shape[0]
         trajectory, states, ltr = output["trajectory"], output["states"], output["ltr"]
-        expected = ((n, self.horizon + 1, 3), (n, self.horizon + 1, 5), (n, self.horizon + 1))
+        state_dim = getattr(getattr(self.execution_model, "koopman", None), "state_dim", 5)
+        if isinstance(self.execution_model, KoopmanExecutionAdapter):
+            state_dim = self.execution_model.vehicle_execution.koopman.state_dim
+        expected = ((n, self.horizon + 1, 3), (n, self.horizon + 1, state_dim), (n, self.horizon + 1))
         for name, value, shape in zip(required, (trajectory, states, ltr), expected):
             if tuple(value.shape) != shape:
                 raise ValueError(f"Koopman {name} must be {shape}, got {tuple(value.shape)}")
@@ -153,7 +159,11 @@ class JointTrajectoryProjector:
     def project(self, nominal_controls, context):
         controls = nominal_controls.detach()
         self._ensure_execution_device(controls.device, controls.dtype)
-        context = self._to_context(context, n=len(controls), device=controls.device, dtype=controls.dtype)
+        state_dim = getattr(getattr(self.execution_model, "koopman", None), "state_dim", 5)
+        if isinstance(self.execution_model, KoopmanExecutionAdapter):
+            state_dim = self.execution_model.vehicle_execution.koopman.state_dim
+        context = self._to_context(context, n=len(controls), state_dim=state_dim,
+                                   device=controls.device, dtype=controls.dtype)
         results = [self._project_single(controls[i:i+1], {k: v[i:i+1] for k,v in context.items()})
                    for i in range(len(controls))]
         diagnostics = [r.diagnostics for r in results]

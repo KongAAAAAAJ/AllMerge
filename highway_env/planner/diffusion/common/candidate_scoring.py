@@ -52,7 +52,7 @@ def _stability_metrics(states: torch.Tensor, ltr: torch.Tensor,
                        cfg: Mapping, residual_scales, tolerance: float):
     """Vectorized counterpart of projection.constraints.stability_residual.
 
-    Args use flattened candidate batches: states [N,H+1,5], ltr [N,H+1],
+    Args use flattened candidate batches: states [N,H+1,state_dim], ltr [N,H+1],
     payload/mu [N].  Limits and formulas exactly follow the JTP config.
     """
     section = cfg
@@ -231,7 +231,7 @@ def score_candidate_modes(
         stability_cfg = scoring_config["stability"]
         residual_scales = scoring_config["stability_residual_scales"]
         stab = _stability_metrics(
-            states.reshape(batch * modes, steps, 5),
+            states.reshape(batch * modes, steps, states.shape[-1]),
             ltr.reshape(batch * modes, steps),
             _repeat_batch(context["koopman_payload_kg"].reshape(batch, -1), modes).reshape(-1),
             _repeat_batch(context["koopman_road_mu"].reshape(batch, -1), modes).reshape(-1),

@@ -20,10 +20,13 @@ def discover(cfg, project_root, data_root=None):
     dc = cfg['data']
     roots = [data_root] if data_root else dc['roots']
     fuel_enabled = bool(cfg.get('model', {}).get('fuel', {}).get('enabled', False))
+    state_dim = int(cfg.get('model', {}).get('state_dim', 5))
+    if state_dim == 11 and cfg.get('model', {}).get('reference_point') != 'trucksim_sprung_mass_origin':
+        raise ValueError('K2-CabTrailer experiment must use trucksim_sprung_mass_origin')
     return discover_episodes(roots, project_root,
         require_accepted=bool(dc.get('accepted_only', True)),
         expected_dt=float(dc.get('dt_s', 0.1)), strict=bool(dc.get('strict', False)),
-        require_fuel=fuel_enabled)
+        require_fuel=fuel_enabled, state_dim=state_dim)
 
 
 def _file_id(ep):

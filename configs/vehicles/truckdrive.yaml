@@ -54,23 +54,35 @@ reference:
   trailer_export_reference_to_trailer_center_body_m: [0.0, 0.0]
   reference_offsets_verified: false
 
+
 actuator:
-  calibrated: false
+  calibrated: true
   update_dt_s: 0.1
-  # These are TruckDrive-specific calibration parameters, not inherited from
-  # the original 4.455-t TruckSim model. Fill after controller calibration.
+
   longitudinal:
-    kp: null
-    ki: null
-    kd: null
-    throttle_pct_per_mps2: null
-    brake_mpa_per_mps2: null
+    kp: 0.5
+    ki: 0.2
+    kd: 0.0
+    throttle_pct_per_mps2: 40.96496686702036
+    brake_mpa_per_mps2: 0.29158913515627893
+    accel_intercept_mps2: 0.012562446316437041
+    accel_speed_slope_mps2_per_mps: 0.012160508241696372
+    reference_speed_mps: 6.751794438572007
+    throttle_offset_pct: 0.0
+    brake_offset_mpa: 0.0
+    pid_output_limit_mps2: 2.0
     max_throttle_pct: 35.0
     max_brake_mpa: 2.0
+    identified_accel_tau_s: 0.22746434684665853
+
   lateral:
-    kp: null
-    ki: null
-    kd: null
-    steering_ratio: null
+    kp: 0.5
+    ki: 0.5
+    kd: 0.0
+    steering_ratio: 24.710454699920323
+    steering_sign: 1.0
+    steering_zero_offset_deg: 0.09318036046040082
+    steering_tau_s: 0.05520413329261271
+    pid_output_limit_rad: 0.08
     max_steering_wheel_deg: 450.0
     max_steering_rate_deg_s: 180.0

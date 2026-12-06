@@ -200,8 +200,8 @@ def train(cfg, *, root, output_dir, train_split=None, val_split=None,
         import json
         if int(cfg.get('platoon', {}).get('size', 3)) != 1:
             raise ValueError('TruckDrive requires platoon.size=1')
-        if cfg['execution'].get('vehicle_id') != 'truckdrive' or cfg['execution'].get('reference_point') != 'cab_bbox_center':
-            raise ValueError('TruckDrive requires its own Cab-center K2 checkpoint')
+        if cfg['execution'].get('vehicle_id') != 'truckdrive' or cfg['execution'].get('reference_point') != 'trucksim_sprung_mass_origin':
+            raise ValueError('TruckDrive requires its own TruckSim sprung-mass-origin K2 checkpoint')
         if cfg['anchors']['strategy'] != 'a1' or anchor_cache_dir is not None:
             raise ValueError('TruckDrive integration currently supports online A1 only')
         fuel = cfg['losses']['fuel']['parameters']
@@ -216,7 +216,10 @@ def train(cfg, *, root, output_dir, train_split=None, val_split=None,
             raise ValueError('P2 wheelbase differs from diffusion configuration')
         k2=resolve_repo_file(cfg['execution']['checkpoint'])
         data_contract=dict(data_source='truckdrive', dataset_schema_version='trace_truckdrive_v2',
-                           control_reconstruction_version='trace_truckdrive_control_v2',reference_point='cab_bbox_center',
+                           control_reconstruction_version='trace_truckdrive_control_v2',
+                           reference_point='cab_bbox_center',
+                           koopman_reference_point='trucksim_sprung_mass_origin',
+                           koopman_context_reference_point='cab_bbox_center_proxy',
                            dataset_manifest_sha256=hashlib.sha256(p1.read_bytes()).hexdigest(),
                            control_manifest_sha256=hashlib.sha256(p2.read_bytes()).hexdigest(),
                            execution_checkpoint_sha256=hashlib.sha256(k2.read_bytes()).hexdigest(),
@@ -316,9 +319,11 @@ def train(cfg, *, root, output_dir, train_split=None, val_split=None,
         **({"dynamics_cache": dynamics_caches[val_split or training_cfg.get("val_split", "val")]} if dynamics_caches else {}),
     )
 
-    from highway_env.planner.diffusion.common.execution import K2_CONTEXT
+    from highway_env.planner.diffusion.common.execution import K2_CONTEXT, K2_TRAILER_CONTEXT
     first_features, first_targets, _ = train_loader.dataset[0]
-    missing = [key for key in K2_CONTEXT if key not in first_targets]
+    state_dim = getattr(getattr(model.vehicle_model, 'koopman', None), 'state_dim', 5)
+    context_keys = K2_TRAILER_CONTEXT if state_dim == 11 else K2_CONTEXT
+    missing = [key for key in context_keys if key not in first_targets]
     if missing:
         raise KeyError(f'Raw training dataset is missing K2 context fields: {missing}')
     if 'platoon_reference_poses' not in first_targets:

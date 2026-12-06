@@ -66,7 +66,8 @@ def get_episodes(cfg, root, data_root=None):
     dc = cfg['data']
     return discover_episodes([data_root] if data_root else dc.get('roots', []), root,
         require_accepted=bool(dc.get('accepted_only', True)),
-        expected_dt=float(dc.get('dt_s', .1)), strict=bool(dc.get('strict', False)))
+        expected_dt=float(dc.get('dt_s', .1)), strict=bool(dc.get('strict', False)),
+        state_dim=int(cfg.get('model', {}).get('state_dim', 5)))
 
 
 def make_dataset(episodes, cfg, stride):
@@ -77,9 +78,14 @@ def make_dataset(episodes, cfg, stride):
 
 
 def loss_parts(model, batch, cfg):
+    prediction_kwargs = {
+        'initial_pose': batch['target_poses'][:, 0],
+        'dt': float(cfg['data'].get('dt_s', .1)),
+    }
+    if 'target_trailer_poses' in batch:
+        prediction_kwargs['initial_trailer_pose'] = batch['target_trailer_poses'][:, 0]
     pred = model.predict_all(batch['state_hist'], batch['control_hist'],
-                             batch['future_controls'],batch['target_poses'][:,0],
-                             dt=float(cfg['data'].get('dt_s',.1)))
+                             batch['future_controls'], **prediction_kwargs)
     states, latent = pred['states'], pred['latent']
     target = batch['target_states']
     residual = (states - target) / model.state_std
@@ -90,11 +96,17 @@ def loss_parts(model, batch, cfg):
     recon = smooth(residual[:, 0], zero(residual[:, 0]))
     pos_err = (pred['pose'][:, 1:, :2] - batch['target_poses'][:, 1:, :2]) / float(cfg['training'].get('position_scale_m', 5.))
     traj = smooth(pos_err, zero(pos_err))
+    if 'target_trailer_poses' in batch and 'trailer_pose' in pred:
+        trailer_err = (pred['trailer_pose'][:, 1:, :2] - batch['target_trailer_poses'][:, 1:, :2]) / float(cfg['training'].get('position_scale_m', 5.))
+        trailer_traj = smooth(trailer_err, zero(trailer_err))
+    else:
+        trailer_traj = traj.new_zeros(())
     # Regularize toward the initialized near-identity dynamics; no spectral-radius guarantee.
     regularizer = (model.A - .995 * torch.eye(model.latent_dim, device=model.A.device)).square().mean()
     w = cfg['training'].get('loss_weights', {})
     total = (float(w.get('one_step', .2))*one + float(w.get('rollout', 1.))*multi +
              float(w.get('reconstruction', .1))*recon + float(w.get('trajectory', .05))*traj +
+             float(w.get('trailer_trajectory', .10))*trailer_traj +
              float(w.get('matrix_regularization', 1e-4))*regularizer)
     # LTR is independently supervised from TruckSim wheel loads.
     # Invalid labels are masked, never replaced with predicted/truth surrogates.
@@ -214,7 +226,7 @@ def train_k0(cfg, project_root, data_root=None, epochs=None, device=None):
     with torch.no_grad():
         prediction, latent = best_model(sample['state_hist'].to(device),
             sample['control_hist'].to(device), sample['future_controls'].to(device))
-    assert prediction.shape == (sample['state_hist'].shape[0], 41, 5)
+    assert prediction.shape == (sample['state_hist'].shape[0], 41, kwargs['state_dim'])
     assert latent.shape == (sample['state_hist'].shape[0], 41, kwargs['latent_dim'])
     assert best_model.decode_ltr(latent).shape == (sample['state_hist'].shape[0], 41)
     print(f'[K0 DONE] best={out/"best.pt"} last={out/"last.pt"} '

@@ -7,7 +7,7 @@ import numpy as np
 import torch
 
 from highway_env.planner.diffusion.training.control import load_control_checkpoint
-from highway_env.planner.diffusion.common.execution import K2_CONTEXT
+from highway_env.planner.diffusion.common.execution import K2_CONTEXT, K2_TRAILER_CONTEXT
 from highway_env.planner.diffusion.common.tensor_adapter import PlannerTensorAdapter
 from highway_env.planner.diffusion.config.experiment import resolve_repo_file
 
@@ -59,13 +59,14 @@ class ControlDiffusionRuntime:
         self.last_diffusion_latency_ms = None
         self.last_jtp_latency_ms = 0.0
 
-    @staticmethod
-    def _context_from_features(numpy_features, device):
-        absent = [key for key in K2_CONTEXT if key not in numpy_features]
+    def _context_from_features(self, numpy_features, device):
+        state_dim = self.model.vehicle_model.koopman.state_dim
+        keys = K2_TRAILER_CONTEXT if state_dim == 11 else K2_CONTEXT
+        absent = [key for key in keys if key not in numpy_features]
         if absent:
             raise KeyError(f'K2 runtime requires synchronized observed context: {absent}')
         return {key: torch.as_tensor(numpy_features[key], dtype=torch.float32, device=device)
-                for key in K2_CONTEXT}
+                for key in keys}
 
     @staticmethod
     def _wrap_angle(value):

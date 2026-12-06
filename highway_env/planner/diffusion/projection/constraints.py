@@ -38,8 +38,8 @@ def stability_residual(states: torch.Tensor, ltr: torch.Tensor,
                        payload_kg: torch.Tensor, road_mu: torch.Tensor,
                        cfg: dict) -> torch.Tensor:
     """Return stacked upper/lower residuals; every element must be <= 0."""
-    if states.ndim != 2 or states.shape[-1] != 5:
-        raise ValueError("K2 states must be [H+1,5] = [vx,vy,r,roll,roll_rate]")
+    if states.ndim != 2 or states.shape[-1] < 5:
+        raise ValueError("K2 states must contain [vx,vy,r,roll,roll_rate]")
     if ltr.ndim != 1 or ltr.shape[0] != states.shape[0]:
         raise ValueError("LTR must be [H+1]")
     future = states[1:]

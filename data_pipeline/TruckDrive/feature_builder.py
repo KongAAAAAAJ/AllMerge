@@ -29,8 +29,11 @@ def build_features(pose, motion, future, lanes, tracks, t, cfg):
                   np.nan,np.nan,np.nan,np.nan],np.float32)
     observed=np.zeros(14,bool); estimated=np.isfinite(ego)
     n=f['max_agents']; states=np.zeros((n,11),np.float32); mask=np.zeros(n,bool); slots=np.full(n,-1,np.int64)
-    raw=tracks['track_states'][t]; classes=tracks['track_classes'][t]
-    indices=[i for i in np.flatnonzero(tracks['track_valid'][t]) if classes[i].startswith('Vehicle-') and not classes[i].startswith('Vehicle-EgoVehicle-')]
+    # Prediction-time actor features use only observations available at or before t.
+    raw=tracks.get('track_states_causal',tracks['track_states'])[t]
+    valid_tracks=tracks.get('track_valid_causal',tracks['track_valid'])[t]
+    classes=tracks.get('track_classes_causal',tracks['track_classes'])[t]
+    indices=[i for i in np.flatnonzero(valid_tracks) if classes[i].startswith('Vehicle-') and not classes[i].startswith('Vehicle-EgoVehicle-')]
     indices=sorted(indices,key=lambda i:(float(np.linalg.norm(raw[i,:2]-pose[:2])),tracks['track_ids'][i]))
     for i,j in enumerate([j for j in indices if np.linalg.norm(raw[j,:2]-pose[:2])<=f['agent_radius_m']][:n]):
         row=raw[j]; dyaw=wrap(row[2]-pose[2]); states[i]=[*local_point(row[:2],pose),*local_vector(row[3:5]-motion[:2],pose[2]),
@@ -103,9 +106,9 @@ def build_features(pose, motion, future, lanes, tracks, t, cfg):
         if gap>5. or budget<length-s+gap: truncated=True; break
         seen.add(key); budget-=length-s+gap; key=nxt; s=0.
     target_point=local_point(interpolate(lanes[key].center,min(s+budget,arc(lanes[key].center)[-1])),pose)
-    body_indices=tracks['ego_body_indices'][t]
+    body_indices=tracks.get('ego_body_indices_causal',tracks['ego_body_indices'])[t]
     if (body_indices < 0).any(): raise RejectedWindow('missing_ego_body')
-    ego_bodies=tracks['track_states'][t,body_indices]
+    ego_bodies=tracks.get('track_states_causal',tracks['track_states'])[t,body_indices]
     ego_body_poses=local_poses(ego_bodies[:,:3],pose).astype(np.float32)
     ego_body_dimensions=ego_bodies[:,7:9].astype(np.float32)
     ego_articulation_angle=np.float32(wrap(ego_body_poses[0,2]-ego_body_poses[1,2]))

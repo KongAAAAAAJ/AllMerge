@@ -15,6 +15,10 @@ def load_scene_pair(p1_root, p2_root, scene_id):
     p1_root, p2_root = Path(p1_root), Path(p2_root)
     p1_manifest = json.loads((p1_root / "reports" / "manifest.json").read_text(encoding="utf-8"))
     p2_manifest = json.loads((p2_root / "manifest.json").read_text(encoding="utf-8"))
+    if p1_manifest.get("timeline_policy") != "pose_10hz_box_5hz_lane_1hz_causal_v1":
+        raise ValueError("P1 must use the multi-rate Pose-master timeline; regenerate P1")
+    if p2_manifest.get("timeline_policy") != "pose_10hz_box_5hz_lane_1hz_causal_v1":
+        raise ValueError("P2 must use the multi-rate Pose-master timeline; regenerate P2")
     if p1_manifest.get("schema_version") != P1_SCHEMA:
         raise ValueError(f"P1 schema must be {P1_SCHEMA}")
     if p2_manifest.get("schema_version") != P2_SCHEMA:
@@ -57,10 +61,16 @@ def select_windows(p1: dict, p2: dict, selection: dict, *, frame_indices=None):
         valid = np.asarray(p2["control_future_valid_mask"][i2], dtype=bool)
         if not bool(p2["future_complete"][i2]) or not valid.all() or not np.isfinite(controls).all():
             continue
+        # P3 initialisation must coincide with a native Cab/Trailer observation.
+        if not bool(np.asarray(p1['ego_body_observed_mask_hist'][i1, -1], dtype=bool).all()):
+            continue
+        obs_future = np.asarray(p1['ego_body_observed_mask_future'][i1], dtype=bool).all(axis=1)
+        if int(obs_future.sum()) < 18:
+            continue
         motion = np.asarray(p1["ego_motion_history"][i1, -1], dtype=np.float64)
         articulation = float(p1["ego_articulation_hist"][i1, -1])
         speed = float(p2["kinematic_future_speed"][i2, 0])
-        if not np.isfinite(motion).all() or not np.isfinite([articulation, speed]).all():
+        if not np.isfinite(motion[:5]).all() or not np.isfinite([articulation, speed]).all():
             continue
         if abs(float(motion[1])) > float(selection["max_abs_initial_lateral_speed_mps"]):
             continue
@@ -105,6 +115,8 @@ def window_payload(p1: dict, p2: dict, selected: dict) -> dict:
         np.asarray([p1["ego_articulation_hist"][i1, -1]], dtype=np.float64),
         np.asarray(p1["ego_articulation_future"][i1], dtype=np.float64),
     ))
+    observation_mask = np.r_[bool(np.asarray(p1['ego_body_observed_mask_hist'][i1, -1], dtype=bool).all()),
+                             np.asarray(p1['ego_body_observed_mask_future'][i1], dtype=bool).all(axis=1)]
     controls = np.asarray(p2["reconstructed_expert_controls"][i2], dtype=np.float64)
     speeds = np.asarray(p2["kinematic_future_speed"][i2], dtype=np.float64)
     if cab_gt.shape != (41, 3) or trailer_gt.shape != (41, 3):
@@ -119,4 +131,5 @@ def window_payload(p1: dict, p2: dict, selected: dict) -> dict:
         "controls": controls,
         "speed_gt_mps": speeds,
         "initial_motion_body": np.asarray(p1["ego_motion_history"][i1, -1], dtype=np.float64),
+        "native_observation_mask": observation_mask,
     }

@@ -16,10 +16,12 @@ control:
     history_attitude: nominal_zero
     allow_smoke_split: false
   execution:
-    checkpoint: G:/all_merge/outputs/koopman/truckdrive/k2/best.pt
+    checkpoint: G:/all_merge/outputs/koopman/truckdrive_k2_cabtrailer_v2/k2/best.pt
     vehicle_id: truckdrive
-    reference_point: cab_bbox_center
+    reference_point: trucksim_sprung_mass_origin
   losses:
+    candidate_scoring:
+      jtp_config: configs/projection/jtp_truckdrive.yaml
     safety:
       vehicle_length_m: 6.7
       vehicle_width_m: 2.8945
@@ -41,5 +43,6 @@ control:
         alpha1: null
         alpha2: null
 runtime:
+  jtp_config: configs/projection/jtp_truckdrive.yaml
   checkpoint:
     control: G:/all_merge/outputs/diffusion/truckdrive/A1/best.pt

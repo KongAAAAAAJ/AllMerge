@@ -1,0 +1,89 @@
+# Independent TruckDrive Cab/Trailer Koopman collection.
+# TruckSim model: L0 / MU02. States and poses use the exported sprung-mass reference origins.
+truckdrive:
+  model_id: L0_MU02
+  vehicle_config: configs/vehicles/truckdrive.yaml
+  payload_kg: 0.0
+  road_mu: 0.2
+  reference_point: trucksim_sprung_mass_origin
+  initial_speed_tolerance_kmh: 2.0
+  speed_tiers_kmh: {V60: 60.0, V70: 70.0, V80: 80.0, V90: 90.0}
+
+units:
+  wheel_load_sign: 1.0
+
+excitation:
+  seed_scope: per_episode
+  randomized:
+    phase_range_rad: [0.0, 6.283185307179586]
+    step:
+      period_s: [2.4, 3.6]
+      period_jitter_frac: 0.15
+      level_scale: [0.75, 1.0]
+    sine:
+      ax_frequency_hz: [0.07, 0.32]
+      steer_frequency_hz: [0.10, 0.46]
+      ax_scale: [0.30, 0.85]
+      steer_scale: [0.20, 0.75]
+    chirp:
+      start_frequency_hz: [0.03, 0.12]
+      frequency_slope_hz_per_s: [0.008, 0.045]
+      ax_scale: [0.30, 0.75]
+      steer_scale: [0.20, 0.70]
+    prbs:
+      period_s: [0.75, 2.00]
+      period_jitter_frac: 0.20
+      amplitude_jitter_frac: 0.20
+      ax_scale: [0.25, 0.70]
+      steer_scale: [0.20, 0.65]
+    combined:
+      frequency_jitter_frac: 0.30
+      amplitude_jitter_frac: 0.30
+  mode: reference
+  patterns: [step, sine, chirp, prbs, combined]
+  duration_s: 15.0
+  warmup_s: 1.0
+  controller_dt_s: 0.1
+  target_dt_s: 0.1
+  reference:
+    ax_max_mps2: 0.7
+    front_steer_max_deg: 1.2
+  pattern_params:
+    step:
+      period_s: 3.0
+      transition_s: 0.5
+      level_jitter: 0.06
+      levels: [[0.55, 0.0], [0.0, 0.60], [-0.55, -0.60], [0.35, 0.25]]
+    sine:
+      ax_frequency_hz: 0.12
+      steer_frequency_hz: 0.33
+      ax_scale: 0.75
+      steer_scale: 0.65
+    chirp:
+      start_frequency_hz: 0.05
+      frequency_slope_hz_per_s: 0.04
+      ax_scale: 0.55
+      steer_scale: 0.70
+    prbs:
+      period_s: 1.2
+      transition_s: 0.35
+      ax_scale: 0.55
+      steer_scale: 0.55
+    combined:
+      ax_frequencies_hz: [0.11, 0.26]
+      ax_scales: [0.48, 0.35]
+      steer_frequencies_hz: [0.15, 0.43]
+      steer_scales: [0.50, 0.30]
+      clip: 0.85
+
+fuel_labels:
+  engine_torque_map_path: highway_env/vehicle/parameters/maps/Engine_175kw_Diesel_3000RPM.csv
+  fuel_rate_map_path: highway_env/vehicle/parameters/maps/FuelRate_175kw_Diesel_3000RPM.csv
+  fuel_rate_unit: kg/s
+  rpm_max: 2500.0
+
+batch:
+  output_dir: G:/all_merge/outputs/koopman/data/truckdrive_cabtrailer_v2
+  seeds: [0, 1]
+  timeout_s_per_run: 120.0
+  allow_overwrite: false

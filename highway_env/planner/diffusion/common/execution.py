@@ -20,11 +20,14 @@ K2_CONTEXT = (
     'koopman_state_hist_si', 'koopman_control_hist_si', 'koopman_pose0_si',
     'koopman_payload_kg', 'koopman_road_mu',
 )
+K2_TRAILER_CONTEXT = K2_CONTEXT + ('koopman_trailer_pose0_si',)
 
 
-def _require_context(context, names, batch, *, device, dtype):
+def _require_context(context, batch, *, device, dtype, state_dim):
     if context is None:
         raise ValueError('K2 execution requires observed TruckSim context; got None')
+    required = K2_TRAILER_CONTEXT if state_dim == 11 else K2_CONTEXT
+    names = required
     missing = [key for key in names if key not in context]
     if missing:
         raise KeyError(f'K2 execution missing context keys: {missing}. '
@@ -39,12 +42,14 @@ def _require_context(context, names, batch, *, device, dtype):
         if value.ndim < 1 or value.shape[0] != batch or not torch.isfinite(value).all():
             raise ValueError(f'Invalid batch/finite values for {key}: shape={tuple(value.shape)}')
         tensors[key] = value
-    if tensors['koopman_state_hist_si'].shape != (batch, 5, 5):
-        raise ValueError('koopman_state_hist_si must be [B,5,5]')
+    if tensors['koopman_state_hist_si'].shape != (batch, 5, state_dim):
+        raise ValueError(f'koopman_state_hist_si must be [B,5,{state_dim}]')
     if tensors['koopman_control_hist_si'].shape != (batch, 4, 2):
         raise ValueError('koopman_control_hist_si must be [B,4,2]')
     if tensors['koopman_pose0_si'].shape != (batch, 3):
         raise ValueError('koopman_pose0_si must be [B,3]')
+    if state_dim == 11 and tensors['koopman_trailer_pose0_si'].shape != (batch, 3):
+        raise ValueError('koopman_trailer_pose0_si must be [B,3] for K2-CabTrailer')
     for key in ('koopman_payload_kg', 'koopman_road_mu'):
         if tensors[key].shape not in ((batch,), (batch, 1)):
             raise ValueError(f'{key} must be [B] or [B,1]')
@@ -64,7 +69,11 @@ def _metadata_from_checkpoint(checkpoint):
         raise KeyError(f'K2 checkpoint missing {missing}')
     kwargs = checkpoint['model_kwargs']
     if int(kwargs.get('history_steps', 0)) != 5:
-        raise ValueError('Expert context is exactly 5 states and 4 controls; K2 checkpoint differs')
+        raise ValueError('Expert context is exactly 5 history samples and 4 controls; K2 checkpoint differs')
+    if int(kwargs.get('state_dim', 5)) not in (5, 11):
+        raise ValueError('K2 checkpoint state_dim must be 5 or 11')
+    if int(kwargs.get('state_dim', 5)) == 11 and checkpoint.get('reference_point') != 'trucksim_sprung_mass_origin':
+        raise ValueError('K2-CabTrailer checkpoint must use trucksim_sprung_mass_origin')
     return {
         'model_type': 'K2',
         **{k: checkpoint[k] for k in ('vehicle_id', 'reference_point') if k in checkpoint},
@@ -96,7 +105,6 @@ class VehicleExecution(nn.Module):
         if self.dt <= 0:
             raise ValueError('Positive execution dt required')
         self.koopman_metadata = None
-        self.fuel_enabled = False
         if self.kind not in ('kinematic', 'koopman_k2'):
             raise ValueError('execution.model must be kinematic or koopman_k2')
         if self.kind == 'koopman_k2':
@@ -117,7 +125,6 @@ class VehicleExecution(nn.Module):
                 self.koopman_metadata = _metadata_from_checkpoint(checkpoint)
                 self.koopman = _make_k2(self.koopman_metadata)
                 self.koopman.load_state_dict(checkpoint['model_state'], strict=True)
-            self.fuel_enabled = bool(self.koopman_metadata['model_kwargs'].get('fuel_enabled', False))
             for key in ('vehicle_id', 'reference_point'):
                 if key in self.cfg and self.koopman_metadata.get(key) != self.cfg[key]:
                     raise ValueError(f'K2 checkpoint {key} does not match execution config: {self.cfg[key]}')
@@ -140,7 +147,8 @@ class VehicleExecution(nn.Module):
                 'ltr': None,
             }
 
-        ctx = _require_context(context, K2_CONTEXT, b, device=flat.device, dtype=flat.dtype)
+        ctx = _require_context(context, b, device=flat.device, dtype=flat.dtype,
+                               state_dim=self.koopman.state_dim)
         repeat = lambda x: x.repeat_interleave(m, dim=0)
         conditions = torch.stack((ctx['koopman_payload_kg'].reshape(b),
                                   ctx['koopman_road_mu'].reshape(b)), dim=-1)
@@ -148,10 +156,15 @@ class VehicleExecution(nn.Module):
         # Keep deterministic K2 behavior during planner.train(), but preserve
         # autograd wrt *input controls*: never wrap this call in no_grad().
         self.koopman.eval()
+        predict_kwargs = {
+            'initial_pose': repeat(initial_pose), 'dt': self.dt,
+            'conditions': repeat(conditions),
+        }
+        if self.koopman.state_dim == 11:
+            predict_kwargs['initial_trailer_pose'] = repeat(ctx['koopman_trailer_pose0_si'])
         out = self.koopman.predict_all(
             repeat(ctx['koopman_state_hist_si']), repeat(ctx['koopman_control_hist_si']),
-            flat, initial_pose=repeat(initial_pose), dt=self.dt,
-            conditions=repeat(conditions),
+            flat, **predict_kwargs,
         )
         poses_world = out['pose'].reshape(b, m, h + 1, 3)
         dx = poses_world[..., 0] - initial_pose[:, None, None, 0]
@@ -160,12 +173,15 @@ class VehicleExecution(nn.Module):
         co, si = torch.cos(psi0), torch.sin(psi0)
         poses_local = torch.stack((co * dx + si * dy, -si * dx + co * dy,
                                    poses_world[..., 2] - psi0), dim=-1)
-        states = out['states'].reshape(b, m, h + 1, 5)
+        states = out['states'].reshape(b, m, h + 1, self.koopman.state_dim)
         ltr = out['ltr'].reshape(b, m, h + 1)
         result = {'poses': poses_local, 'speeds': states[..., 0],
                   'states': states, 'ltr': ltr}
-        for key in ('engine_rpm', 'throttle', 'engine_torque_nm',
-                    'fuel_rate_kgps', 'fuel_mass_kg', 'cumulative_fuel_kg'):
-            if key in out:
-                result[key] = out[key].reshape(b, m, out[key].shape[1])
+        if self.koopman.state_dim == 11:
+            trailer_world = out['trailer_pose'].reshape(b, m, h + 1, 3)
+            tx = trailer_world[..., 0] - initial_pose[:, None, None, 0]
+            ty = trailer_world[..., 1] - initial_pose[:, None, None, 1]
+            result['trailer_poses'] = torch.stack((co * tx + si * ty,
+                                                   -si * tx + co * ty,
+                                                   trailer_world[..., 2] - psi0), dim=-1)
         return result

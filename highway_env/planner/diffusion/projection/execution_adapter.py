@@ -43,4 +43,11 @@ class KoopmanExecutionAdapter:
         yw = pose0[:, None, 1] + s * local[..., 0] + c * local[..., 1]
         yaw = psi0 + local[..., 2]
         poses_world = torch.stack((xw, yw, yaw), dim=-1)
-        return {"trajectory": poses_world, "states": states, "ltr": ltr}
+        result = {"trajectory": poses_world, "states": states, "ltr": ltr}
+        if "trailer_poses" in output:
+            local_trailer = output["trailer_poses"][:, 0]
+            tx = pose0[:, None, 0] + c * local_trailer[..., 0] - s * local_trailer[..., 1]
+            ty = pose0[:, None, 1] + s * local_trailer[..., 0] + c * local_trailer[..., 1]
+            tyaw = pose0[:, None, 2] + local_trailer[..., 2]
+            result["trailer_trajectory"] = torch.stack((tx, ty, tyaw), dim=-1)
+        return result

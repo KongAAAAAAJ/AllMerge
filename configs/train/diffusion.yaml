@@ -25,9 +25,9 @@ control:
     inference_start_timestep: 8
     inference_noise_scale: 1.0
   training:
-    trajectory_source: polynomial
+    trajectory_source: trucksim_closed_loop # polynomial or trucksim_closed_loop
     dataset_root: G:/all_merge/outputs/expert_dataset/expert_trucksim_dual_100k
-    output_dir: G:/all_merge/outputs/anchor_ablation/safety_diffusion_ckpt/A1
+    output_dir: G:/all_merge/outputs/fuel_ablation/A1/k2_fuel
     train_split: train
     val_split: val
     batch_size: 64
@@ -41,7 +41,7 @@ control:
     seed: 0
   execution:
     model: koopman_k2
-    checkpoint: G:/all_merge/outputs/koopman/checkpoints/v0/k2/best.pt
+    checkpoint: G:/all_merge/outputs/koopman/checkpoints/v1_fuel/k2/best.pt
   losses:
     # Keep inference-compatible mode selection identical across both objectives.
     mode_selection: candidate_score
@@ -108,6 +108,7 @@ control:
     progress:
       weight: 0.02
       minimum_progress_m: 60
+# 推理配置：
 runtime:
   device: auto
   deterministic_seed: 0

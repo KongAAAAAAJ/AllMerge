@@ -34,3 +34,9 @@ split:
   val_ratio: 0.1
   test_ratio: 0.1
   seed: 0
+
+# Multi-rate annotation alignment. Pose is the master 10 Hz clock.
+temporal_alignment:
+  master_clock: pose
+  max_box_interpolation_pose_steps: 2  # 5 Hz Boxes: interpolate one missing 10 Hz Pose tick
+  max_causal_box_age_pose_steps: 1     # no more than 0.1 s causal actor propagation

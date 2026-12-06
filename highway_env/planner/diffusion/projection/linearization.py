@@ -39,17 +39,21 @@ class K2StaticCache:
             return torch.stack(rows,1)
 
     def output_jacobians(self, controls):
-        # Decoder outputs are pointwise in vehicle/time. Six batched VJPs
-        # give the exact local derivatives without differentiating a full rollout.
+        # Decoder outputs are pointwise in vehicle/time. One VJP per state
+        # channel plus LTR gives the exact local derivatives.
         with torch.enable_grad():
             z = self.latent(controls).requires_grad_(True)
             states = self.model.decode(z)
             ltr = self.model.decode_ltr(z, self.conditions)
             y = torch.cat((states, ltr.unsqueeze(-1)), -1)
-            local = torch.stack([torch.autograd.grad(y[...,i].sum(), z, retain_graph=i<5)[0] for i in range(6)], -2)
+            state_dim = states.shape[-1]
+            local = torch.stack([
+                torch.autograd.grad(y[..., i].sum(), z, retain_graph=i < state_dim)[0]
+                for i in range(state_dim + 1)
+            ], -2)
         with torch.no_grad():
             outj = local @ self.sensitivity
-            return {'states': outj[:, :, :5], 'ltr': outj[:, :, 5]}
+            return {'states': outj[:, :, :state_dim], 'ltr': outj[:, :, state_dim]}
 
 
 def shared_linearization(projector, controls, context, current, selected, cache):

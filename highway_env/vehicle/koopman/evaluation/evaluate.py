@@ -12,8 +12,10 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 from highway_env.vehicle.koopman.data.dataset import KoopmanWindowDataset, discover_episodes
-from highway_env.vehicle.koopman.evaluation.metrics import (PAPER_COLUMNS, MODELS, get_errors, summarize_all,
-                      save_episodes, save_position_curve, save_table_row)
+from highway_env.vehicle.koopman.evaluation.metrics import (
+    PAPER_COLUMNS, TRUCKDRIVE_COLUMNS, MODELS, get_errors, summarize_all,
+    summarize_episode_errors, save_episodes, save_position_curve, save_table_row,
+)
 from highway_env.vehicle.koopman.training.neural_train import load_neural
 from highway_env.vehicle.koopman.training.edmd_train import load_edmd
 from highway_env.vehicle.koopman.training.base_train import choose_device
@@ -110,42 +112,44 @@ def load_model(kind,path,device):
 
 def _run_model(model,kind,batch,device,dt):
     kw={'initial_pose':batch['target_poses'][:,0].to(device),'dt':dt}
+    if 'target_trailer_poses' in batch:
+        kw['initial_trailer_pose'] = batch['target_trailer_poses'][:,0].to(device)
     if kind!='K0':kw['conditions']=batch['conditions'].to(device)
     return model.predict_all(batch['state_hist'].to(device),batch['control_hist'].to(device),
                              batch['future_controls'].to(device),**kw)
 
 
-def _episode_eval(model,kind,ep,cfg,device,batch_size):
-    data=cfg['data'];dt=float(data.get('dt_s',.1));h=int(data.get('horizon_steps',40))
-    ds=KoopmanWindowDataset([ep],history_steps=int(data.get('history_steps',5)),
-          horizon_steps=h,warmup_s=float(data.get('warmup_s',1.0)),
-          window_stride=int(data.get('eval_stride',5)),dt=dt)
-    if not len(ds):raise ValueError(f'{ep.id} has no complete 4s evaluation window')
-    position=np.zeros(h+1,dtype=np.float64)
-    fde=yaw=roll=ltr=0.0;valid_ltr=0;windows=0
-    for batch in DataLoader(ds,batch_size=batch_size,shuffle=False,num_workers=0):
-        with torch.inference_mode():pred=_run_model(model,kind,batch,device,dt)
-        errs=get_errors(pred['states'].cpu().numpy(),batch['target_states'].numpy(),
-                        pred['pose'].cpu().numpy(),batch['target_poses'].numpy(),
-                        pred['ltr'].cpu().numpy(),batch['target_ltr'].numpy(),batch['ltr_valid'].numpy())
-        position+=errs['position_error'].sum(axis=0)
-        fde+=errs['position_error'][:,-1].sum()
-        yaw+=errs['yaw_sq'].sum()
-        roll+=errs['roll_sq'].sum()
-        m=errs['ltr_valid'];ltr+=errs['ltr_sq'][m].sum();valid_ltr+=int(m.sum())
-        windows+=len(errs['position_error'])
-    curve=position/windows
-    if not valid_ltr:raise ValueError(f'{ep.id} lacks valid LTR labels')
-    row={'episode_id':str(ep.path),'windows':windows,
-         'ADE (m)':float(curve[1:].mean()),'FDE (m)':float(fde/windows),
-         'Yaw Rate RMSE (rad/s)':float(np.sqrt(yaw/(windows*h))),
-         'Roll RMSE (deg)':float(np.sqrt(roll/(windows*h))),
-         'LTR RMSE':float(np.sqrt(ltr/valid_ltr)),
-         'curve':curve.tolist()}
-    if not all(np.isfinite(row[k]) for k in PAPER_COLUMNS):
-        raise ValueError(f'{kind} nonfinite evaluation metrics on {ep.id}')
+def _episode_eval(model, kind, ep, cfg, device, batch_size):
+    data = cfg['data']
+    dt = float(data.get('dt_s', .1))
+    horizon = int(data.get('horizon_steps', 40))
+    dataset = KoopmanWindowDataset(
+        [ep], history_steps=int(data.get('history_steps', 5)),
+        horizon_steps=horizon, warmup_s=float(data.get('warmup_s', 1.0)),
+        window_stride=int(data.get('eval_stride', 5)), dt=dt)
+    if not len(dataset):
+        raise ValueError(f'{ep.id} has no complete evaluation window')
+    collected = {}
+    for batch in DataLoader(dataset, batch_size=batch_size, shuffle=False, num_workers=0):
+        with torch.inference_mode():
+            prediction = _run_model(model, kind, batch, device, dt)
+        errors = get_errors(
+            prediction['states'].cpu().numpy(), batch['target_states'].numpy(),
+            prediction['pose'].cpu().numpy(), batch['target_poses'].numpy(),
+            prediction['ltr'].cpu().numpy(), batch['target_ltr'].numpy(),
+            batch['ltr_valid'].numpy(),
+            batch['target_trailer_poses'].numpy() if 'target_trailer_poses' in batch else None,
+            prediction['trailer_pose'].cpu().numpy() if 'trailer_pose' in prediction else None,
+        )
+        for key, value in errors.items():
+            if value is not None:
+                collected.setdefault(key, []).append(value)
+    merged = {key: np.concatenate(values, axis=0) for key, values in collected.items()}
+    row = summarize_episode_errors(merged, ep.path)
+    required = PAPER_COLUMNS + (TRUCKDRIVE_COLUMNS if ep.states.shape[-1] == 11 else ())
+    if not all(key in row and row[key] is not None and np.isfinite(row[key]) for key in required):
+        raise ValueError(f'{kind} incomplete or nonfinite evaluation metrics on {ep.id}')
     return row
-
 
 def evaluate_one(cfg,project_root,kind,split='test',data_root=None,device='auto',batch_size=128):
     if kind not in MODELS:raise ValueError(kind)
@@ -191,6 +195,8 @@ def _selected_models(models=None):
 
 
 def compare(cfg,project_root,split='test',data_root=None,device='auto',batch_size=128,chassis_seed=None, models=None, chassis_steps=(3,)):
+    if models is None and int(cfg.get('model', {}).get('state_dim', 5)) == 11:
+        models = ('K2',)
     models = _selected_models(models)
     output={}
     for kind in models:
@@ -198,8 +204,9 @@ def compare(cfg,project_root,split='test',data_root=None,device='auto',batch_siz
     out=resolve(project_root,Path(cfg['outputs']['evaluation'])/split)
     out.mkdir(parents=True,exist_ok=True)
     with (out/'koopman_prediction_accuracy.csv').open('w',newline='',encoding='utf-8-sig') as f:
-        w=csv.writer(f);w.writerow(['Model',*PAPER_COLUMNS])
-        for kind in models:w.writerow([kind,*[output[kind]['summary'][k] for k in PAPER_COLUMNS]])
+        columns = PAPER_COLUMNS + (TRUCKDRIVE_COLUMNS if any('Trailer ADE (m)' in output[k]['summary'] for k in models) else ())
+        w=csv.writer(f);w.writerow(['Model',*columns])
+        for kind in models:w.writerow([kind,*[output[kind]['summary'].get(k) for k in columns]])
     with (out/'koopman_prediction_errors_curve.csv').open('w',newline='',encoding='utf-8-sig') as f:
         w=csv.writer(f);w.writerow(['time_s',*models])
         dt=float(cfg['data'].get('dt_s',.1))
@@ -617,6 +624,9 @@ def _chassis_prediction_batch(ep, start, history_steps, count, prediction_steps)
             ep.controls[k:k+prediction_steps] for k in origins]).copy()),
         'target_poses': torch.from_numpy(np.stack([
             ep.poses[k:k+prediction_steps+1] for k in origins]).copy()),
+        **({'target_trailer_poses': torch.from_numpy(np.stack([
+            ep.trailer_poses[k:k+prediction_steps+1] for k in origins]).copy())}
+           if ep.trailer_poses is not None else {}),
         'conditions': torch.tensor([
             [float(ep.info['payload_kg']), float(ep.info['road_mu'])]
             for _ in origins], dtype=torch.float32),
@@ -718,7 +728,7 @@ def plot_chassis_comparison(cfg, project_root, output_dir, *, split='test',
                     prediction = _run_model(loaded_models[kind], kind, batch, device, dt)
                 states = prediction['states'][:, prediction_steps].detach().cpu().numpy()
                 ltr = prediction['ltr'][:, prediction_steps].detach().cpu().numpy()
-                if states.shape != (h + 1, 5) or ltr.shape != (h + 1,):
+                if states.shape != (h + 1, loaded_models[kind].state_dim) or ltr.shape != (h + 1,):
                     raise ValueError(f'{kind} prediction shape mismatch on {ep.id}')
                 if not (np.isfinite(states).all() and np.isfinite(ltr).all()):
                     raise ValueError(f'{kind} predicted nonfinite chassis response on {ep.id}')
@@ -831,7 +841,8 @@ def controlled_chassis(cfg,project_root,case_files,device='auto',output_path=Non
     """
     if len(case_files)!=3:raise ValueError('Exactly three [A,B,C] accepted NPZ cases required')
     ep_paths=[resolve(project_root,p) for p in case_files]
-    eps=discover_episodes([str(p.parent) for p in ep_paths],project_root,require_accepted=True)
+    eps=discover_episodes([str(p.parent) for p in ep_paths],project_root,require_accepted=True,
+                          state_dim=int(cfg.get('model',{}).get('state_dim',5)))
     lookup={str(e.path.resolve()):e for e in eps}
     cases=[lookup[str(p.resolve())] for p in ep_paths]
     a,b,c=cases
