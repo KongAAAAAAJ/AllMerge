@@ -26,7 +26,3 @@ model:
 
 执行：
 python highway_env/vehicle/koopman/scripts/run_training.py train --model K2 --device cuda --outputs G:/all_merge/outputs/koopman/checkpoints/v0
-
-## K2-Fuel Direct Prediction V2
-
-K2-Fuel retains the K2 Koopman dynamics and predicts fuel rate with a trainable direct head. The TruckSim Fuel Rate Map is used only to generate offline supervision during dataset collection; it is not loaded by the trained model at inference. Fuel labels stored in the dataset remain in kg/s and kg, and the training objective converts them to L/s and L using the estimated density configured in `model.fuel.fuel_density_kg_per_l` (0.84 kg/L by default). Model outputs are `fuel_rate_lps`, `fuel_volume_l`, and `cumulative_fuel_l`.
