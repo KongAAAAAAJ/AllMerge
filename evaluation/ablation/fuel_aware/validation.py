@@ -72,8 +72,6 @@ def k2_structure_signature(model) -> str:
     structure = {
         'model_type': metadata['model_type'],
         'model_kwargs': kwargs,
-        'normalization': metadata['normalization'],
-        'condition_normalization': metadata['condition_normalization'],
         'condition_hidden': metadata['condition_hidden'],
     }
     return _stable_hash(structure)
@@ -99,7 +97,7 @@ def check_ablation_objectives(method: str, model, params: FuelParameters):
         raise ValueError(f'{method} requires anchor_consistent training')
     if model.vehicle_model.kind != 'koopman_k2':
         raise ValueError(f'{method} requires Koopman K2 execution')
-    if bool(model.vehicle_model.fuel_enabled) != (method == 'K2_FUEL'):
+    if bool(model.vehicle_model.koopman.fuel_enabled) != (method == 'K2_FUEL'):
         raise ValueError(f'{method} uses the wrong frozen K2 execution checkpoint')
     if not math.isclose(float(loss_cfg['trajectory']['weight']), 1.0, abs_tol=1e-8):
         raise ValueError(f'{method}: expected trajectory.weight=1.0')

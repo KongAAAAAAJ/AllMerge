@@ -176,7 +176,7 @@ def eval_payload_ablation(checkpoints, *, yaml_config, dataset_root,
                 k2_signature=k2_signature(model),
                 k2_structure_signature=k2_structure_signature(model),
                 execution_kind=model.vehicle_model.kind,
-                fuel_enabled=model.vehicle_model.fuel_enabled,
+                fuel_enabled=model.vehicle_model.koopman.fuel_enabled,
                 mode_selection=model.loss_config.get('mode_selection'),
             )
             if reference is None:
@@ -187,7 +187,7 @@ def eval_payload_ablation(checkpoints, *, yaml_config, dataset_root,
                 sha256=checkpoint_hash(checkpoint),
                 epoch=payload.get('epoch'),
                 fuel_source=model.loss_config['fuel']['source'],
-                fuel_enabled=model.vehicle_model.fuel_enabled,
+                fuel_enabled=model.vehicle_model.koopman.fuel_enabled,
                 training_loss_config=model.loss_config,
                 k2_signature=metadata['k2_signature'],
             )

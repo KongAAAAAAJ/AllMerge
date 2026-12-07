@@ -369,7 +369,7 @@ def command_closed_loop(args):
                 f"TruckSim solver dt={backend.dt:g}s must divide controller dt={target_dt:g}s exactly"
             )
         controller = TruckDriveActuatorController(
-            actuator_cfg, dt=target_dt, allow_uncalibrated=True
+            actuator_cfg, dt=target_dt
         )
         t0 = backend.current_time
         for stage in stages:
