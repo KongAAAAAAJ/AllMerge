@@ -5,7 +5,9 @@ from .geometry import arc, clean_line, global_points, project, interpolate, wrap
 
 
 def refs(value):
-    return [] if value=='' else [int(x) for x in value] if isinstance(value,list) else [int(value)]
+    if isinstance(value, str):
+        return [int(x) for x in value.split()]
+    return [int(x) for x in value] if isinstance(value, list) else [int(value)]
 
 
 @dataclass
