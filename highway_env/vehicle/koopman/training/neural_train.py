@@ -37,8 +37,10 @@ def construct_model(kind, cfg, manifest):
         if fuel_enabled:
             conditional_kwargs.update({
                 'engine_torque_map_path':fuel_cfg['engine_torque_map_path'],
-                'fuel_rate_map_path':fuel_cfg['fuel_rate_map_path'],
                 'fuel_rpm_max':float(fuel_cfg.get('fuel_rpm_max',2500.0)),
+                'fuel_density_kg_per_l':float(fuel_cfg['fuel_density_kg_per_l']),
+                'fuel_rate_scale_lps':float(fuel_cfg['scales']['fuel_rate_lps']),
+                'engine_torque_scale_nm':float(fuel_cfg['scales']['engine_torque_nm']),
             })
         kwargs.update(conditional_kwargs)
         model=ConditionalKoopman(kind,
@@ -102,13 +104,15 @@ def objective(model,kind,batch,cfg):
         torque_loss=smooth((pred['engine_torque_nm']-batch['target_engine_torque_nm'])/
                            float(scales['engine_torque_nm']),
                            torch.zeros_like(batch['target_engine_torque_nm']))
-        fuel_rate_loss=smooth((pred['fuel_rate_kgps']-batch['target_fuel_rate_kgps'])/
-                              float(scales['fuel_rate_kgps']),
-                              torch.zeros_like(batch['target_fuel_rate_kgps']))
-        pred_cumulative=torch.cumsum(pred['fuel_mass_kg'],dim=-1)
-        target_cumulative=torch.cumsum(batch['target_fuel_mass_kg'],dim=-1)
-        cumulative_loss=smooth((pred_cumulative-target_cumulative)/
-                               float(scales['cumulative_fuel_kg']),
+        fuel_density=float(cfg['model']['fuel']['fuel_density_kg_per_l'])
+        target_fuel_rate_lps=batch['target_fuel_rate_kgps']/fuel_density
+        target_fuel_volume_l=batch['target_fuel_mass_kg']/fuel_density
+        fuel_rate_loss=smooth((pred['fuel_rate_lps']-target_fuel_rate_lps)/
+                              float(scales['fuel_rate_lps']),
+                              torch.zeros_like(target_fuel_rate_lps))
+        target_cumulative=torch.cumsum(target_fuel_volume_l,dim=-1)
+        cumulative_loss=smooth((pred['cumulative_fuel_l']-target_cumulative)/
+                               float(scales['cumulative_fuel_l']),
                                torch.zeros_like(target_cumulative))
         total=total+float(fw['engine_rpm'])*rpm_loss
         total=total+float(fw['throttle'])*throttle_loss

@@ -1,4 +1,4 @@
-"""Differentiable bilinear readouts for TruckSim engine and fuel maps."""
+"""Differentiable bilinear readout for the TruckSim engine torque map."""
 from __future__ import annotations
 
 from pathlib import Path

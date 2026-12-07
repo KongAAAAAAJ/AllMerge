@@ -1,5 +1,5 @@
 # TruckDrive Cab/Trailer K2. The fuel labels are retained in the dataset;
-# this configuration trains the standard K2 without the auxiliary fuel head.
+# this configuration trains the standard K2 without the direct fuel-rate head.
 data:
   roots:
     - G:/all_merge/outputs/koopman/data/truckdrive_cabtrailer_v2
@@ -28,13 +28,13 @@ model:
   fuel:
     enabled: false
     engine_torque_map_path: highway_env/vehicle/parameters/maps/Engine_175kw_Diesel_3000RPM.csv
-    fuel_rate_map_path: highway_env/vehicle/parameters/maps/FuelRate_175kw_Diesel_3000RPM.csv
     fuel_rpm_max: 2500.0
+    fuel_density_kg_per_l: 0.84  # Estimated diesel density; kg-to-L supervision conversion.
     scales:
       engine_rpm: 2500.0
       engine_torque_nm: 1000.0
-      fuel_rate_kgps: 0.01
-      cumulative_fuel_kg: 0.02
+      fuel_rate_lps: 0.01
+      cumulative_fuel_l: 0.02
 
 training:
   device: auto

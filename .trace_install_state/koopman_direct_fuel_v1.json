@@ -1,0 +1,18 @@
+{
+  "package": "TRACE Koopman Direct Fuel",
+  "version": "1.0",
+  "fuel_density_kg_per_l": 0.84,
+  "fuel_prediction": "direct",
+  "fuel_rate_unit": "L/s",
+  "cumulative_fuel_unit": "L",
+  "installed_files": [
+    "configs/koopman/experiment.yaml",
+    "configs/koopman/experiment_truckdrive.yaml",
+    "configs/koopman/experiment_truckdrive_fuel.yaml",
+    "highway_env/vehicle/koopman/README.md",
+    "highway_env/vehicle/koopman/models/conditional_model.py",
+    "highway_env/vehicle/koopman/models/fuel_readout.py",
+    "highway_env/vehicle/koopman/training/neural_train.py",
+    "tests/test_koopman_direct_fuel.py"
+  ]
+}

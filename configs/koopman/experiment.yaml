@@ -23,15 +23,15 @@ model:
   hidden_dim: 128
   condition_hidden: 64
   fuel:
-    enabled: true  # Set true only when training K2 with TruckSim fuel labels.
+    enabled: true  # Direct fuel prediction is trained only for K2.
     engine_torque_map_path: highway_env/vehicle/parameters/maps/Engine_175kw_Diesel_3000RPM.csv
-    fuel_rate_map_path: highway_env/vehicle/parameters/maps/FuelRate_175kw_Diesel_3000RPM.csv
     fuel_rpm_max: 2500.0
+    fuel_density_kg_per_l: 0.84  # Estimated diesel density; kg-to-L supervision conversion.
     scales:
       engine_rpm: 2500.0
       engine_torque_nm: 1000.0
-      fuel_rate_kgps: 0.01
-      cumulative_fuel_kg: 0.02
+      fuel_rate_lps: 0.01
+      cumulative_fuel_l: 0.02
 
 edmd:
   ridge: 0.001
@@ -63,7 +63,7 @@ training:
     cumulative_fuel: 0.25
 
 outputs:
-  checkpoints: G:/all_merge/outputs/koopman/checkpoints/v1_fuel
-  evaluation: G:/all_merge/outputs/koopman/evaluation/v1_fuel
+  checkpoints: G:/all_merge/outputs/koopman/checkpoints/v2_direct_fuel
+  evaluation: G:/all_merge/outputs/koopman/evaluation/v2_direct_fuel
 
 
