@@ -130,7 +130,7 @@ def check_checkpoint_compatibility(reference, current, label):
                 'shared_loss_signature', 'k2_structure_signature',
                 'execution_kind', 'mode_selection'):
         if current[key] != reference[key]:
-            raise ValueError(f'{label}: {key} differs from K2 baseline')
+            raise ValueError(f'{label}: {key} differs from reference checkpoint')
     if current['execution_kind'] != 'koopman_k2':
         raise ValueError(f'{label}: fuel ablation requires Koopman K2 execution')
     method = label.split('@', 1)[0]

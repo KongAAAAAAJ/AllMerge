@@ -96,8 +96,7 @@ def _arc_path(xy):
 
 
 def select_figure_samples(groups, payloads, records, traces):
-    """Select one representative sample per payload across all three methods."""
-    from .validation import REQUIRED_LABELS
+    """Select one representative sample per payload across selected methods."""
 
     rows = defaultdict(list)
     for row in records:
@@ -106,23 +105,24 @@ def select_figure_samples(groups, payloads, records, traces):
     for payload in payloads:
         candidates = []
         for idx in groups[payload]:
-            method_rows = [rows[idx, method] for method in REQUIRED_LABELS]
+            methods = list(traces[idx])
+            method_rows = [rows[idx, method] for method in methods]
             fuel_intensity = [
                 sum(r['fuel_l'] for r in reps) / sum(r['distance_m'] for r in reps)
                 for reps in method_rows
             ]
             paths = {
                 method: [_arc_path(r['xy']) for r in traces[idx][method]]
-                for method in REQUIRED_LABELS
+                for method in methods
             }
             speeds = {
                 method: np.mean([r['speeds_kmh'] for r in traces[idx][method]], axis=0)
-                for method in REQUIRED_LABELS
+                for method in methods
             }
             path_gaps = []
             speed_gaps = []
-            for i, method_a in enumerate(REQUIRED_LABELS):
-                for method_b in REQUIRED_LABELS[i + 1:]:
+            for i, method_a in enumerate(methods):
+                for method_b in methods[i + 1:]:
                     path_gaps.append(float(np.linalg.norm(
                         np.asarray(paths[method_a]) - np.asarray(paths[method_b]), axis=2).mean()))
                     speed_gaps.append(float(np.abs(
@@ -133,10 +133,10 @@ def select_figure_samples(groups, payloads, records, traces):
                 original_sample_index=method_rows[0][0]['original_sample_index'],
                 worst_ade_m=max(float(np.mean([r['ade_m'] for r in reps])) for reps in method_rows),
                 worst_fde_m=max(float(np.mean([r['fde_m'] for r in reps])) for reps in method_rows),
-                path_gap_m=float(np.mean(path_gaps)),
+                path_gap_m=float(np.mean(path_gaps)) if path_gaps else 0.0,
                 fuel_spread_rate=(max(fuel_intensity) - min(fuel_intensity)) /
                     max(max(fuel_intensity), 1e-12),
-                speed_gap_kmh=float(np.mean(speed_gaps)),
+                speed_gap_kmh=float(np.mean(speed_gaps)) if speed_gaps else 0.0,
                 payload_kg=float(all_rows[0]['payload_kg']),
             ))
         quality = np.maximum.reduce([

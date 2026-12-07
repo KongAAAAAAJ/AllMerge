@@ -15,7 +15,7 @@ METRICS = ('fuel_l_per_100km', 'fuel_l_per_4s', 'progress_m',
 
 
 def parse_multi_checkpoint_specs(specs: list[str]):
-    """Parse METHOD=path or METHOD@TRAIN_SEED=path for all three methods."""
+    """Parse METHOD=path or METHOD@TRAIN_SEED=path for selected methods."""
     result = {}
     for spec in specs:
         name, sep, value = spec.partition('=')
@@ -33,12 +33,13 @@ def parse_multi_checkpoint_specs(specs: list[str]):
     by_method = defaultdict(set)
     for method, train_seed in result:
         by_method[method].add(train_seed)
-    if set(by_method) != set(REQUIRED_LABELS):
-        raise ValueError('Provide exactly these checkpoints: ' + ', '.join(REQUIRED_LABELS))
-    baseline_seeds = by_method['K2']
+    if not by_method:
+        raise ValueError('Provide at least one checkpoint')
+    baseline = next(method for method in REQUIRED_LABELS if method in by_method)
+    baseline_seeds = by_method[baseline]
     for method, seeds in by_method.items():
         if seeds != baseline_seeds:
-            raise ValueError(f'Unpaired training seeds: {method}={sorted(seeds)}, K2={sorted(baseline_seeds)}')
+            raise ValueError(f'Unpaired training seeds: {method}={sorted(seeds)}, {baseline}={sorted(baseline_seeds)}')
     if len(baseline_seeds) > 1 and 'single' in baseline_seeds:
         raise ValueError('Use explicit train-seed IDs (K2@0 etc.) for repeated trainings')
     return result
@@ -87,7 +88,7 @@ def summarize_multiseed(by_method_train_inference):
     """Pool identical samples per inference run, then summarize repeated runs."""
     result = {}
     details = []
-    for method in REQUIRED_LABELS:
+    for method in (label for label in REQUIRED_LABELS if label in by_method_train_inference):
         train_groups = by_method_train_inference[method]
         training_mean_stats = defaultdict(list)
         within_training_std = defaultdict(list)

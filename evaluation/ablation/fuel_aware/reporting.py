@@ -1,4 +1,4 @@
-"""Paper tables and figures for the three TRACE fuel execution chains."""
+"""Paper tables and figures for selected TRACE fuel execution chains."""
 from __future__ import annotations
 
 import numpy as np
@@ -34,8 +34,9 @@ def latex_payload_table(rows, payloads):
         r'\shortstack{\textbf{FDE}\\\textbf{(m)} $\downarrow$} \\',
         r'\hline',
     ]
+    methods = [method for method in REQUIRED_LABELS if any(row['method'] == method for row in rows)]
     for payload in payloads:
-        for index, method in enumerate(REQUIRED_LABELS):
+        for index, method in enumerate(methods):
             if (payload, method) not in lookup:
                 raise ValueError(f'Cannot create paper table: missing {method} at {payload} kg')
             row = lookup[(payload, method)]
@@ -77,11 +78,8 @@ def draw_payload_figure(path, curves, payloads, dt):
     time = np.arange(41, dtype=np.float64) * dt
     for row, payload in enumerate(payloads):
         ax_speed, ax_xy = axes[row]
-        if payload not in curves or set(curves[payload]) != set(REQUIRED_LABELS):
-            raise ValueError(f'Missing three-method figure traces for payload {payload}')
         truth_sets = []
-        for method in REQUIRED_LABELS:
-            repeats = curves[payload][method]
+        for method, repeats in curves[payload].items():
             speed = np.asarray([item['speeds_kmh'] for item in repeats], dtype=np.float64)
             xy = np.asarray([item['xy'] for item in repeats], dtype=np.float64)
             mean = speed.mean(axis=0)
@@ -123,7 +121,7 @@ def draw_payload_figure(path, curves, payloads, dt):
 
 
 def draw_fuel_figure(path, curves, payloads, dt):
-    """Plot common VT-CPFM cumulative fuel for all three methods."""
+    """Plot common VT-CPFM cumulative fuel for selected methods."""
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
@@ -132,8 +130,7 @@ def draw_fuel_figure(path, curves, payloads, dt):
     time = np.arange(41, dtype=np.float64) * dt
     for index, payload in enumerate(payloads):
         axis = axes[index]
-        for method in REQUIRED_LABELS:
-            repeats = curves[payload][method]
+        for method, repeats in curves[payload].items():
             values = np.asarray([item['cumulative_fuel_l'] for item in repeats], dtype=np.float64)
             mean = values.mean(axis=0)
             std = values.std(axis=0, ddof=1) if len(values) > 1 else np.zeros_like(mean)

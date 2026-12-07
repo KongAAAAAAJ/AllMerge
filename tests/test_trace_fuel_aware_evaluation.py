@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+from itertools import combinations
 import json
 import sys
 import types
@@ -25,16 +26,21 @@ from highway_env.planner.diffusion.common.fuel import (
 )
 from highway_env.planner.diffusion.config.experiment import load_mode_yaml
 from evaluation.ablation.fuel_aware.validation import (
-    REQUIRED_LABELS, check_checkpoint_compatibility,
+    DISPLAY_NAMES, REQUIRED_LABELS, check_checkpoint_compatibility,
 )
 from evaluation.ablation.fuel_aware.statistics import (
     parse_multi_checkpoint_specs, parse_seeds, summarize_records, summarize_multiseed,
 )
-from evaluation.ablation.fuel_aware.sampling import parse_payloads, select_payload_samples
+from evaluation.ablation.fuel_aware.sampling import (
+    parse_payloads, select_payload_samples, select_figure_samples,
+)
 from evaluation.ablation.fuel_aware.reporting import (
-    latex_payload_table, _normal_sd_band,
+    latex_payload_table, _normal_sd_band, draw_payload_figure, draw_fuel_figure,
 )
 from evaluation.ablation.fuel_aware.runner import eval_payload_ablation
+
+METHOD_SUBSETS = [subset for size in (1, 2, 3)
+                  for subset in combinations(REQUIRED_LABELS, size)]
 
 SMALL = dict(d_model=32, d_ffn=64, num_heads=4, num_modes=3,
              num_scene_layers=0, num_denoiser_layers=1, dropout=0.0)
@@ -210,15 +216,30 @@ def _payload_dataset(tmp_path):
     return root
 
 
-def test_checkpoint_specs_require_three_paired_methods():
+@pytest.mark.parametrize('methods', METHOD_SUBSETS)
+def test_checkpoint_specs_accept_selected_paired_methods(methods):
+    parsed = parse_multi_checkpoint_specs([
+        f'{method}@{seed}={method}_{seed}.pt'
+        for method in methods for seed in (0, 1)
+    ])
+    assert set(parsed) == {(method, str(seed)) for method in methods for seed in (0, 1)}
+
+
+def test_checkpoint_specs_require_paired_methods():
     parsed = parse_multi_checkpoint_specs([
         'K2@0=k2_0.pt', 'K2_VT_CPFM@0=vt_0.pt', 'K2_FUEL@0=fuel_0.pt',
         'K2@1=k2_1.pt', 'K2_VT_CPFM@1=vt_1.pt', 'K2_FUEL@1=fuel_1.pt',
     ])
     assert ('K2_FUEL', '1') in parsed
     assert parse_seeds('0,1,2') == [0, 1, 2]
-    with pytest.raises(ValueError, match='exactly'):
-        parse_multi_checkpoint_specs(['K2=a.pt', 'K2_FUEL=b.pt'])
+    with pytest.raises(ValueError, match='at least one'):
+        parse_multi_checkpoint_specs([])
+    with pytest.raises(ValueError, match='Duplicate'):
+        parse_multi_checkpoint_specs(['K2=a.pt', 'K2=b.pt'])
+    with pytest.raises(ValueError, match='Invalid method'):
+        parse_multi_checkpoint_specs(['UNKNOWN=a.pt'])
+    with pytest.raises(ValueError, match='Unpaired'):
+        parse_multi_checkpoint_specs(['K2_VT_CPFM@0=a.pt', 'K2_FUEL@1=b.pt'])
     with pytest.raises(ValueError, match='Unpaired'):
         parse_multi_checkpoint_specs([
             'K2@0=a.pt', 'K2@1=b.pt', 'K2_VT_CPFM@0=c.pt', 'K2_VT_CPFM@1=d.pt',
@@ -283,6 +304,51 @@ def test_three_method_latex_table():
     assert table.count('K2 + VT-CPFM') == 3
     assert table.count(r'\textbf{K2-Fuel (Ours)}') == 3
     assert table.count(r'\textbf{10.00}') == 12
+
+
+@pytest.mark.parametrize('methods', METHOD_SUBSETS)
+def test_selected_method_statistics_and_reports(tmp_path, methods):
+    payloads = (0., 3500., 7000.)
+    groups = {payload: [2 * i, 2 * i + 1] for i, payload in enumerate(payloads)}
+    records, traces = [], {}
+    for payload, indices in groups.items():
+        for idx in indices:
+            traces[idx] = {}
+            for method in methods:
+                records.append(dict(
+                    **_metric_row(.01, 80., 80., 1. + idx % 2, 2. + idx % 2),
+                    sample_index=idx, original_sample_index=idx, method=method,
+                    payload_kg=payload))
+                xy = np.c_[np.linspace(0., 80., 41), np.zeros(41)]
+                traces[idx][method] = [dict(
+                    xy=xy, gt_xy=xy, speeds_kmh=np.full(41, 72.),
+                    cumulative_fuel_l=np.linspace(0., .01, 41))]
+    summary, details = summarize_multiseed({
+        method: {'single': {0: [row for row in records if row['method'] == method]}}
+        for method in reversed(methods)
+    })
+    assert list(summary) == list(methods)
+    assert len(details) == len(methods)
+    selected, selection_details = select_figure_samples(groups, payloads, records, traces)
+    assert selected == {payload: indices[0] for payload, indices in groups.items()}
+    for detail in selection_details.values():
+        assert all(np.isfinite(value) for value in detail.values())
+        if len(methods) == 1:
+            assert detail['path_gap_m'] == detail['speed_gap_kmh'] == detail['fuel_spread_rate'] == 0.
+    table = latex_payload_table([
+        dict(payload_kg=payload, **summary[method])
+        for payload in payloads for method in methods
+    ], payloads)
+    for method in REQUIRED_LABELS:
+        label = DISPLAY_NAMES[method]
+        if method == 'K2_FUEL':
+            label = r'\textbf{' + label + '}'
+        assert table.count(label + ' &') == (3 if method in methods else 0)
+    curves = {payload: traces[idx] for payload, idx in selected.items()}
+    draw_payload_figure(tmp_path / 'trajectories.pdf', curves, payloads, .1)
+    draw_fuel_figure(tmp_path / 'fuel.pdf', curves, payloads, .1)
+    for filename in ('trajectories.pdf', 'trajectories.png', 'fuel.pdf', 'fuel.png'):
+        assert (tmp_path / filename).stat().st_size > 50
 
 
 def test_fuel_objective_sources_and_gradient():
@@ -398,7 +464,63 @@ def test_k2_fuel_checkpoint_compatibility_is_not_compared_by_full_hash():
             {**reference, 'k2_signature': 'different'}, 'K2_VT_CPFM@single')
 
 
-def test_end_to_end_three_method_evaluation_smoke(tmp_path):
+def test_two_method_runner_without_k2(tmp_path, monkeypatch):
+    """Exercise orchestration with synthetic inference, independent of planner loading."""
+    from unittest.mock import Mock
+    from evaluation.ablation.fuel_aware import runner
+    from evaluation.ablation.fuel_aware.validation import FUEL_SOURCES
+
+    methods = ('K2_VT_CPFM', 'K2_FUEL')
+    checkpoints = {}
+    for method in reversed(methods):
+        path = tmp_path / f'{method}.pt'
+        path.write_bytes(method.encode())
+        checkpoints[method] = path
+
+    def load_checkpoint(path, **kwargs):
+        method = path.stem
+        losses = load_mode_yaml('configs/train/fuel_ablation/base.yaml')['losses']
+        losses['fuel'].update(source=FUEL_SOURCES[method], relative_weight=.1)
+        model = Mock(loss_config=losses)
+        model.vehicle_model.kind = 'koopman_k2'
+        model.vehicle_model.fuel_enabled = method == 'K2_FUEL'
+        model.to.return_value = model
+        return model, dict(model_config=SMALL, control_config=CTRL, anchors_config={})
+
+    def infer(model, dataset, *, method, train_seed, seed, **kwargs):
+        rows, traces = [], {}
+        for idx in range(len(dataset)):
+            shard, sample = dataset._index[idx]
+            rows.append(dict(
+                **_metric_row(.01, 80., 80., 1., 2.),
+                fuel_l_per_100km=12.5, method=method, train_seed=train_seed,
+                inference_seed=seed, sample_index=idx,
+                original_sample_index=dataset.source_indices[idx],
+                shard_name=dataset.shard_paths[shard].name, shard_sample_index=sample,
+                payload_kg=float(dataset[idx][1]['koopman_payload_kg'].item()),
+                road_mu=.6, initial_speed_kmh=72.))
+            xy = np.c_[np.linspace(0., 80., 41), np.zeros(41)]
+            traces[idx] = dict(xy=xy, gt_xy=xy, speeds_kmh=np.full(41, 72.),
+                               cumulative_fuel_l=np.linspace(0., .01, 41))
+        return rows, traces
+
+    monkeypatch.setattr(runner, 'load_control_checkpoint', load_checkpoint)
+    monkeypatch.setattr(runner, 'k2_signature', lambda model: str(model.vehicle_model.fuel_enabled))
+    monkeypatch.setattr(runner, 'k2_structure_signature', lambda model: 'shared')
+    monkeypatch.setattr(runner, '_infer_one', infer)
+    result = eval_payload_ablation(
+        checkpoints, yaml_config='configs/train/fuel_ablation/base.yaml',
+        dataset_root=_payload_dataset(tmp_path), split='test', num_samples=3,
+        device='cpu', inference_seeds=[0], output_dir=tmp_path / 'evaluation')
+    assert list(result['summary']) == list(methods)
+    assert len(result['summary_by_payload']) == 6
+    assert result['manifest']['methods'] == list(methods)
+    assert set(result['manifest']['method_names']) == set(methods)
+    assert set(result['manifest']['fuel_objectives']) == set(methods)
+
+
+@pytest.mark.parametrize('methods', METHOD_SUBSETS)
+def test_end_to_end_selected_method_evaluation_smoke(tmp_path, methods):
     dataset_root = _payload_dataset(tmp_path)
     k2_checkpoint = tmp_path / 'execution_ordinary_k2.pt'
     k2_fuel_checkpoint = tmp_path / 'execution_k2_fuel.pt'
@@ -410,6 +532,8 @@ def test_end_to_end_three_method_evaluation_smoke(tmp_path):
         ('K2_VT_CPFM', 'vt_cpfm', .1, k2_checkpoint, 1),
         ('K2_FUEL', 'koopman_fuel', .1, k2_fuel_checkpoint, 2),
     ):
+        if method not in methods:
+            continue
         planner_checkpoint = tmp_path / f'planner_{method.lower()}.pt'
         _save_ablation_planner(planner_checkpoint, execution_checkpoint,
                                source=source, relative_weight=weight, seed=seed)
@@ -422,7 +546,25 @@ def test_end_to_end_three_method_evaluation_smoke(tmp_path):
         payloads=[0., 3500., 7000.], progress_threshold_m=60.,
         output_dir=output,
     )
-    assert len(result['summary_by_payload']) == 9
+    assert len(result['summary_by_payload']) == 3 * len(methods)
+    assert list(result['summary']) == list(methods)
+    manifest = result['manifest']
+    assert manifest['methods'] == list(methods)
+    assert set(manifest['method_names']) == set(methods)
+    assert set(manifest['fuel_objectives']) == set(methods)
+    table = (output / 'fuel_ablation_table.tex').read_text(encoding='utf-8')
+    for method in REQUIRED_LABELS:
+        label = DISPLAY_NAMES[method]
+        if method == 'K2_FUEL':
+            label = r'\textbf{' + label + '}'
+        assert table.count(label + ' &') == (3 if method in methods else 0)
+    if len(methods) == 1:
+        for example in manifest['figure_examples'].values():
+            assert example['path_gap_m'] == 0.
+            assert example['speed_gap_kmh'] == 0.
+            assert example['fuel_spread_rate'] == 0.
+            assert all(np.isfinite(example[key]) for key in (
+                'quality_score', 'combined_score', 'worst_ade_m', 'worst_fde_m'))
     for name in ('metrics_summary.csv', 'metrics_summary_by_payload.csv',
                  'metrics_per_sample.csv', 'fuel_ablation_table.tex',
                  'fuel_ablation.pdf', 'fuel_ablation.png',
@@ -432,7 +574,8 @@ def test_end_to_end_three_method_evaluation_smoke(tmp_path):
     with (output / 'metrics_per_sample.csv').open(encoding='utf-8') as stream:
         import csv
         rows = list(csv.DictReader(stream))
-    assert len(rows) == 9
+    assert len(rows) == 3 * len(methods)
+    assert {row['method'] for row in rows} == set(methods)
     native = [row['native_fuel_kg'] for row in rows if row['method'] == 'K2_FUEL']
     assert all(value not in ('', 'None') for value in native)
     assert all(row['native_fuel_kg'] == '' for row in rows if row['method'] != 'K2_FUEL')

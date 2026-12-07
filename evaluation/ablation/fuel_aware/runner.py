@@ -22,7 +22,7 @@ from .reporting import (TABLE_METRICS, draw_fuel_figure, draw_payload_figure,
 from .sampling import parse_payloads, select_figure_samples, select_payload_samples
 from .statistics import (_write_csv, parse_multi_checkpoint_specs, parse_seeds,
                          summarize_multiseed, summarize_per_sample_repeats)
-from .validation import (DISPLAY_NAMES, REQUIRED_LABELS, check_ablation_objectives,
+from .validation import (DISPLAY_NAMES, REQUIRED_LABELS, FUEL_SOURCES, check_ablation_objectives,
                          check_checkpoint_compatibility, checkpoint_hash,
                          fuel_parameters_from_yaml, k2_signature,
                          k2_structure_signature, resolve_device,
@@ -133,14 +133,15 @@ def eval_payload_ablation(checkpoints, *, yaml_config, dataset_root,
     checkpoint_map = checkpoints if all(isinstance(key, tuple) for key in checkpoints) else {
         (method, 'single'): path for method, path in checkpoints.items()
     }
-    methods = list(REQUIRED_LABELS)
+    selected_methods = {method for method, _ in checkpoint_map}
+    if not selected_methods or not selected_methods <= set(REQUIRED_LABELS):
+        raise ValueError('Select one or more of: ' + ', '.join(REQUIRED_LABELS))
+    methods = [method for method in REQUIRED_LABELS if method in selected_methods]
     train_ids = sorted({seed for _, seed in checkpoint_map})
     for train_seed in train_ids:
         missing = [method for method in methods if (method, train_seed) not in checkpoint_map]
         if missing:
             raise ValueError(f'Missing paired checkpoints for train seed {train_seed}: {missing}')
-    if set(method for method, _ in checkpoint_map) != set(methods):
-        raise ValueError('Fuel ablation requires K2, K2_VT_CPFM and K2_FUEL checkpoints')
     if num_samples < 0 or 0 < num_samples < 3 or batch_size < 1 or num_workers < 0:
         raise ValueError('Invalid evaluation size or batch setting')
 
@@ -222,7 +223,7 @@ def eval_payload_ablation(checkpoints, *, yaml_config, dataset_root,
                 torch.cuda.empty_cache()
 
     expected = [(row['shard_name'], row['shard_sample_index'])
-                for row in records['K2'][train_ids[0]][inference_seeds[0]]]
+                for row in records[methods[0]][train_ids[0]][inference_seeds[0]]]
     for method in methods:
         for train_seed in train_ids:
             for inference_seed in inference_seeds:
@@ -264,13 +265,12 @@ def eval_payload_ablation(checkpoints, *, yaml_config, dataset_root,
                      payloads, reference['control_config']['dt'])
 
     manifest = dict(
-        study='TRACE three-chain fuel-aware open-loop ablation',
+        study='TRACE fuel-aware open-loop ablation',
         evaluation_type='open_loop',
         success_metric=False,
         methods=methods,
-        method_names=DISPLAY_NAMES,
-        fuel_objectives={'K2': 'none', 'K2_VT_CPFM': 'vt_cpfm',
-                         'K2_FUEL': 'koopman_fuel'},
+        method_names={method: DISPLAY_NAMES[method] for method in methods},
+        fuel_objectives={method: FUEL_SOURCES[method] for method in methods},
         paper_comparison=methods,
         paper_metrics=TABLE_METRICS,
         auxiliary_metrics=('pvr_pct', 'goal_terminal_error_m',
@@ -297,7 +297,7 @@ def eval_payload_ablation(checkpoints, *, yaml_config, dataset_root,
         frozen_k2_signature_k2=reference['k2_signature'],
         configuration=str(resolve_repo_file(yaml_config)),
         checkpoint_info=checkpoint_info,
-        common_fuel_evaluation='VT-CPFM applied to predicted K2 longitudinal speeds for all three methods',
+        common_fuel_evaluation='VT-CPFM applied to predicted K2 longitudinal speeds for selected methods',
         native_fuel_diagnostic='K2-Fuel native cumulative fuel readout in kg, recorded only for K2-Fuel',
         fuel_definition='100000 * sum(VT-CPFM fuel [L]) / sum(K2 executed XY distance [m]) for each run',
         fuel_note='Common VT-CPFM values are model-based estimates, not TruckSim measured fuel. K2-Fuel native predictions are separately recorded in kg.',
@@ -316,7 +316,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         description='TRACE K2 / K2 + VT-CPFM / K2-Fuel payload-stratified evaluator')
     parser.add_argument('--checkpoint', action='append', required=True,
-        help='K2=path, K2_VT_CPFM=path, K2_FUEL=path; use @train_seed for repeated training runs')
+        help='Select 1-3 methods: K2=path, K2_VT_CPFM=path, K2_FUEL=path; use @train_seed for repeated training runs')
     parser.add_argument('--config', default='configs/train/fuel_ablation/base.yaml')
     parser.add_argument('--dataset-root', default=None)
     parser.add_argument('--split', choices=('train', 'val', 'test'), default='val')

@@ -33,7 +33,7 @@ from .window_selector import load_scene_pair, select_windows, window_payload
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DIAGNOSTIC_CONFIG = PROJECT_ROOT / "configs/diagnostics/truckdrive_consistency.yaml"
-DEFAULT_VEHICLE_CONFIG = PROJECT_ROOT / "configs/vehicles/truckdrive.yaml"
+DEFAULT_VEHICLE_CONFIG = PROJECT_ROOT / "configs/vehicles/truckdrive_calibration_v2.yaml"
 
 
 def _load_diagnostic_config(path):

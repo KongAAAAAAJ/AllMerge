@@ -62,6 +62,20 @@ python evaluation/ablation/run_fuel_aware.py ^
   --device cuda ^
   --output-dir G:/all_merge/outputs/fuel_ablation/evaluation
 
+  
+python evaluation/ablation/run_fuel_aware.py ^
+  --config configs/train/fuel_ablation/base.yaml ^
+  --checkpoint K2_VT_CPFM=G:/all_merge/outputs/fuel_ablation/k2_vt_cpfm/best.pt ^
+  --checkpoint K2_FUEL=G:/all_merge/outputs/fuel_ablation/k2_fuel/best.pt ^
+  --split test ^
+  --num-samples 0 ^
+  --payloads "0,3500,7000" ^
+  --seeds "0,1,2,3,4" ^
+  --batch-size 16 ^
+  --num-workers 0 ^
+  --device cuda ^
+  --output-dir G:/all_merge/outputs/fuel_ablation/evaluation
+
 
 
 
