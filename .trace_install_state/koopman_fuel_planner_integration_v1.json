@@ -1,0 +1,24 @@
+{
+  "package": "TRACE Koopman Fuel Planner Integration",
+  "version": "1.0",
+  "fuel_sources": [
+    "none",
+    "vt_cpfm",
+    "koopman_fuel"
+  ],
+  "fuel_rate_unit": "L/s",
+  "fuel_volume_unit": "L",
+  "direct_fuel_checkpoint": "G:/all_merge/outputs/koopman/checkpoints/v2_direct_fuel/k2/best.pt",
+  "installed_files": [
+    "configs/train/fuel_ablation/k2_fuel.yaml",
+    "evaluation/ablation/fuel_aware/metrics.py",
+    "evaluation/ablation/fuel_aware/runner.py",
+    "evaluation/ablation/fuel_aware/statistics.py",
+    "evaluation/ablation/fuel_aware/validation.py",
+    "highway_env/planner/diffusion/common/candidate_scoring.py",
+    "highway_env/planner/diffusion/common/execution.py",
+    "highway_env/planner/diffusion/common/fuel.py",
+    "highway_env/planner/diffusion/models/control.py",
+    "tests/test_trace_fuel_aware_evaluation.py"
+  ]
+}

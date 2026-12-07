@@ -9,7 +9,7 @@ control:
     output_dir: G:/all_merge/outputs/fuel_ablation/k2_fuel
   execution:
     model: koopman_k2
-    checkpoint: G:/all_merge/outputs/koopman/checkpoints/v1_fuel/k2/best.pt
+    checkpoint: G:/all_merge/outputs/koopman/checkpoints/v2_direct_fuel/k2/best.pt
   losses:
     fuel:
       source: koopman_fuel

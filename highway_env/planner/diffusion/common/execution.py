@@ -177,6 +177,11 @@ class VehicleExecution(nn.Module):
         ltr = out['ltr'].reshape(b, m, h + 1)
         result = {'poses': poses_local, 'speeds': states[..., 0],
                   'states': states, 'ltr': ltr}
+        for key in ('engine_rpm', 'throttle', 'engine_torque_nm',
+                    'fuel_rate_lps', 'fuel_volume_l', 'cumulative_fuel_l'):
+            if key in out:
+                value = out[key]
+                result[key] = value.reshape(b, m, *value.shape[1:])
         if self.koopman.state_dim == 11:
             trailer_world = out['trailer_pose'].reshape(b, m, h + 1, 3)
             tx = trailer_world[..., 0] - initial_pose[:, None, None, 0]

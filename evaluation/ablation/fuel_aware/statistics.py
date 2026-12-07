@@ -141,11 +141,11 @@ def summarize_per_sample_repeats(rows):
             infer_stds = [_avg_sd([row[key] for row in reps])[1] for reps in trainings.values()]
             record[key + '_mean'] = mean
             record[key + '_std'] = train_std if len(trainings) > 1 else float(np.mean(infer_stds))
-        native = [row['native_fuel_kg'] for reps in trainings.values()
-                  for row in reps if row.get('native_fuel_kg') is not None]
+        native = [row['native_fuel_l'] for reps in trainings.values()
+                  for row in reps if row.get('native_fuel_l') is not None]
         if native:
-            record['native_fuel_kg_mean'] = float(np.mean(native))
-            record['native_fuel_kg_std'] = float(np.std(native, ddof=1)) if len(native) > 1 else 0.0
+            record['native_fuel_l_mean'] = float(np.mean(native))
+            record['native_fuel_l_std'] = float(np.std(native, ddof=1)) if len(native) > 1 else 0.0
         result.append(record)
     return result
 

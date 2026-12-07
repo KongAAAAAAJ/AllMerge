@@ -35,14 +35,15 @@ class FuelParameters:
 
 def vt_cpfm_from_states(vx_mps: torch.Tensor, payload_kg: torch.Tensor,
                         params: FuelParameters, dt: float = 0.1):
-    """Compute differentiable fuel rate [B,H] and cumulative fuel [B].
+    """Compute differentiable fuel rate [B,H] in L/s and total volume [B] in L.
 
     Args:
         vx_mps: predicted (not commanded) longitudinal speeds [B,H+1].
         payload_kg: physical payload [B], held constant across horizon.
         params: calibrated VT-CPFM vehicle coefficients.
     Note:
-        Units of fuel rate/integral follow the alpha coefficient calibration.
+        alpha0/alpha1/alpha2 are calibrated to return fuel rate in L/s;
+        the integrated fuel_total is therefore in L.
     """
     params.validate()
     if vx_mps.ndim != 2 or vx_mps.shape[1] < 2:
@@ -59,8 +60,12 @@ def vt_cpfm_from_states(vx_mps: torch.Tensor, payload_kg: torch.Tensor,
     positive_power_kw = power_kw.clamp_min(0)
     fuel_rate = (params.alpha0 + params.alpha1 * positive_power_kw
                  + params.alpha2 * positive_power_kw.square())
-    return {'power_kw': power_kw, 'fuel_rate': fuel_rate,
-            'fuel_total': fuel_rate.sum(dim=1) * dt}
+    fuel_volume = fuel_rate * float(dt)
+    return {
+        'power_kw': power_kw,
+        'fuel_rate': fuel_rate,
+        'fuel_total': fuel_volume.sum(dim=1),
+    }
 
 
 def ltr_soft_objective(pred_ltr: torch.Tensor):
@@ -70,14 +75,14 @@ def ltr_soft_objective(pred_ltr: torch.Tensor):
     return pred_ltr[:, 1:].square().mean()
 
 
-def compute_fuel_objective(prediction: dict, payload_kg: torch.Tensor,
+def compute_fuel_objective(prediction: dict, payload_kg: torch.Tensor | None,
                            source: str, *, params: FuelParameters | None = None,
                            dt: float = 0.1) -> torch.Tensor:
-    """Return per-candidate fuel over the horizon as [B,M].
+    """Return predicted horizon fuel volume [B,M] in liters.
 
-    ``koopman_fuel`` uses the frozen K2-Fuel readout (kg); ``vt_cpfm``
-    evaluates predicted K2 speeds with the independent power model; ``none``
-    disables the objective.
+    ``koopman_fuel`` reads the frozen K2-Fuel direct output in liters;
+    ``vt_cpfm`` integrates the independent L/s power model; ``none`` disables
+    fuel optimization and returns zeros.
     """
     speeds = prediction['speeds']
     if speeds.ndim != 3:
@@ -86,13 +91,15 @@ def compute_fuel_objective(prediction: dict, payload_kg: torch.Tensor,
     if source == 'none':
         return speeds.new_zeros((batch, modes))
     if source == 'koopman_fuel':
-        cumulative = prediction['cumulative_fuel_kg']
+        cumulative = prediction['cumulative_fuel_l']
         if cumulative.shape != (batch, modes, steps - 1):
-            raise ValueError('K2-Fuel cumulative output must be [B,M,H]')
+            raise ValueError('K2-Fuel cumulative output must be [B,M,H] in liters')
         return cumulative[..., -1]
     if source == 'vt_cpfm':
         if params is None:
             raise ValueError('VT-CPFM fuel objective requires calibrated parameters')
+        if payload_kg is None:
+            raise ValueError('VT-CPFM fuel objective requires physical payload_kg')
         payload = payload_kg.to(speeds).reshape(batch)
         repeated_payload = payload[:, None].expand(batch, modes).reshape(-1)
         result = vt_cpfm_from_states(

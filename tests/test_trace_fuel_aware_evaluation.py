@@ -7,6 +7,7 @@ import json
 import sys
 import types
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -51,7 +52,6 @@ FUEL = dict(empty_mass_kg=4455., rolling_resistance=.007,
             drivetrain_efficiency=.86, alpha0=.00156,
             alpha1=.00008, alpha2=1e-8)
 ENGINE_MAP = 'highway_env/vehicle/parameters/maps/Engine_175kw_Diesel_3000RPM.csv'
-FUEL_MAP = 'highway_env/vehicle/parameters/maps/FuelRate_175kw_Diesel_3000RPM.csv'
 
 
 def _k2_checkpoint(path):
@@ -72,7 +72,8 @@ def _k2_fuel_checkpoint(path):
     conditions = dict(condition_mean=[3500., .6], condition_std=[1000., .1])
     kwargs = dict(history_steps=5, latent_dim=8, hidden_dim=16,
                   fuel_enabled=True, engine_torque_map_path=ENGINE_MAP,
-                  fuel_rate_map_path=FUEL_MAP, fuel_rpm_max=2500.)
+                  fuel_rpm_max=2500., fuel_density_kg_per_l=0.84,
+                  fuel_rate_scale_lps=0.01, engine_torque_scale_nm=1000.)
     model = ConditionalKoopman('K2', condition_hidden=12,
                                 **normalization, **conditions, **kwargs)
     torch.save(dict(model_type='K2', model_kwargs=kwargs,
@@ -359,16 +360,48 @@ def test_fuel_objective_sources_and_gradient():
     vt.sum().backward()
     assert speed.grad is not None and torch.isfinite(speed.grad).all()
     assert vt.shape == (2, 3)
-    native_mass = torch.full((2, 3, 40), .0001, requires_grad=True)
-    cumulative = torch.cumsum(native_mass, dim=-1)
+    native_volume = torch.full((2, 3, 40), .00001, requires_grad=True)
+    cumulative = torch.cumsum(native_volume, dim=-1)
     native = compute_fuel_objective(
-        {'speeds': speed.detach(), 'cumulative_fuel_kg': cumulative},
+        {'speeds': speed.detach(), 'cumulative_fuel_l': cumulative},
         payload, 'koopman_fuel')
     native.sum().backward()
-    assert native_mass.grad is not None and torch.isfinite(native_mass.grad).all()
+    assert native_volume.grad is not None and torch.isfinite(native_volume.grad).all()
     assert torch.equal(compute_fuel_objective({'speeds': speed.detach()}, payload, 'none'),
                        torch.zeros(2, 3))
 
+
+
+def test_anchor_relative_fuel_objective_dispatches_all_sources():
+    planner = ControlDiffusionPlanner.__new__(ControlDiffusionPlanner)
+    torch.nn.Module.__init__(planner)
+    planner.ctrl_cfg = SimpleNamespace(dt=0.1)
+    payload = torch.tensor([0.0, 3500.0])
+    valid = torch.ones((2, 3), dtype=torch.bool)
+    speeds = torch.linspace(20.0, 24.0, 41).view(1, 1, 41).expand(2, 3, 41).clone()
+    generated = {'speeds': speeds}
+    anchor = {'speeds': speeds.detach() * 0.95}
+
+    planner.loss_config = {'fuel': {'source': 'none', 'relative_epsilon': 1e-8}}
+    disabled = planner._relative_fuel_objective(generated, anchor, payload, valid)
+    assert disabled['loss'].item() == 0.0
+    assert disabled['ratio'].item() == 0.0
+
+    planner.loss_config = {'fuel': {'source': 'vt_cpfm', 'relative_epsilon': 1e-8,
+                                    'parameters': FUEL}}
+    vt = planner._relative_fuel_objective(generated, anchor, payload, valid)
+    assert vt['generated_fuel'].shape == (2, 3)
+    assert torch.isfinite(vt['loss'])
+
+    direct_volume = torch.full((2, 3, 40), 0.0002)
+    anchor_volume = torch.full((2, 3, 40), 0.0001)
+    planner.loss_config = {'fuel': {'source': 'koopman_fuel', 'relative_epsilon': 1e-8}}
+    direct = planner._relative_fuel_objective(
+        {**generated, 'cumulative_fuel_l': torch.cumsum(direct_volume, dim=-1)},
+        {**anchor, 'cumulative_fuel_l': torch.cumsum(anchor_volume, dim=-1)},
+        payload, valid)
+    assert torch.allclose(direct['ratio'], torch.tensor(2.0), atol=1e-6)
+    assert torch.allclose(direct['improvement_pct'], torch.tensor(-100.0), atol=1e-5)
 
 def test_vt_cpfm_execution_gradient_through_ordinary_k2(tmp_path):
     checkpoint = tmp_path / 'k2.pt'
@@ -377,7 +410,7 @@ def test_vt_cpfm_execution_gradient_through_ordinary_k2(tmp_path):
     saved['model_state']['B'][0, 0] = .5
     torch.save(saved, checkpoint)
     execution = VehicleExecution(dict(model='koopman_k2', checkpoint=str(checkpoint)))
-    assert not execution.fuel_enabled
+    assert not execution.koopman.fuel_enabled
     controls = torch.zeros(2, 3, 40, 2)
     controls[..., 0] = 1.0
     controls.requires_grad_()
@@ -402,7 +435,7 @@ def test_k2_fuel_execution_readout_gradient(tmp_path):
     checkpoint = tmp_path / 'k2_fuel.pt'
     _k2_fuel_checkpoint(checkpoint)
     execution = VehicleExecution(dict(model='koopman_k2', checkpoint=str(checkpoint)))
-    assert execution.fuel_enabled
+    assert execution.koopman.fuel_enabled
     controls = (torch.randn(2, 3, 40, 2) * .1).requires_grad_()
     context = {
         'koopman_state_hist_si': torch.zeros(2, 5, 5),
@@ -413,13 +446,74 @@ def test_k2_fuel_execution_readout_gradient(tmp_path):
     }
     context['koopman_state_hist_si'][:, :, 0] = 20.
     prediction = execution(controls, {}, context)
-    assert prediction['cumulative_fuel_kg'].shape == (2, 3, 40)
-    objective = compute_fuel_objective(
-        prediction, context['koopman_payload_kg'], 'koopman_fuel')
-    objective.mean().backward()
+    assert prediction['fuel_rate_lps'].shape == (2, 3, 40)
+    assert prediction['fuel_volume_l'].shape == (2, 3, 40)
+    assert prediction['cumulative_fuel_l'].shape == (2, 3, 40)
+    assert torch.allclose(
+        prediction['cumulative_fuel_l'][..., -1],
+        prediction['fuel_volume_l'].sum(dim=-1), atol=1e-7)
+    anchor_controls = (controls.detach() * 0.35)
+    with torch.no_grad():
+        anchor_prediction = execution(anchor_controls, {}, context)
+    planner = ControlDiffusionPlanner.__new__(ControlDiffusionPlanner)
+    torch.nn.Module.__init__(planner)
+    planner.loss_config = {'fuel': {'source': 'koopman_fuel', 'relative_epsilon': 1e-8}}
+    planner.ctrl_cfg = SimpleNamespace(dt=0.1)
+    relative = planner._relative_fuel_objective(
+        prediction, anchor_prediction, context['koopman_payload_kg'],
+        torch.ones((2, 3), dtype=torch.bool))
+    relative['loss'].backward()
     assert controls.grad is not None and torch.isfinite(controls.grad).all()
     assert controls.grad.abs().sum() > 0
+    assert all(parameter.grad is None for parameter in execution.koopman.parameters())
 
+
+
+def test_planner_control_head_gradient_flows_through_frozen_k2_fuel(tmp_path, monkeypatch):
+    checkpoint = tmp_path / 'k2_fuel_direct.pt'
+    _k2_fuel_checkpoint(checkpoint)
+
+    class _TestAnchorManager:
+        bank_sha256 = 'test-bank'
+        config = {'strategy': 'fixed'}
+
+    monkeypatch.setattr(
+        'highway_env.planner.fixed_anchor_manager.FixedAnchorManager',
+        lambda *args, **kwargs: _TestAnchorManager(),
+    )
+    planner = ControlDiffusionPlanner(
+        SMALL, CTRL,
+        execution_config=dict(model='koopman_k2', checkpoint=str(checkpoint)),
+        loss_config={
+            'fuel': {'source': 'koopman_fuel', 'relative_weight': 0.1},
+            'candidate_scoring': {'efficiency': {'fuel_weight': 0.0, 'progress_weight': 1.0}},
+        },
+        anchors_config={'strategy': 'fixed'},
+    )
+
+    batch, modes = 2, 3
+    tokens = torch.randn(batch, modes, SMALL['d_model'])
+    controls = torch.tanh(
+        planner.denoiser.control_head(tokens).reshape(batch, modes, 40, 2)
+    ) * planner.control_limits
+    context = {
+        'koopman_state_hist_si': torch.zeros(batch, 5, 5),
+        'koopman_control_hist_si': torch.zeros(batch, 4, 2),
+        'koopman_pose0_si': torch.zeros(batch, 3),
+        'koopman_payload_kg': torch.tensor([0.0, 3500.0]),
+        'koopman_road_mu': torch.tensor([0.6, 0.6]),
+    }
+    context['koopman_state_hist_si'][:, :, 0] = 20.0
+    prediction = planner.vehicle_model(controls, {}, context)
+    fuel_objective = compute_fuel_objective(
+        prediction, context['koopman_payload_kg'], 'koopman_fuel'
+    ).mean()
+    fuel_objective.backward()
+
+    grad = planner.denoiser.control_head[-1].weight.grad
+    assert grad is not None and torch.isfinite(grad).all()
+    assert grad.abs().sum() > 0
+    assert all(parameter.grad is None for parameter in planner.vehicle_model.koopman.parameters())
 
 def test_fuel_ablation_configs_are_three_distinct_chains():
     configs = {name: load_mode_yaml(f'configs/train/fuel_ablation/{name}.yaml')
@@ -432,11 +526,18 @@ def test_fuel_ablation_configs_are_three_distinct_chains():
         assert config['losses']['candidate_scoring']['efficiency']['fuel_weight'] == 0.
 
 
-def test_three_yaml_configs_pass_planner_objective_validation(tmp_path):
+def test_three_yaml_configs_pass_planner_objective_validation(tmp_path, monkeypatch):
     ordinary = tmp_path / 'k2.pt'
     fuel = tmp_path / 'k2_fuel.pt'
     _k2_checkpoint(ordinary)
     _k2_fuel_checkpoint(fuel)
+    class _TestAnchorManager:
+        bank_sha256 = 'test-bank'
+        config = {'strategy': 'fixed'}
+    monkeypatch.setattr(
+        'highway_env.planner.fixed_anchor_manager.FixedAnchorManager',
+        lambda *args, **kwargs: _TestAnchorManager(),
+    )
     for name, execution_checkpoint in (
         ('k2', ordinary), ('k2_vt_cpfm', ordinary), ('k2_fuel', fuel),
     ):
@@ -576,6 +677,6 @@ def test_end_to_end_selected_method_evaluation_smoke(tmp_path, methods):
         rows = list(csv.DictReader(stream))
     assert len(rows) == 3 * len(methods)
     assert {row['method'] for row in rows} == set(methods)
-    native = [row['native_fuel_kg'] for row in rows if row['method'] == 'K2_FUEL']
+    native = [row['native_fuel_l'] for row in rows if row['method'] == 'K2_FUEL']
     assert all(value not in ('', 'None') for value in native)
-    assert all(row['native_fuel_kg'] == '' for row in rows if row['method'] != 'K2_FUEL')
+    assert all(row['native_fuel_l'] == '' for row in rows if row['method'] != 'K2_FUEL')

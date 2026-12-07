@@ -19,7 +19,7 @@ from .safety_losses import (
     road_boundary_safety_loss,
 )
 from .vehicle_geometry import resolve_ego_body_geometry
-from .fuel import FuelParameters, vt_cpfm_from_states
+from .fuel import FuelParameters, compute_fuel_objective
 from .progress import centerline_progress
 
 
@@ -111,6 +111,7 @@ def score_candidate_modes(
     safety_config: Mapping,
     scoring_config: Mapping,
     fuel_parameters: FuelParameters | None,
+    fuel_source: str,
     execution_kind: str,
 ):
     """Select one candidate by safety feasibility, violation severity, efficiency.
@@ -255,14 +256,13 @@ def score_candidate_modes(
     if min(fuel_weight, progress_weight) < 0 or fuel_weight + progress_weight <= 0:
         raise ValueError("Candidate efficiency weights must be nonnegative and not both zero")
     if execution_kind == "koopman_k2" and fuel_weight > 0:
-        if fuel_parameters is None:
-            raise ValueError("K2 candidate scoring with fuel_weight>0 requires calibrated fuel parameters")
-        payload = (context or {})["koopman_payload_kg"].reshape(batch)
-        fuel_total = vt_cpfm_from_states(
-            speeds.reshape(batch * modes, steps),
-            _repeat_batch(payload[:, None], modes).reshape(-1),
-            fuel_parameters, dt=dt,
-        )["fuel_total"]
+        if fuel_source == "none":
+            raise ValueError("Candidate scoring fuel_weight>0 requires an active fuel source")
+        payload = ((context or {})["koopman_payload_kg"].reshape(batch)
+                   if fuel_source == "vt_cpfm" else None)
+        fuel_total = compute_fuel_objective(
+            prediction, payload, fuel_source, params=fuel_parameters, dt=dt,
+        ).reshape(batch * modes)
     else:
         fuel_weight = 0.0
 

@@ -67,7 +67,8 @@ def k2_signature(model) -> str:
 def k2_structure_signature(model) -> str:
     metadata = model.vehicle_model.koopman_metadata
     kwargs = dict(metadata['model_kwargs'])
-    for key in ('fuel_enabled', 'engine_torque_map_path', 'fuel_rate_map_path', 'fuel_rpm_max'):
+    for key in ('fuel_enabled', 'engine_torque_map_path', 'fuel_rpm_max',
+                'fuel_density_kg_per_l', 'fuel_rate_scale_lps', 'engine_torque_scale_nm'):
         kwargs.pop(key, None)
     structure = {
         'model_type': metadata['model_type'],

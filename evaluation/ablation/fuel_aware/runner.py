@@ -58,8 +58,8 @@ def _infer_one(model, dataset, *, seed, train_seed, method, device,
             for index in range(len(truth)):
                 shard_id, shard_sample_index = dataset._index[global_index]
                 scalar = lambda key: float(metrics[key][index].detach().cpu().item())
-                native_fuel = scalar('native_fuel_kg') if 'native_fuel_kg' in metrics else None
-                native_rate = scalar('native_fuel_rate_mean_kgps') if 'native_fuel_rate_mean_kgps' in metrics else None
+                native_fuel = scalar('native_fuel_l') if 'native_fuel_l' in metrics else None
+                native_rate = scalar('native_fuel_rate_mean_lps') if 'native_fuel_rate_mean_lps' in metrics else None
                 rows.append(dict(
                     method=method,
                     method_name=DISPLAY_NAMES[method],
@@ -74,8 +74,8 @@ def _infer_one(model, dataset, *, seed, train_seed, method, device,
                     fuel_l=scalar('fuel_l'),
                     distance_m=scalar('distance_m'),
                     fuel_l_per_100km=scalar('fuel_l_per_100km'),
-                    native_fuel_kg=native_fuel,
-                    native_fuel_rate_mean_kgps=native_rate,
+                    native_fuel_l=native_fuel,
+                    native_fuel_rate_mean_lps=native_rate,
                     progress_m=scalar('progress_m'),
                     pvr=scalar('pvr'),
                     ade_m=scalar('ade_m'),
@@ -298,9 +298,9 @@ def eval_payload_ablation(checkpoints, *, yaml_config, dataset_root,
         configuration=str(resolve_repo_file(yaml_config)),
         checkpoint_info=checkpoint_info,
         common_fuel_evaluation='VT-CPFM applied to predicted K2 longitudinal speeds for selected methods',
-        native_fuel_diagnostic='K2-Fuel native cumulative fuel readout in kg, recorded only for K2-Fuel',
+        native_fuel_diagnostic='K2-Fuel direct cumulative fuel readout in L, recorded only for K2-Fuel',
         fuel_definition='100000 * sum(VT-CPFM fuel [L]) / sum(K2 executed XY distance [m]) for each run',
-        fuel_note='Common VT-CPFM values are model-based estimates, not TruckSim measured fuel. K2-Fuel native predictions are separately recorded in kg.',
+        fuel_note='Common VT-CPFM values are model-based estimates in L, not TruckSim measured fuel. K2-Fuel direct predictions are separately recorded in L.',
     )
     (output / 'evaluation_manifest.json').write_text(
         json.dumps(manifest, indent=2, ensure_ascii=False), encoding='utf-8')

@@ -39,9 +39,9 @@ def sample_metrics(prediction: dict, truth_xy: torch.Tensor, features: dict,
                   selected_mode=prediction['trajectory_mode_idx'],
                   speeds_kmh=speeds * 3.6,
                   cumulative_fuel_l=cumulative)
-    if 'native_fuel_total_kg' in prediction:
-        values['native_fuel_kg'] = prediction['native_fuel_total_kg']
-        values['native_fuel_rate_mean_kgps'] = prediction['fuel_rate_kgps'].mean(dim=1)
+    if 'cumulative_fuel_l' in prediction:
+        values['native_fuel_l'] = prediction['cumulative_fuel_l'][:, -1]
+        values['native_fuel_rate_mean_lps'] = prediction['fuel_rate_lps'].mean(dim=1)
     for key, value in values.items():
         if not bool(torch.isfinite(value).all()):
             raise FloatingPointError(f'Non-finite open-loop evaluation values: {key}')
