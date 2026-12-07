@@ -83,10 +83,22 @@ python scripts/training/run_diffusion.py ^
 
 # Fuel Ablation训练：
 ## 训练K2：无燃油优化
-python scripts/training/run_diffusion.py --config configs/train/fuel_ablation/k2.yaml --device cuda
+python scripts/training/run_diffusion.py --config configs/train/fuel_ablation/k2.yaml --device cuda ^
+  --dataset-root G:/all_merge/outputs/expert_dataset/expert_trucksim_dual_100k ^
+  --max-epochs 60 ^
+  --auto-resume
+
 
 ## K2 + VT-CPFM：独立燃油模型
-python scripts/training/run_diffusion.py --config configs/train/fuel_ablation/k2_vt_cpfm.yaml --device cuda
+python scripts/training/run_diffusion.py --config configs/train/fuel_ablation/k2_vt_cpfm.yaml --device cuda ^
+  --dataset-root G:/all_merge/outputs/expert_dataset/expert_trucksim_dual_100k ^
+  --max-epochs 60 ^
+  --auto-resume
+
 
 ## K2-Fuel：主实验
-python scripts/training/run_diffusion.py --config configs/train/fuel_ablation/k2_fuel.yaml --device cuda
+python scripts/training/run_diffusion.py --config configs/train/fuel_ablation/k2_fuel.yaml --device cuda ^
+  --dataset-root G:/all_merge/outputs/expert_dataset/expert_trucksim_dual_100k ^
+  --max-epochs 60 ^
+  --auto-resume
+

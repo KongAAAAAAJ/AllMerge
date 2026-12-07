@@ -41,7 +41,7 @@ control:
     seed: 0
   execution:
     model: koopman_k2
-    checkpoint: G:/all_merge/outputs/koopman/checkpoints/v1_fuel/k2/best.pt
+    checkpoint: G:/all_merge/outputs/koopman/checkpoints/v0/k2/best.pt
   losses:
     # Keep inference-compatible mode selection identical across both objectives.
     mode_selection: candidate_score

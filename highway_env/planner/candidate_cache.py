@@ -31,7 +31,7 @@ def source_identity(dataset):
     return {
         "split_manifest": dataset.split_manifest,
         "episodes": [
-            {"name": p.name, "size": p.stat().st_size, "mtime_ns": p.stat().st_mtime_ns}
+            {"name": p.name, "size": p.stat().st_size}
             for p in dataset.shard_paths
         ],
     }
@@ -140,8 +140,15 @@ class CachedCandidateDataset(Dataset):
         self.directory = Path(cache_root) / split
         manifest = json.loads((self.directory / "manifest.json").read_text(encoding="utf-8"))
         expected_config = AdaptiveCandidateBuilder(candidate_config).resolved_config
+        # File timestamps are storage metadata, not candidate-pool identity.
+        # Normalize existing manifests in memory without changing cache files.
+        cached_source = manifest["source"]
+        cached_source["episodes"] = [
+            {key: value for key, value in episode.items() if key != "mtime_ns"}
+            for episode in cached_source["episodes"]
+        ]
         if (manifest["algorithm_version"] != ALGORITHM_VERSION
-                or manifest["source"] != source_identity(dataset)
+                or cached_source != source_identity(dataset)
                 or manifest["candidate_config"] != expected_config
                 or manifest["sample_order"][:len(dataset)] != [list(row) for row in dataset._index]):
             raise ValueError("Candidate cache does not match dataset/configuration; generate a matching cache")
