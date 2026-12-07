@@ -1,5 +1,13 @@
-# TruckDrive Cab/Trailer K2. The fuel labels are retained in the dataset;
-# this configuration trains the standard K2 without the direct fuel-rate head.
+# TruckDrive Cab/Trailer K2 with optional direct fuel-rate prediction.
+# Switch modes by changing all three fields together:
+# Standard K2:
+#   model.fuel.enabled: false
+#   outputs.checkpoints: G:/all_merge/outputs/koopman/truckdrive_k2_cabtrailer_v2
+#   outputs.evaluation: G:/all_merge/outputs/koopman/evaluation/truckdrive_k2_cabtrailer_v2
+# K2-Fuel:
+#   model.fuel.enabled: true
+#   outputs.checkpoints: G:/all_merge/outputs/koopman/truckdrive_fuel_k2_cabtrailer_v2
+#   outputs.evaluation: G:/all_merge/outputs/koopman/evaluation/truckdrive_fuel_k2_cabtrailer_v2
 data:
   roots:
     - G:/all_merge/outputs/koopman/data/truckdrive_cabtrailer_v2
