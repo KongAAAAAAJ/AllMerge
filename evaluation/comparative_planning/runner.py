@@ -17,7 +17,7 @@ import numpy as np
 import torch
 import yaml
 
-from .metrics import stability_flags, summarize_comparison
+from .metrics import stability_flags, summarize_comparison, load_expert_deviation_distribution
 from .reporting import generate_paper_outputs, write_csv
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -119,24 +119,78 @@ def _build_environment_config(scenario, config, checkpoint, jtp_config,
 
 
 def _snapshot(env):
-    from data_pipeline.expert_collection.trucksim import snapshot
+    from highway_env.vehicle.koopman.data.processing import ltr_from_fz, to_si
 
     sign = float(env.config["TruckSim"].get("wheel_compression_sign", 1.0))
-    poses, headings, states, ltrs = [], [], [], []
+    poses, headings, states, ltrs, accels = [], [], [], [], []
     for vehicle in env.controlled_vehicles:
-        state, pose, ltr = snapshot(vehicle, sign)
-        poses.append(pose[:2])
-        headings.append(pose[2])
-        states.append(state)
+        raw = np.asarray(vehicle.export_array, dtype=np.float64).reshape(1, -1)
+        state, pose, extra = to_si(
+            raw, {"velocity": "km/h", "position": "m", "engine_speed": "rpm"}
+        )
+        ltr = ltr_from_fz(raw, sign=sign)[0]
+        poses.append(pose[0, :2])
+        headings.append(pose[0, 2])
+        states.append(state[0])
         ltrs.append(ltr)
+        accels.append([extra["ax_mps2"][0], extra["ay_mps2"][0]])
     return (np.asarray(poses, dtype=np.float64),
             np.asarray(headings, dtype=np.float64),
             np.asarray(states, dtype=np.float64),
-            np.asarray(ltrs, dtype=np.float64))
+            np.asarray(ltrs, dtype=np.float64),
+            np.asarray(accels, dtype=np.float64))
 
 
 def _background_positions(env):
     return np.asarray([vehicle.position for vehicle in env.background_vehicles], dtype=np.float64).reshape(-1, 2)
+
+
+def _min_clearance_metrics(position_array, background_array):
+    min_clearance = np.inf
+    min_platoon_spacing = np.inf
+    for step in range(position_array.shape[0]):
+        controlled = position_array[step]
+        if controlled.shape[0] >= 2:
+            delta = controlled[:, None, :] - controlled[None, :, :]
+            pairwise = np.linalg.norm(delta, axis=-1)
+            mask = ~np.eye(controlled.shape[0], dtype=bool)
+            current = float(pairwise[mask].min())
+            min_platoon_spacing = min(min_platoon_spacing, current)
+            min_clearance = min(min_clearance, current)
+        background = background_array[step]
+        if background.size:
+            bg_dist = np.linalg.norm(controlled[:, None, :] - background[None, :, :], axis=-1)
+            min_clearance = min(min_clearance, float(bg_dist.min()))
+    if not np.isfinite(min_clearance):
+        min_clearance = float("nan")
+    if not np.isfinite(min_platoon_spacing):
+        min_platoon_spacing = float("nan")
+    return float(min_clearance), float(min_platoon_spacing)
+
+
+def _comfort_metrics(accel_array, dt_s):
+    if accel_array.shape[1] < 2:
+        return 0.0, 0.0, float(np.abs(accel_array[:, :, 0]).max()), float(np.abs(accel_array[:, :, 1]).max())
+    jerk = np.diff(accel_array, axis=1) / float(dt_s)
+    rms_longitudinal_jerk = float(np.sqrt(np.mean(np.square(jerk[:, :, 0]))))
+    rms_lateral_jerk = float(np.sqrt(np.mean(np.square(jerk[:, :, 1]))))
+    max_abs_longitudinal_accel = float(np.abs(accel_array[:, :, 0]).max())
+    max_abs_lateral_accel = float(np.abs(accel_array[:, :, 1]).max())
+    return (rms_longitudinal_jerk, rms_lateral_jerk,
+            max_abs_longitudinal_accel, max_abs_lateral_accel)
+
+
+def _parse_key_value_dirs(items, methods):
+    mapping = {}
+    for item in items or []:
+        if "=" not in item:
+            raise ValueError(f"Expected METHOD=PATH mapping, received: {item}")
+        key, value = item.split("=", 1)
+        key = key.strip()
+        if key not in methods:
+            raise ValueError(f"Unknown method key {key!r}; expected one of {methods}")
+        mapping[key] = resolve_path(value.strip())
+    return mapping
 
 
 def _road_geometry(env):
@@ -399,7 +453,7 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
         if int(warmup_steps) < 4:
             raise ValueError("K2 live context requires at least four common warmup cycles")
         warmup_duration_s = float(warmup_steps) / float(env.config["policy_frequency"])
-        positions0, headings0, states0, ltrs0 = _snapshot(env)
+        positions0, headings0, states0, ltrs0, accels0 = _snapshot(env)
         background0 = _background_positions(env)
         background_speeds0 = np.asarray([v.speed for v in env.background_vehicles], dtype=np.float64)
         background_headings0 = np.asarray([v.heading for v in env.background_vehicles], dtype=np.float64)
@@ -422,7 +476,7 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
         fuel_rpm_max = float(physical_cfg["fuel_labels"].get("rpm_max", 2500.0))
 
         time_s = [0.0]
-        positions, headings, states, ltrs = [positions0], [headings0], [states0], [ltrs0]
+        positions, headings, states, ltrs, accelerations = [positions0], [headings0], [states0], [ltrs0], [accels0]
         background_positions = [background0]
         engine_rpm = [engine_rpm0]
         throttle_pct = []
@@ -436,11 +490,12 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
         warmup_terminated = False
         for _ in range(int(warmup_steps)):
             _, _, terminated, truncated, info = env.step(int(group_action))
-            pose, heading, state, ltr = _snapshot(env)
+            pose, heading, state, ltr, accel = _snapshot(env)
             positions.append(pose)
             headings.append(heading)
             states.append(state)
             ltrs.append(ltr)
+            accelerations.append(accel)
             time_s.append(float(env.time) - episode_start_time)
             background_positions.append(_background_positions(env))
             engine_rpm.append(_rpm_snapshot(vehicles))
@@ -464,11 +519,12 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
         capture_plan = not warmup_terminated
         for _ in range(0 if warmup_terminated else max_total_steps - int(warmup_steps)):
             _, _, terminated, truncated, info = env.step(int(group_action))
-            pose, heading, state, ltr = _snapshot(env)
+            pose, heading, state, ltr, accel = _snapshot(env)
             positions.append(pose)
             headings.append(heading)
             states.append(state)
             ltrs.append(ltr)
+            accelerations.append(accel)
             time_s.append(float(env.time) - episode_start_time)
             background_positions.append(_background_positions(env))
             engine_rpm.append(_rpm_snapshot(vehicles))
@@ -488,10 +544,18 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
         heading_array = np.stack(headings, axis=0)
         state_array = np.stack(states, axis=0).transpose(1, 0, 2)
         ltr_array = np.stack(ltrs, axis=0).transpose(1, 0)
+        accel_array = np.stack(accelerations, axis=0).transpose(1, 0, 2)
         time_array = np.asarray(time_s, dtype=np.float64)
         rpm_array = np.stack(engine_rpm, axis=0)
         throttle_array = np.stack(throttle_pct, axis=0)
+        background_array = np.stack(background_positions, axis=0)
         distance_per_truck = np.linalg.norm(np.diff(position_array, axis=0), axis=-1).sum(axis=0)
+        mean_speed_mps = float(np.linalg.norm(state_array[:, :, :2], axis=-1).mean())
+        distance_mean_m = float(np.mean(distance_per_truck))
+        min_clearance_m, min_platoon_spacing_m = _min_clearance_metrics(position_array, background_array)
+        dt_s = float(1.0 / env.config["policy_frequency"])
+        (rms_longitudinal_jerk_mps3, rms_lateral_jerk_mps3,
+         max_abs_longitudinal_accel_mps2, max_abs_lateral_accel_mps2) = _comfort_metrics(accel_array, dt_s)
 
         fuel_rate = np.zeros_like(throttle_array, dtype=np.float64)
         fuel_mass = np.zeros_like(throttle_array, dtype=np.float64)
@@ -540,7 +604,8 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
             "heading_rad": heading_array.astype(np.float32),
             "state_si": state_array.astype(np.float32),
             "ltr": ltr_array.astype(np.float32),
-            "background_positions": np.stack(background_positions, axis=0).astype(np.float32),
+            "background_positions": background_array.astype(np.float32),
+            "accel_mps2": accel_array.astype(np.float32),
             "initial_background_speeds": background_speeds0.astype(np.float32),
             "initial_background_headings": background_headings0.astype(np.float32),
             "initial_engine_rpm": engine_rpm0.astype(np.float32),
@@ -586,6 +651,14 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
             "fuel_l_per_truck": fuel_l_per_truck.tolist(),
             "per_truck_fc_l_per_100km": per_truck_fc,
             "distance_m_per_truck": distance_per_truck.tolist(),
+            "distance_mean_m": distance_mean_m,
+            "mean_speed_mps": mean_speed_mps,
+            "min_clearance_m": min_clearance_m,
+            "min_platoon_spacing_m": min_platoon_spacing_m,
+            "rms_longitudinal_jerk_mps3": rms_longitudinal_jerk_mps3,
+            "rms_lateral_jerk_mps3": rms_lateral_jerk_mps3,
+            "max_abs_longitudinal_accel_mps2": max_abs_longitudinal_accel_mps2,
+            "max_abs_lateral_accel_mps2": max_abs_lateral_accel_mps2,
             "planning_latency_ms": [float(value) for value in planning_latency],
             "planning_latency_p95_ms": (float(np.percentile(planning_latency, 95))
                                          if planning_latency else None),
@@ -688,7 +761,7 @@ def _load_rows(output_dir, methods, physical_cases, scenarios, seeds):
 
 def _write_outputs(rows, *, output_dir, methods, scenarios, physical_cases,
                    primary_case, representative_scenarios, figure_seed,
-                   method_labels, manifest):
+                   method_labels, manifest, expert_open_loop_dirs=None):
     output_dir = Path(output_dir)
     paper_dir = output_dir / "paper_results"
     paper_dir.mkdir(parents=True, exist_ok=True)
@@ -697,6 +770,10 @@ def _write_outputs(rows, *, output_dir, methods, scenarios, physical_cases,
         rows, methods=methods, scenarios=scenarios,
         primary_case=primary_case, payload_cases=physical_cases,
     )
+    if expert_open_loop_dirs:
+        summary["expert_deviation_distribution"] = load_expert_deviation_distribution(
+            expert_open_loop_dirs, methods
+        )
     (paper_dir / "comparison_summary.json").write_text(
         json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8"
     )
@@ -748,6 +825,7 @@ def _write_outputs(rows, *, output_dir, methods, scenarios, physical_cases,
         "The common Polynomial warmup is included in task completion, safety/stability and fuel metrics, but excluded from planning latency.",
         "The two TRACE checkpoints differ in their configured training fuel objectives; shared inference candidate scoring keeps fuel_weight=0.0.",
         "Goal completion follows the registered scenario target-lane/route completion condition. The current scenarios do not expose fixed terminal waypoint regions.",
+        "Expert-trajectory deviation figures use paired open-loop ADE/FDE runs when method-specific directories are provided.",
         "",
         "## Generated artifacts",
         "",
@@ -755,7 +833,10 @@ def _write_outputs(rows, *, output_dir, methods, scenarios, physical_cases,
         "- `figures/planning_comparison.pdf`",
         "- `figures/fuel_economy_distribution.pdf`",
         "- `figures/chassis_stability_distribution.pdf`",
-        "- `figures/goal_completion_distribution.pdf`",
+        "- `figures/safety_distribution.pdf`",
+        "- `figures/efficiency_distribution.pdf`",
+        "- `figures/ride_comfort_distribution.pdf`",
+        "- `figures/expert_trajectory_deviation_distribution.pdf`",
         "- `figures/planning_latency_distribution.pdf`",
     ])
     (paper_dir / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -797,7 +878,7 @@ def _run_check(eval_cfg, method_specs, scenarios, physical_cases, koopman_config
     }, indent=2, ensure_ascii=False))
 
 
-def _parent_run(args, eval_cfg, method_specs):
+def _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs):
     scenarios = [item.strip() for item in (args.scenarios or ",".join(eval_cfg["scenarios"])).split(",") if item.strip()]
     physical_cases = [item.strip() for item in (args.physical_cases or ",".join(eval_cfg["payload_physical_cases"])).split(",") if item.strip()]
     episodes = int(args.episodes if args.episodes is not None else eval_cfg["episodes_per_scenario"])
@@ -870,6 +951,7 @@ def _parent_run(args, eval_cfg, method_specs):
         "platoon_size": int(eval_cfg["platoon_size"]),
         "group_action": int(args.group_action if args.group_action is not None else eval_cfg["group_action"]),
         "output_dir": str(output_dir),
+        "expert_open_loop_dirs": {k: str(v) for k, v in expert_open_loop_dirs.items()},
         "planning_horizon_s": 4.0,
         "planning_dt_s": 0.1,
         "replanning_frequency_hz": 10,
@@ -926,6 +1008,7 @@ def _parent_run(args, eval_cfg, method_specs):
         physical_cases=physical_cases, primary_case=primary_case,
         representative_scenarios=representative_scenarios,
         figure_seed=figure_seed, method_labels=method_labels, manifest=manifest,
+        expert_open_loop_dirs=expert_open_loop_dirs,
     )
     return 0
 
@@ -935,6 +1018,8 @@ def main(argv=None):
     parser.add_argument("--eval-config", default="evaluation/comparative_planning/config.yaml")
     parser.add_argument("--checkpoint-k2-fuel")
     parser.add_argument("--checkpoint-k2-vt-cpfm")
+    parser.add_argument("--expert-open-loop-dir", action="append", default=[],
+                        help="METHOD=PATH mapping to TRACE open-loop evaluation directories used for ADE/FDE distributions; repeat once per method")
     parser.add_argument("--scenarios")
     parser.add_argument("--physical-cases")
     parser.add_argument("--episodes", type=int)
@@ -979,8 +1064,9 @@ def main(argv=None):
         "trace_k2_fuel": args.checkpoint_k2_fuel,
         "trace_k2_vt_cpfm": args.checkpoint_k2_vt_cpfm,
     }
+    expert_open_loop_dirs = _parse_key_value_dirs(args.expert_open_loop_dir, METHODS)
     method_specs = _method_specs(eval_cfg, checkpoint_overrides)
-    return _parent_run(args, eval_cfg, method_specs)
+    return _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs)
 
 
 if __name__ == "__main__":

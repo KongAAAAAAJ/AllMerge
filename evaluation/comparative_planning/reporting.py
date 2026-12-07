@@ -75,6 +75,53 @@ def _short_method_label(label):
     return label.removeprefix("TRACE (").removesuffix(")")
 
 
+def _grouped_boxplot_by_payload(ax, records, cases, methods, method_labels,
+                                key, ylabel, *, title, predicate=None):
+    data, positions, labels = [], [], []
+    position = 1.0
+    for case in cases:
+        for method in methods:
+            values = [
+                row[key] for row in records
+                if row["physical_case"] == case and row["method"] == method
+                and (predicate(row) if predicate is not None else True)
+                and row.get(key) is not None
+            ]
+            if values:
+                data.append(values)
+                positions.append(position)
+                labels.append(f"{_payload_label(case)}\n{_short_method_label(method_labels[method])}")
+            position += 1.0
+        position += 0.6
+    if data:
+        ax.boxplot(data, positions=positions, widths=0.65, showfliers=True)
+        ax.set_xticks(positions, labels, rotation=25, ha="right")
+    else:
+        ax.text(0.5, 0.5, "No available records", ha="center", va="center",
+                transform=ax.transAxes)
+        ax.set_xticks([])
+    ax.set_ylabel(ylabel)
+    ax.set_title(title)
+    ax.grid(axis="y", alpha=0.25)
+
+
+def _boxplot_by_method(ax, data_map, method_labels, ylabel, *, title):
+    methods = list(data_map)
+    data = [list(data_map[method]) for method in methods if data_map[method]]
+    labels = [method_labels[method] for method in methods if data_map[method]]
+    if data:
+        ax.boxplot(data, showfliers=True)
+        ax.set_xticks(np.arange(1, len(labels) + 1), labels, rotation=15, ha="right")
+    else:
+        ax.text(0.5, 0.5, "No available records", ha="center", va="center",
+                transform=ax.transAxes)
+        ax.set_xticks([])
+    ax.set_ylabel(ylabel)
+    ax.set_title(title)
+    ax.tick_params(axis="x", rotation=15)
+    ax.grid(axis="y", alpha=0.25)
+
+
 def plot_fuel_distribution(summary, method_labels, output_dir):
     methods = summary["methods"]
     cases = summary["payload_cases"]
@@ -88,30 +135,12 @@ def plot_fuel_distribution(summary, method_labels, output_dir):
         _save_figure(fig, output_dir, "fuel_economy_distribution")
         return
     metrics = [
-        ("total_fuel_l", "Total platoon fuel (L)"),
-        ("per_truck_fc_l_per_100km", "Mean per-truck fuel consumption (L/100 km)"),
+        ("total_fuel_l", "Total platoon fuel (L)", "(a) Total platoon fuel"),
+        ("per_truck_fc_l_per_100km", "Mean per-truck fuel consumption (L/100 km)", "(b) Mean per-truck fuel consumption"),
     ]
-    for ax, (key, ylabel) in zip(axes, metrics):
-        data, positions, labels = [], [], []
-        position = 1
-        for case in cases:
-            for method in methods:
-                values = [
-                    row[key] for row in records
-                    if row["physical_case"] == case and row["method"] == method
-                ]
-                if values:
-                    data.append(values)
-                    positions.append(position)
-                    labels.append(f"{_payload_label(case)}\n{_short_method_label(method_labels[method])}")
-                position += 1
-            position += 0.6
-        ax.boxplot(data, positions=positions, widths=0.65, showfliers=True)
-        ax.set_xticks(positions, labels, rotation=25, ha="right")
-        ax.set_ylabel(ylabel)
-        ax.grid(axis="y", alpha=0.25)
-    axes[0].set_title("(a) Total platoon fuel")
-    axes[1].set_title("(b) Mean per-truck fuel consumption")
+    for ax, (key, ylabel, title) in zip(axes, metrics):
+        _grouped_boxplot_by_payload(ax, records, cases, methods, method_labels,
+                                    key, ylabel, title=title)
     _save_figure(fig, output_dir, "fuel_economy_distribution")
 
 
@@ -121,62 +150,103 @@ def plot_chassis_stability_distribution(summary, method_labels, output_dir):
     records = summary["stability_distribution"]
     fig, axes = plt.subplots(1, 2, figsize=(12.5, 4.5))
     metrics = [
-        ("max_abs_ltr", "Maximum |LTR|"),
-        ("max_abs_roll_deg", "Maximum |roll angle| (deg)"),
+        ("max_abs_ltr", "Maximum |LTR|", "(a) Lateral load transfer ratio"),
+        ("max_abs_roll_deg", "Maximum |roll angle| (deg)", "(b) Roll angle"),
     ]
-    for ax, (key, ylabel) in zip(axes, metrics):
-        data, positions, labels = [], [], []
-        position = 1
-        for case in cases:
-            for method in methods:
-                values = [
-                    row[key] for row in records
-                    if row["physical_case"] == case and row["method"] == method
-                ]
-                data.append(values)
-                positions.append(position)
-                labels.append(f"{_payload_label(case)}\n{_short_method_label(method_labels[method])}")
-                position += 1
-            position += 0.6
-        ax.boxplot(data, positions=positions, widths=0.65, showfliers=True)
-        ax.set_xticks(positions, labels, rotation=25, ha="right")
-        ax.set_ylabel(ylabel)
-        ax.grid(axis="y", alpha=0.25)
-    axes[0].set_title("(a) Lateral load transfer ratio")
-    axes[1].set_title("(b) Roll angle")
+    for ax, (key, ylabel, title) in zip(axes, metrics):
+        _grouped_boxplot_by_payload(ax, records, cases, methods, method_labels,
+                                    key, ylabel, title=title)
     _save_figure(fig, output_dir, "chassis_stability_distribution")
 
 
-def plot_goal_completion(summary, method_labels, output_dir):
+def plot_safety_distribution(summary, method_labels, output_dir):
     methods = summary["methods"]
-    goal = summary["goal_distribution"]
-    fig, axes = plt.subplots(1, 2, figsize=(10.5, 4.3))
-    x = np.arange(len(methods))
-    means = [goal[method]["ngcr_pct"] for method in methods]
-    lower = [goal[method]["ngcr_pct"] - goal[method]["ci_low_pct"] for method in methods]
-    upper = [goal[method]["ci_high_pct"] - goal[method]["ngcr_pct"] for method in methods]
-    axes[0].bar(x, means, yerr=np.asarray([lower, upper]), capsize=4)
-    axes[0].set_xticks(x, [method_labels[m] for m in methods], rotation=15, ha="right")
-    axes[0].set_ylabel("Navigation-goal completion rate (%)")
-    axes[0].set_ylim(0, 105)
-    axes[0].set_title("(a) NGCR with 95% Wilson intervals")
-    axes[0].grid(axis="y", alpha=0.25)
+    cases = summary["payload_cases"]
+    records = summary["safety_distribution"]
+    fig, axes = plt.subplots(1, 2, figsize=(12.8, 4.6))
+    _grouped_boxplot_by_payload(
+        axes[0], records, cases, methods, method_labels,
+        "min_clearance_m", "Minimum clearance to any vehicle (m)",
+        title="(a) Clearance-based safety margin",
+    )
+    _grouped_boxplot_by_payload(
+        axes[1], records, cases, methods, method_labels,
+        "safety_event_count", "Triggered safety event count per episode",
+        title="(b) Collision / road departure / stability events",
+    )
+    _save_figure(fig, output_dir, "safety_distribution")
 
-    times = [goal[method]["pgct_s"] for method in methods]
-    if any(times):
-        axes[1].boxplot(times, showfliers=True)
-        axes[1].set_xticks(np.arange(1, len(methods) + 1))
-        axes[1].set_xticklabels([method_labels[m] for m in methods], rotation=15, ha="right")
-    else:
-        axes[1].text(0.5, 0.5, "No successful episodes", ha="center", va="center",
-                     transform=axes[1].transAxes)
-        axes[1].set_xticks(np.arange(1, len(methods) + 1),
-                           [method_labels[m] for m in methods], rotation=15)
-    axes[1].set_ylabel("Platoon goal completion time (s)")
-    axes[1].set_title("(b) PGCT on successful episodes")
-    axes[1].tick_params(axis="x", rotation=15)
-    axes[1].grid(axis="y", alpha=0.25)
-    _save_figure(fig, output_dir, "goal_completion_distribution")
+
+def plot_efficiency_distribution(summary, method_labels, output_dir):
+    methods = summary["methods"]
+    cases = summary["payload_cases"]
+    records = summary["efficiency_distribution"]
+    fig, axes = plt.subplots(1, 2, figsize=(12.8, 4.6))
+    _grouped_boxplot_by_payload(
+        axes[0], records, cases, methods, method_labels,
+        "mean_speed_mps", "Episode-mean executed speed (m/s)",
+        title="(a) Executed speed efficiency",
+    )
+    _grouped_boxplot_by_payload(
+        axes[1], records, cases, methods, method_labels,
+        "goal_completion_time_s", "Platoon goal completion time (s)",
+        title="(b) Completion-time efficiency on successful episodes",
+        predicate=lambda row: bool(row.get("success")),
+    )
+    _save_figure(fig, output_dir, "efficiency_distribution")
+
+
+def plot_ride_comfort_distribution(summary, method_labels, output_dir):
+    methods = summary["methods"]
+    cases = summary["payload_cases"]
+    records = summary["comfort_distribution"]
+    fig, axes = plt.subplots(1, 2, figsize=(12.8, 4.6))
+    _grouped_boxplot_by_payload(
+        axes[0], records, cases, methods, method_labels,
+        "rms_longitudinal_jerk_mps3", "RMS longitudinal jerk (m/s$^3$)",
+        title="(a) Longitudinal ride comfort",
+    )
+    _grouped_boxplot_by_payload(
+        axes[1], records, cases, methods, method_labels,
+        "rms_lateral_jerk_mps3", "RMS lateral jerk (m/s$^3$)",
+        title="(b) Lateral ride comfort",
+    )
+    _save_figure(fig, output_dir, "ride_comfort_distribution")
+
+
+def plot_expert_trajectory_deviation_distribution(summary, method_labels, output_dir):
+    data = summary.get("expert_deviation_distribution", {})
+    fig, axes = plt.subplots(1, 2, figsize=(10.5, 4.4))
+    if not data.get("available"):
+        note = data.get("note", "No expert-deviation source was provided.")
+        for ax, title in zip(axes, ("(a) ADE to expert trajectory", "(b) FDE to expert trajectory")):
+            ax.text(0.5, 0.5, note, ha="center", va="center", wrap=True,
+                    transform=ax.transAxes)
+            ax.set_title(title)
+            ax.set_xticks([])
+            ax.set_yticks([])
+        _save_figure(fig, output_dir, "expert_trajectory_deviation_distribution")
+        return
+
+    methods = summary["methods"]
+    records = data["records"]
+    ade_map = {
+        method: [float(row["ade_m"]) for row in records if row["method"] == method]
+        for method in methods
+    }
+    fde_map = {
+        method: [float(row["fde_m"]) for row in records if row["method"] == method]
+        for method in methods
+    }
+    _boxplot_by_method(
+        axes[0], ade_map, method_labels, "ADE to expert (m)",
+        title="(a) Selected trajectory ADE",
+    )
+    _boxplot_by_method(
+        axes[1], fde_map, method_labels, "FDE to expert (m)",
+        title="(b) Selected trajectory FDE",
+    )
+    _save_figure(fig, output_dir, "expert_trajectory_deviation_distribution")
 
 
 def plot_planning_latency_distribution(summary, method_labels, output_dir):
@@ -281,5 +351,8 @@ def generate_paper_outputs(summary, method_labels, representative_scenarios,
                              figure_seed, figures_dir)
     plot_fuel_distribution(summary, method_labels, figures_dir)
     plot_chassis_stability_distribution(summary, method_labels, figures_dir)
-    plot_goal_completion(summary, method_labels, figures_dir)
+    plot_safety_distribution(summary, method_labels, figures_dir)
+    plot_efficiency_distribution(summary, method_labels, figures_dir)
+    plot_ride_comfort_distribution(summary, method_labels, figures_dir)
+    plot_expert_trajectory_deviation_distribution(summary, method_labels, figures_dir)
     plot_planning_latency_distribution(summary, method_labels, figures_dir)

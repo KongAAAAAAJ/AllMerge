@@ -61,6 +61,13 @@ class ComparativeReportingTests(unittest.TestCase):
                                 "planning_latency_ms": [5.0 + method_index, 6.0 + method_index],
                                 "initial_state_signature": f"{case}-{scenario}-{seed}",
                                 "episode_npz": str(npz_path.resolve()),
+                                "min_clearance_m": 4.0 - 0.1 * method_index,
+                                "min_platoon_spacing_m": 9.5,
+                                "mean_speed_mps": 18.0 + method_index,
+                                "distance_mean_m": 70.0 + seed,
+                                "rms_longitudinal_jerk_mps3": 0.8 + 0.02 * method_index,
+                                "rms_lateral_jerk_mps3": 0.9 + 0.01 * seed,
+                                "max_abs_lateral_accel_mps2": 1.5 + 0.1 * method_index,
                             }
                             rows.append(row)
                             (episode_dir / f"seed_{seed:03d}.json").write_text(
@@ -71,6 +78,17 @@ class ComparativeReportingTests(unittest.TestCase):
                 rows, methods=METHODS, scenarios=SCENARIOS,
                 primary_case="L4_MU08-Fuel", payload_cases=CASES,
             )
+            summary["expert_deviation_distribution"] = {
+                "available": True,
+                "note": "unit-test",
+                "verified_runs": [],
+                "records": [
+                    {"method": METHODS[0], "sample_index": 0, "inference_seed": 0, "ade_m": 0.5, "fde_m": 0.9},
+                    {"method": METHODS[0], "sample_index": 1, "inference_seed": 0, "ade_m": 0.6, "fde_m": 1.0},
+                    {"method": METHODS[1], "sample_index": 0, "inference_seed": 0, "ade_m": 0.4, "fde_m": 0.8},
+                    {"method": METHODS[1], "sample_index": 1, "inference_seed": 0, "ade_m": 0.45, "fde_m": 0.85},
+                ],
+            }
             method_labels = {
                 METHODS[0]: "TRACE (K2-Fuel)",
                 METHODS[1]: "TRACE (K2+VT-CPFM)",
@@ -83,7 +101,10 @@ class ComparativeReportingTests(unittest.TestCase):
                 paper_dir / "figures" / "planning_comparison.pdf",
                 paper_dir / "figures" / "fuel_economy_distribution.pdf",
                 paper_dir / "figures" / "chassis_stability_distribution.pdf",
-                paper_dir / "figures" / "goal_completion_distribution.pdf",
+                paper_dir / "figures" / "safety_distribution.pdf",
+                paper_dir / "figures" / "efficiency_distribution.pdf",
+                paper_dir / "figures" / "ride_comfort_distribution.pdf",
+                paper_dir / "figures" / "expert_trajectory_deviation_distribution.pdf",
                 paper_dir / "figures" / "planning_latency_distribution.pdf",
             ]
             self.assertTrue(all(path.is_file() and path.stat().st_size > 0 for path in expected))
