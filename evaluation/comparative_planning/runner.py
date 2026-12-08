@@ -1,4 +1,4 @@
-"""Independent paired closed-loop TruckSim evaluation for TRACE fuel variants."""
+"""Paired four-method closed-loop TruckSim evaluation for platoon motion planning."""
 from __future__ import annotations
 
 import argparse
@@ -21,8 +21,10 @@ from .metrics import stability_flags, summarize_comparison, load_expert_deviatio
 from .reporting import generate_paper_outputs, write_csv
 
 ROOT = Path(__file__).resolve().parents[2]
-METHODS = ("trace_k2_fuel", "trace_k2_vt_cpfm")
+METHODS = ("trace_k2_fuel", "trace_k2_vt_cpfm", "apollo_em", "transfuser_ar")
 SCENARIOS = ("straight", "curved", "merge_in", "merge_out")
+SMOKE_TRANSFUSER_AR_CHECKPOINT_SHA256 = "814fcc58eb36d03c296ef058288e324c4b8ea5004634f25eb6eb6fd3a414bf76"
+APOLLO_R3_SOURCE_ARCHIVE_SHA256 = "4d06882e139b947a047ccc68983fa717982a789cea8bdfe9d671cd6b332faa42"
 
 
 def resolve_path(value):
@@ -83,24 +85,54 @@ def _platoon_spawn_config(defaults, platoon_size):
 
 
 def _build_environment_config(scenario, config, checkpoint, jtp_config,
-                              physical_cfg, physical_case, *, platoon_size,
+                              physical_cfg, physical_case, *, method="trace_k2_fuel",
+                              trajectory_tracking_config=None, platoon_size,
                               duration_s, warmup_steps, copy_dlls):
     from data_pipeline.expert_collection.trucksim import scenario_trucksim_config
 
     env_cls = scenario_class(scenario)
     defaults = env_cls.default_config()
     planner = deepcopy(defaults["Planner"])
-    planner["Diffusion"] = {
-        "config_yaml": str(config),
-        "checkpoint": str(checkpoint),
-        "shadow_enabled": True,
-        "output_space": "control",
-        "jtp_enabled": True,
-        "jtp_config": str(jtp_config),
-        "jtp_control_execution_enabled": True,
-        "diffusion_execution_enabled": False,
-        "diffusion_spline_enabled": False,
+    planner["state"] = True
+    planner["type"] = "Polynomial"
+    planner["Diffusion"] = {}
+    planner["ApolloEM"] = {"enabled": False}
+    planner["TransFuserAR"] = {"enabled": False}
+    planner["TrajectoryTracking"] = {
+        "enabled": False,
+        **dict(trajectory_tracking_config or {}),
     }
+
+    if method in ("trace_k2_fuel", "trace_k2_vt_cpfm"):
+        planner["Diffusion"] = {
+            "config_yaml": str(config),
+            "checkpoint": str(checkpoint),
+            "shadow_enabled": True,
+            "output_space": "control",
+            "jtp_enabled": True,
+            "jtp_config": str(jtp_config),
+            "jtp_control_execution_enabled": True,
+            "diffusion_execution_enabled": False,
+            "diffusion_spline_enabled": False,
+        }
+    elif method == "apollo_em":
+        planner["ApolloEM"] = {
+            "enabled": True,
+            "config_yaml": str(config),
+        }
+        planner["TrajectoryTracking"]["enabled"] = True
+    elif method == "transfuser_ar":
+        if checkpoint is None:
+            raise ValueError("TransFuser-AR requires a checkpoint")
+        planner["TransFuserAR"] = {
+            "enabled": True,
+            "checkpoint": str(checkpoint),
+            "device": "auto",
+        }
+        planner["TrajectoryTracking"]["enabled"] = True
+    else:
+        raise ValueError(f"Unknown comparative planning method: {method}")
+
     planner["ExpertTrajectory"]["enabled"] = False
     planner["features"]["anchors"]["enabled"] = False
 
@@ -344,19 +376,18 @@ def _validate_model_checkpoint(config_path, checkpoint_path, method, platoon_siz
 def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
                     checkpoint_path, koopman_config, jtp_config, output_dir,
                     platoon_size, duration_s, warmup_steps, group_action,
-                    fuel_density_kg_per_l, copy_dlls):
+                    fuel_density_kg_per_l, copy_dlls,
+                    trajectory_tracking_config=None):
     from data_pipeline.expert_collection.trucksim import (
         load_collection_config, physical_cases,
     )
-    from highway_env.planner.diffusion.config.experiment import (
-        load_mode_yaml, resolve_repo_file, runtime_settings,
-    )
-    from highway_env.planner.diffusion.inference.runtime import DiffusionPlannerRuntime
+    from highway_env.planner.diffusion.config.experiment import resolve_repo_file
     from highway_env.planner.diffusion.projection.config import load_jtp_config
     from highway_env.vehicle.koopman.data.fuel import interval_fuel_labels
 
-    config_path = resolve_repo_file(config_path)
-    checkpoint_path = resolve_repo_file(checkpoint_path)
+    is_trace = method in ("trace_k2_fuel", "trace_k2_vt_cpfm")
+    config_path = resolve_repo_file(config_path) if config_path else None
+    checkpoint_path = resolve_repo_file(checkpoint_path) if checkpoint_path else None
     koopman_config = resolve_repo_file(koopman_config)
     jtp_config = resolve_repo_file(jtp_config)
     physical_cfg = load_collection_config(koopman_config)
@@ -366,16 +397,39 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
     if not sim_path.is_file() or not dll_path.is_file():
         raise FileNotFoundError(f"TruckSim model is missing: {sim_path} / {dll_path}")
     sim_sha256, dll_sha256 = sha256_file(sim_path), sha256_file(dll_path)
-    mode_cfg = load_mode_yaml(config_path)
-    if mode_cfg["output_space"] != "control":
-        raise ValueError(f"{config_path} must use output_space=control")
     jtp_cfg = load_jtp_config(jtp_config)
+
+    mode_cfg = None
+    if is_trace:
+        from highway_env.planner.diffusion.config.experiment import load_mode_yaml
+        mode_cfg = load_mode_yaml(config_path)
+        if mode_cfg["output_space"] != "control":
+            raise ValueError(f"{config_path} must use output_space=control")
+    elif method == "apollo_em":
+        from evaluation.comparative_planning.apollo_em.adapter import ApolloEMRuntime
+        # Instantiate once here so configuration and algorithm dependencies fail
+        # before the simulation loop, not halfway through an episode.
+        apollo_runtime = ApolloEMRuntime({"config_yaml": str(config_path)})
+    elif method == "transfuser_ar":
+        from highway_env.planner.transfuser_ar.runtime import TransFuserARRuntime
+        if checkpoint_path is None or not checkpoint_path.is_file():
+            raise FileNotFoundError(f"TransFuser-AR checkpoint is missing: {checkpoint_path}")
+        transfuser_runtime = TransFuserARRuntime(checkpoint_path, device="auto")
+        ar_cfg = transfuser_runtime.model.ar_config
+        if (int(ar_cfg.prediction_steps) != 8
+                or not math.isclose(float(ar_cfg.sparse_dt), 0.5, abs_tol=1e-8)
+                or not math.isclose(float(ar_cfg.horizon_s), 4.0, abs_tol=1e-8)
+                or not math.isclose(float(ar_cfg.dense_dt), 0.1, abs_tol=1e-8)):
+            raise ValueError("TransFuser-AR checkpoint must produce 4-s / 40-step trajectories at 10 Hz")
+    else:
+        raise ValueError(f"Unknown comparative planning method: {method}")
 
     env_cls, overrides = _build_environment_config(
         scenario, config_path, checkpoint_path, jtp_config,
-        physical_cfg, physical_case, platoon_size=platoon_size,
-        duration_s=duration_s, warmup_steps=warmup_steps,
-        copy_dlls=copy_dlls,
+        physical_cfg, physical_case, method=method,
+        trajectory_tracking_config=trajectory_tracking_config,
+        platoon_size=platoon_size, duration_s=duration_s,
+        warmup_steps=warmup_steps, copy_dlls=copy_dlls,
     )
     seeded_env_cls = _seeded_one_shot(env_cls, seed)
     env = None
@@ -389,33 +443,50 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
         if not all(hasattr(vehicle, "trucksim_model") for vehicle in vehicles):
             raise RuntimeError("Every controlled truck must be backed by a native TruckSim model")
 
-        # Load the planner before timing starts. The first four common Polynomial
-        # cycles build the five-state/four-control K2 history.
-        runtime_config = runtime_settings(mode_cfg)
-        runtime_config.update({
-            "checkpoint": str(checkpoint_path),
-            "output_space": "control",
-            "shadow_enabled": True,
-            "jtp_enabled": True,
-            "jtp_config": str(jtp_config),
-            "jtp_control_execution_enabled": True,
-            "diffusion_execution_enabled": False,
-            "diffusion_spline_enabled": False,
-        })
-        env.diffusion_planner_runtime = DiffusionPlannerRuntime(runtime_config)
-        runtime_model = env.diffusion_planner_runtime.model
-        if runtime_model.vehicle_model.kind != "koopman_k2":
-            raise ValueError(f"{checkpoint_path} does not contain a K2 execution model")
-        _validate_fuel_readout(method, runtime_model.vehicle_model.koopman.fuel_enabled)
-        if int(runtime_model.ctrl_cfg.horizon_steps) != 40 or not math.isclose(
-            float(runtime_model.ctrl_cfg.dt), 0.1, abs_tol=1e-8
-        ):
-            raise ValueError("Comparative evaluation requires a 4-s / 40-step, 10-Hz checkpoint")
+        # Load each runtime before timing starts. Every method receives the same
+        # four-cycle Polynomial warmup so the paired TruckSim states are identical.
+        if is_trace:
+            from highway_env.planner.diffusion.config.experiment import runtime_settings
+            from highway_env.planner.diffusion.inference.runtime import DiffusionPlannerRuntime
+
+            runtime_config = runtime_settings(mode_cfg)
+            runtime_config.update({
+                "checkpoint": str(checkpoint_path),
+                "output_space": "control",
+                "shadow_enabled": True,
+                "jtp_enabled": True,
+                "jtp_config": str(jtp_config),
+                "jtp_control_execution_enabled": True,
+                "diffusion_execution_enabled": False,
+                "diffusion_spline_enabled": False,
+            })
+            env.diffusion_planner_runtime = DiffusionPlannerRuntime(runtime_config)
+            runtime_model = env.diffusion_planner_runtime.model
+            if runtime_model.vehicle_model.kind != "koopman_k2":
+                raise ValueError(f"{checkpoint_path} does not contain a K2 execution model")
+            _validate_fuel_readout(method, runtime_model.vehicle_model.koopman.fuel_enabled)
+            if int(runtime_model.ctrl_cfg.horizon_steps) != 40 or not math.isclose(
+                float(runtime_model.ctrl_cfg.dt), 0.1, abs_tol=1e-8
+            ):
+                raise ValueError("Comparative evaluation requires a 4-s / 40-step, 10-Hz checkpoint")
+        elif method == "apollo_em":
+            env.apollo_em_runtime = apollo_runtime
+        elif method == "transfuser_ar":
+            env.transfuser_ar_runtime = transfuser_runtime
+
+        planner_runtime_config = env.config["Planner"]
+        if method == "apollo_em":
+            planner_runtime_config["ApolloEM"]["enabled"] = False
+            planner_runtime_config["TrajectoryTracking"]["enabled"] = False
+        elif method == "transfuser_ar":
+            planner_runtime_config["TransFuserAR"]["enabled"] = False
+            planner_runtime_config["TrajectoryTracking"]["enabled"] = False
 
         original_act = env.action_type.act
         capture_plan = False
         episode_start_time = 0.0
         plan_times, planned_xy, target_points, planning_latency = [], [], [], []
+        plan_sources, plan_diagnostics = [], []
         jtp_statuses, jtp_constraint_flags = [], []
 
         def timed_act(action):
@@ -423,35 +494,60 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
                 return original_act(action)
             origins = np.asarray([vehicle.position for vehicle in vehicles], dtype=np.float64)
             headings_at_plan = np.asarray([vehicle.heading for vehicle in vehicles], dtype=np.float64)
-            if torch.cuda.is_available():
+            if method in ("trace_k2_fuel", "trace_k2_vt_cpfm", "transfuser_ar") and torch.cuda.is_available():
                 torch.cuda.synchronize()
             start = time.perf_counter()
             result = original_act(action)
-            if torch.cuda.is_available():
+            if method in ("trace_k2_fuel", "trace_k2_vt_cpfm", "transfuser_ar") and torch.cuda.is_available():
                 torch.cuda.synchronize()
             planning_latency.append((time.perf_counter() - start) * 1000.0)
 
             source = [getattr(vehicle, "latest_control_source", None) for vehicle in vehicles]
-            expected_source = "Diffusion-Joint-Trajectory-Projection-Control"
-            if any(value != expected_source for value in source):
-                raise RuntimeError(f"A post-warmup truck did not execute JTP controls: {source}")
-            trajectory = np.asarray(env.latest_diffusion_dense_trajectory_world, dtype=np.float32)
+            expected_prefix = {
+                "trace_k2_fuel": "Diffusion-Joint-Trajectory-Projection-Control",
+                "trace_k2_vt_cpfm": "Diffusion-Joint-Trajectory-Projection-Control",
+                "apollo_em": "Apollo-EM",
+                "transfuser_ar": "TransFuser-AR",
+            }[method]
+            if any(not str(value).startswith(expected_prefix) for value in source):
+                raise RuntimeError(
+                    f"A post-warmup {method} truck did not execute the expected planner: {source}"
+                )
+            trajectory = np.asarray(
+                getattr(env, "latest_comparative_trajectory_world", None),
+                dtype=np.float32,
+            )
             if trajectory.shape != (int(platoon_size), 40, 2):
-                raise RuntimeError(f"Expected JTP execution trajectories [N,40,2], got {trajectory.shape}")
+                raise RuntimeError(
+                    f"Expected common world trajectories [N,40,2], got {trajectory.shape}"
+                )
             features = env.latest_planner_features
+            if features is None:
+                raise RuntimeError(f"{method} did not publish common planner scene features")
             goals_world = _target_points_world(features, origins, headings_at_plan)
             planned_xy.append(trajectory.copy())
             target_points.append(goals_world.astype(np.float32))
-            plan_times.append(max(0.0, float(env.time) - 1.0 / float(env.config["policy_frequency"]) - episode_start_time))
-            jtp_statuses.append(str(getattr(env, "latest_diffusion_jtp_status", "unknown")))
-            jtp_constraint_flags.append(all(bool(getattr(
-                vehicle, "latest_diffusion_jtp_projector_constraints_satisfied", False
-            )) for vehicle in vehicles))
+            plan_times.append(max(
+                0.0,
+                float(env.time) - 1.0 / float(env.config["policy_frequency"]) - episode_start_time
+            ))
+            plan_sources.append(list(source))
+            plan_diagnostics.append(
+                getattr(env, "latest_comparative_plan_diagnostics", [])
+            )
+            if is_trace:
+                jtp_statuses.append(str(getattr(env, "latest_diffusion_jtp_status", "unknown")))
+                jtp_constraint_flags.append(all(bool(getattr(
+                    vehicle, "latest_diffusion_jtp_projector_constraints_satisfied", False
+                )) for vehicle in vehicles))
             return result
 
         env.action_type.act = timed_act
-        if int(warmup_steps) < 4:
-            raise ValueError("K2 live context requires at least four common warmup cycles")
+        if int(warmup_steps) != 4:
+            raise ValueError(
+                "Comparative evaluation fixes warmup_steps=4 so all methods start planning "
+                "from the same post-Polynomial state"
+            )
         warmup_duration_s = float(warmup_steps) / float(env.config["policy_frequency"])
         positions0, headings0, states0, ltrs0, accels0 = _snapshot(env)
         background0 = _background_positions(env)
@@ -515,7 +611,13 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
         warmup_duration_s = float(time_s[-1])
         max_total_steps = int(math.ceil(float(duration_s) * float(env.config["policy_frequency"])))
         if max_total_steps <= int(warmup_steps):
-            raise ValueError("Episode duration must exceed the K2 warmup duration")
+            raise ValueError("Episode duration must exceed the common warmup duration")
+        if method == "apollo_em":
+            planner_runtime_config["ApolloEM"]["enabled"] = True
+            planner_runtime_config["TrajectoryTracking"]["enabled"] = True
+        elif method == "transfuser_ar":
+            planner_runtime_config["TransFuserAR"]["enabled"] = True
+            planner_runtime_config["TrajectoryTracking"]["enabled"] = True
         capture_plan = not warmup_terminated
         for _ in range(0 if warmup_terminated else max_total_steps - int(warmup_steps)):
             _, _, terminated, truncated, info = env.step(int(group_action))
@@ -598,6 +700,11 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
         episode_dir = Path(output_dir)
         episode_dir.mkdir(parents=True, exist_ok=True)
         episode_npz = episode_dir / f"seed_{int(seed):03d}.npz"
+        plan_diagnostics_json = json.dumps(
+            plan_diagnostics, ensure_ascii=False,
+            default=lambda value: float(value) if isinstance(value, np.generic) else str(value),
+        )
+        plan_diagnostics_safe = json.loads(plan_diagnostics_json)
         arrays = {
             "time_s": time_array,
             "position_m": position_array.astype(np.float32),
@@ -616,6 +723,8 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
                                     if target_points else np.empty((0, int(platoon_size), 2), dtype=np.float32)),
             "plan_time_s": np.asarray(plan_times, dtype=np.float32),
             "planning_latency_ms": np.asarray(planning_latency, dtype=np.float32),
+            "plan_sources": np.asarray(json.dumps(plan_sources, ensure_ascii=False)),
+            "plan_diagnostics_json": np.asarray(plan_diagnostics_json),
             "jtp_status": np.asarray(jtp_statuses, dtype="U64"),
             "jtp_constraints_satisfied": np.asarray(jtp_constraint_flags, dtype=bool),
             "engine_rpm": rpm_array.astype(np.float32),
@@ -663,6 +772,9 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
             "planning_latency_p95_ms": (float(np.percentile(planning_latency, 95))
                                          if planning_latency else None),
             "planning_calls": len(planning_latency),
+            "planner_source": method,
+            "plan_sources": plan_sources,
+            "planner_diagnostics": plan_diagnostics_safe,
             "jtp_status_counts": {
                 status: int(jtp_statuses.count(status)) for status in sorted(set(jtp_statuses))
             },
@@ -677,7 +789,8 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
             "target_point_signature": target_point_signature,
             "physical_sim_sha256": sim_sha256,
             "physical_dll_sha256": dll_sha256,
-            "checkpoint_sha256": sha256_file(checkpoint_path),
+            "checkpoint_sha256": sha256_file(checkpoint_path) if checkpoint_path is not None else None,
+            "planner_config_sha256": sha256_file(config_path) if config_path is not None else None,
             "fuel_density_kg_per_l": float(fuel_density_kg_per_l),
             "fuel_source": "TruckSim-calibrated FuelRate map evaluated from measured engine RPM and applied throttle",
             "goal_region_definition": "registered scenario task-success condition (all controlled vehicles reach the configured target lane/route)",
@@ -693,40 +806,184 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
 
 
 def _method_specs(eval_cfg, checkpoint_overrides):
-    from highway_env.planner.diffusion.config.experiment import load_mode_yaml
-
+    """Validate each registered planner and return its runtime artifacts."""
     specs = {}
-    reference = None
+    trace_reference = None
     candidate_scoring_reference = None
+
     for method in METHODS:
         method_cfg = eval_cfg["methods"][method]
         config_path = resolve_path(method_cfg["config"])
-        mode_cfg = load_mode_yaml(config_path)
+        if not config_path.is_file():
+            raise FileNotFoundError(f"{method} configuration is missing: {config_path}")
         checkpoint = checkpoint_overrides.get(method)
         if checkpoint is None:
-            checkpoint = resolve_path(Path(mode_cfg["training"]["output_dir"]) / "best.pt")
-        else:
-            checkpoint = resolve_path(checkpoint)
-        specs[method] = {"config": config_path, "checkpoint": Path(checkpoint),
-                         "label": method_cfg["label"]}
-        mode_cfg, metadata = _validate_model_checkpoint(config_path, checkpoint, method,
-                                                          int(eval_cfg["platoon_size"]))
-        current_scoring = mode_cfg["losses"]["candidate_scoring"]
-        if candidate_scoring_reference is None:
-            candidate_scoring_reference = current_scoring
-        elif current_scoring != candidate_scoring_reference:
-            raise ValueError("The TRACE variants must share the same online candidate-scoring configuration")
-        comparable = {
-            "model_config": metadata["model_config"],
-            "control_config": metadata["control_config"],
-            "anchors_config": metadata["anchors_config"],
+            checkpoint = method_cfg.get("checkpoint")
+        checkpoint = resolve_path(checkpoint) if checkpoint else None
+        metadata = {
+            "checkpoint_sha256": None,
+            "config_sha256": sha256_file(config_path),
+            "fuel_enabled": None,
+            "planner_type": method,
         }
-        if reference is None:
-            reference = comparable
-        elif comparable != reference:
-            raise ValueError("The two TRACE variants must share model, control and anchor configurations")
-        specs[method]["metadata"] = metadata
+
+        if method in ("trace_k2_fuel", "trace_k2_vt_cpfm"):
+            from highway_env.planner.diffusion.config.experiment import load_mode_yaml
+
+            if checkpoint is None:
+                mode_cfg = load_mode_yaml(config_path)
+                checkpoint = resolve_path(
+                    Path(mode_cfg["training"]["output_dir"]) / "best.pt"
+                )
+            mode_cfg, trace_metadata = _validate_model_checkpoint(
+                config_path, checkpoint, method, int(eval_cfg["platoon_size"])
+            )
+            metadata.update(trace_metadata)
+            metadata["config_sha256"] = sha256_file(config_path)
+            metadata["planner_type"] = "trace_control_diffusion"
+            current_scoring = mode_cfg["losses"]["candidate_scoring"]
+            if candidate_scoring_reference is None:
+                candidate_scoring_reference = current_scoring
+            elif current_scoring != candidate_scoring_reference:
+                raise ValueError(
+                    "The TRACE variants must share the same online candidate-scoring configuration"
+                )
+            comparable = {
+                "model_config": trace_metadata["model_config"],
+                "control_config": trace_metadata["control_config"],
+                "anchors_config": trace_metadata["anchors_config"],
+            }
+            if trace_reference is None:
+                trace_reference = comparable
+            elif comparable != trace_reference:
+                raise ValueError(
+                    "The two TRACE variants must share model, control and anchor configurations"
+                )
+
+        elif method == "apollo_em":
+            from evaluation.comparative_planning.apollo_em.adapter import load_apollo_em_config
+            from evaluation.comparative_planning.apollo_em.planner import ApolloEMPlanner
+
+            apollo_cfg = load_apollo_em_config(config_path)
+            planner = ApolloEMPlanner(apollo_cfg)
+            if not math.isclose(float(planner.horizon_s), 4.0, abs_tol=1e-8):
+                raise ValueError("Apollo EM must use the shared 4-s planning horizon")
+            if not math.isclose(float(planner.output_dt_s), 0.1, abs_tol=1e-8):
+                raise ValueError("Apollo EM must use the shared 10-Hz trajectory output")
+            metadata.update({
+                "planner_type": "apollo_em_dp_path_dp_st_qp_spline_st",
+                "config_sha256": sha256_file(config_path),
+                "algorithm_source": "Apollo Release 3.0 adapted DP path / DP ST / QP spline ST",
+                "algorithm_source_archive_sha256": APOLLO_R3_SOURCE_ARCHIVE_SHA256,
+                "checkpoint_sha256": None,
+                "fuel_enabled": None,
+            })
+
+        elif method == "transfuser_ar":
+            from highway_env.planner.transfuser_ar.checkpoint import load_checkpoint
+            from highway_env.planner.transfuser_ar.runtime import TransFuserARRuntime
+
+            if checkpoint is None:
+                raise ValueError(
+                    "TransFuser-AR requires methods.transfuser_ar.checkpoint or "
+                    "--checkpoint-transfuser-ar"
+                )
+            if not checkpoint.is_file():
+                raise FileNotFoundError(f"TransFuser-AR checkpoint is missing: {checkpoint}")
+            payload = load_checkpoint(checkpoint, device="cpu")
+            ar_cfg = payload["ar_config"]
+            expected_ar = {
+                "prediction_steps": 8,
+                "sparse_dt": 0.5,
+                "horizon_s": 4.0,
+                "dense_dt": 0.1,
+            }
+            for key, expected in expected_ar.items():
+                actual = ar_cfg.get(key)
+                if isinstance(expected, float):
+                    valid = math.isclose(float(actual), expected, abs_tol=1e-8)
+                else:
+                    valid = int(actual) == expected
+                if not valid:
+                    raise ValueError(
+                        f"TransFuser-AR checkpoint {key}={actual}, expected {expected}"
+                    )
+            expected_scene = {
+                "ego_dim": 14,
+                "agent_dim": 11,
+                "map_dim": 10,
+                "max_agents": 16,
+                "max_map_polylines": 8,
+                "map_points": 32,
+                "d_model": 128,
+                "horizon_steps": 8,
+                "trajectory_dt": 0.5,
+            }
+            for key, expected in expected_scene.items():
+                actual = payload["scene_config"].get(key)
+                if isinstance(expected, float):
+                    valid = math.isclose(float(actual), expected, abs_tol=1e-8)
+                else:
+                    valid = int(actual) == expected
+                if not valid:
+                    raise ValueError(
+                        f"TransFuser-AR scene_config {key}={actual}, expected {expected}"
+                    )
+            if payload.get("data_source") != "trucksim":
+                raise ValueError("TransFuser-AR must use the shared TruckSim expert data source")
+            if payload.get("trajectory_source") != "trucksim_closed_loop":
+                raise ValueError("TransFuser-AR must use TruckSim closed-loop expert trajectories")
+            # Strict state-dict loading is part of validation, not deferred to
+            # the first live planning cycle.
+            runtime = TransFuserARRuntime(checkpoint, device="cpu")
+            checkpoint_hash = sha256_file(checkpoint)
+            metadata.update({
+                "planner_type": "transfuser_ar_gru_waypoint",
+                "checkpoint_sha256": checkpoint_hash,
+                "is_smoke_checkpoint": checkpoint_hash == SMOKE_TRANSFUSER_AR_CHECKPOINT_SHA256,
+                "checkpoint_epoch": int(payload["epoch"]),
+                "checkpoint_best_epoch": int(payload.get("best_epoch", payload["epoch"])),
+                "checkpoint_best_val_loss": payload.get("best_val_loss"),
+                "train_metrics": payload.get("train_metrics", {}),
+                "val_metrics": payload.get("val_metrics", {}),
+                "data_source": payload.get("data_source"),
+                "trajectory_source": payload.get("trajectory_source"),
+                "scene_backbone_init_sha256": payload.get("scene_backbone_init_sha256"),
+                "scene_config": payload["scene_config"],
+                "ar_config": payload["ar_config"],
+                "device_validation": str(runtime.device),
+            })
+            del runtime
+
+        else:
+            raise ValueError(f"Unknown comparative planning method: {method}")
+
+        specs[method] = {
+            "config": config_path,
+            "checkpoint": checkpoint,
+            "label": method_cfg["label"],
+            "metadata": metadata,
+        }
+
     return specs
+
+
+
+
+def _validate_smoke_checkpoint_usage(method_specs, episodes, *, check_only=False):
+    """Keep the two-epoch uploaded checkpoint confined to pipeline smoke runs."""
+    is_smoke = bool(
+        method_specs.get("transfuser_ar", {})
+        .get("metadata", {})
+        .get("is_smoke_checkpoint", False)
+    )
+    if is_smoke and int(episodes) > 1 and not check_only:
+        raise ValueError(
+            "The configured TransFuser-AR checkpoint is the two-epoch Smoke Train artifact. "
+            "It is restricted to one episode per scenario for pipeline validation. "
+            "Replace it with the converged checkpoint from configs/train/transfuser_ar.yaml "
+            "before formal comparative evaluation."
+        )
 
 
 def _validate_paired_rows(rows, methods, physical_cases, scenarios, seeds):
@@ -823,7 +1080,8 @@ def _write_outputs(rows, *, output_dir, methods, scenarios, physical_cases,
         "Overall table values use equal-weight averaging across the registered scenario categories. The current source registers four scenario classes.",
         "Fuel mass is integrated from the TruckSim-calibrated FuelRate map using measured engine speed and the applied throttle command, then converted with the configured diesel density.",
         "The common Polynomial warmup is included in task completion, safety/stability and fuel metrics, but excluded from planning latency.",
-        "The two TRACE checkpoints differ in their configured training fuel objectives; shared inference candidate scoring keeps fuel_weight=0.0.",
+        "The two TRACE checkpoints differ in their configured training fuel objectives; shared TRACE inference candidate scoring keeps fuel_weight=0.0.",
+        "Apollo EM and TransFuser-AR use the same Pure Pursuit and longitudinal speed-tracking interface; TRACE retains direct projected-control execution.",
         "Goal completion follows the registered scenario target-lane/route completion condition. The current scenarios do not expose fixed terminal waypoint regions.",
         "Expert-trajectory deviation figures use paired open-loop ADE/FDE runs when method-specific directories are provided.",
         "",
@@ -864,7 +1122,12 @@ def _run_check(eval_cfg, method_specs, scenarios, physical_cases, koopman_config
         physical_cfg["reference_controller"]["engine_map_path"], engine_map,
     )
     for method, spec in method_specs.items():
-        print(f"[CHECK] {method}: {spec['checkpoint']} sha256={spec['metadata']['checkpoint_sha256']}")
+        print(
+            f"[CHECK] {method}: config={spec['config']} "
+            f"checkpoint={spec['checkpoint']} "
+            f"checkpoint_sha256={spec['metadata'].get('checkpoint_sha256')} "
+            f"planner={spec['metadata'].get('planner_type')}"
+        )
     print(json.dumps({
         "methods": {method: str(spec["checkpoint"]) for method, spec in method_specs.items()},
         "scenarios": scenarios,
@@ -873,6 +1136,7 @@ def _run_check(eval_cfg, method_specs, scenarios, physical_cases, koopman_config
         "warmup_steps": int(eval_cfg["warmup_steps"]),
         "duration_s": float(eval_cfg["duration_s"]),
         "platoon_size": int(eval_cfg["platoon_size"]),
+        "trajectory_tracking": eval_cfg.get("trajectory_tracking", {}),
         "jtp_config": str(resolve_repo_file(jtp_config)),
         "koopman_config": str(resolve_repo_file(koopman_config)),
     }, indent=2, ensure_ascii=False))
@@ -892,13 +1156,31 @@ def _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs):
         raise ValueError(f"Unknown scenario. Registered scenarios: {SCENARIOS}")
     if episodes < 1:
         raise ValueError("episodes must be positive")
+    _validate_smoke_checkpoint_usage(
+        method_specs, episodes, check_only=bool(args.check_only)
+    )
+    warmup_steps = int(
+        args.warmup_steps if args.warmup_steps is not None else eval_cfg["warmup_steps"]
+    )
+    if warmup_steps != 4:
+        raise ValueError("The paired four-method protocol fixes warmup_steps=4")
+    duration_s = float(
+        args.duration if args.duration is not None else eval_cfg["duration_s"]
+    )
+    if duration_s <= warmup_steps / 10.0:
+        raise ValueError("Episode duration must exceed the 0.4-s common warmup")
+    tracking_cfg = dict(eval_cfg.get("trajectory_tracking", {}) or {})
+    if float(tracking_cfg.get("lookahead_distance_m", 12.0)) <= 0.0:
+        raise ValueError("trajectory_tracking.lookahead_distance_m must be positive")
+    if float(tracking_cfg.get("speed_preview_s", 0.2)) < 0.0:
+        raise ValueError("trajectory_tracking.speed_preview_s must be nonnegative")
 
     if args.check_only:
         _run_check(
             eval_cfg, method_specs, scenarios, physical_cases,
             eval_cfg["koopman_config"], eval_cfg["jtp_config"],
         )
-        print("[CHECK OK] Configuration, checkpoints, K2 variants, TruckSim models and fuel calibration are valid.")
+        print("[CHECK OK] Four planner configurations/checkpoints, paired TruckSim models and fuel calibration are valid.")
         return 0
 
     if args.aggregate_only:
@@ -913,16 +1195,20 @@ def _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs):
                 sys.executable, "-m", "evaluation.comparative_planning.runner",
                 "--_worker", "--method", method, "--scenario", scenario,
                 "--seed", str(seed), "--physical-case", case,
-                "--config", str(spec["config"]), "--checkpoint", str(spec["checkpoint"]),
+                "--config", str(spec["config"]),
                 "--koopman-config", eval_cfg["koopman_config"],
                 "--jtp-config", eval_cfg["jtp_config"],
                 "--output-dir", str(episode_dir),
                 "--platoon-size", str(eval_cfg["platoon_size"]),
+                "--trajectory-tracking-json",
+                json.dumps(eval_cfg.get("trajectory_tracking", {}), separators=(",", ":")),
                 "--duration", str(args.duration if args.duration is not None else eval_cfg["duration_s"]),
                 "--warmup-steps", str(args.warmup_steps if args.warmup_steps is not None else eval_cfg["warmup_steps"]),
                 "--group-action", str(args.group_action if args.group_action is not None else eval_cfg["group_action"]),
                 "--fuel-density", str(eval_cfg["fuel_density_kg_per_l"]),
             ]
+            if spec["checkpoint"] is not None:
+                command.extend(["--checkpoint", str(spec["checkpoint"])])
             if bool(eval_cfg.get("copy_dlls", True)):
                 command.append("--copy-dlls")
             print("[RUN]", " ".join(command), flush=True)
@@ -936,10 +1222,15 @@ def _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs):
             method: {
                 "label": method_specs[method]["label"],
                 "config": str(method_specs[method]["config"]),
-                "config_sha256": sha256_file(method_specs[method]["config"]),
-                "checkpoint": str(method_specs[method]["checkpoint"]),
-                "checkpoint_sha256": method_specs[method]["metadata"]["checkpoint_sha256"],
-                "fuel_enabled": method_specs[method]["metadata"]["fuel_enabled"],
+                "checkpoint": (
+                    str(method_specs[method]["checkpoint"])
+                    if method_specs[method]["checkpoint"] is not None else None
+                ),
+                "checkpoint_sha256": method_specs[method]["metadata"].get("checkpoint_sha256"),
+                "config_sha256": method_specs[method]["metadata"].get("config_sha256"),
+                "fuel_enabled": method_specs[method]["metadata"].get("fuel_enabled"),
+                "planner_type": method_specs[method]["metadata"].get("planner_type"),
+                "metadata": method_specs[method]["metadata"],
             }
             for method in METHODS
         },
@@ -955,6 +1246,7 @@ def _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs):
         "planning_horizon_s": 4.0,
         "planning_dt_s": 0.1,
         "replanning_frequency_hz": 10,
+        "trajectory_tracking": tracking_cfg,
         "warmup_steps": int(args.warmup_steps if args.warmup_steps is not None else eval_cfg["warmup_steps"]),
         "evaluation_duration_s": float(args.duration if args.duration is not None else eval_cfg["duration_s"]),
         "fuel_density_kg_per_l": float(eval_cfg["fuel_density_kg_per_l"]),
@@ -1014,12 +1306,13 @@ def _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Paired closed-loop TRACE comparative evaluation in native TruckSim")
+    parser = argparse.ArgumentParser(description="Four-method paired closed-loop platoon planning evaluation in native TruckSim")
     parser.add_argument("--eval-config", default="evaluation/comparative_planning/config.yaml")
     parser.add_argument("--checkpoint-k2-fuel")
     parser.add_argument("--checkpoint-k2-vt-cpfm")
+    parser.add_argument("--checkpoint-transfuser-ar")
     parser.add_argument("--expert-open-loop-dir", action="append", default=[],
-                        help="METHOD=PATH mapping to TRACE open-loop evaluation directories used for ADE/FDE distributions; repeat once per method")
+                        help="METHOD=PATH mapping to paired open-loop evaluation directories used for ADE/FDE distributions; repeat once per registered method")
     parser.add_argument("--scenarios")
     parser.add_argument("--physical-cases")
     parser.add_argument("--episodes", type=int)
@@ -1044,6 +1337,7 @@ def main(argv=None):
     parser.add_argument("--fuel-density", type=float, help=argparse.SUPPRESS)
     parser.add_argument("--platoon-size", type=int, help=argparse.SUPPRESS)
     parser.add_argument("--copy-dlls", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--trajectory-tracking-json", default="{}", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     os.chdir(ROOT)
 
@@ -1056,6 +1350,7 @@ def main(argv=None):
             platoon_size=args.platoon_size, duration_s=args.duration,
             warmup_steps=args.warmup_steps, group_action=args.group_action,
             fuel_density_kg_per_l=args.fuel_density, copy_dlls=args.copy_dlls,
+            trajectory_tracking_config=json.loads(args.trajectory_tracking_json),
         )
         return 0
 
@@ -1063,6 +1358,7 @@ def main(argv=None):
     checkpoint_overrides = {
         "trace_k2_fuel": args.checkpoint_k2_fuel,
         "trace_k2_vt_cpfm": args.checkpoint_k2_vt_cpfm,
+        "transfuser_ar": args.checkpoint_transfuser_ar,
     }
     expert_open_loop_dirs = _parse_key_value_dirs(args.expert_open_loop_dir, METHODS)
     method_specs = _method_specs(eval_cfg, checkpoint_overrides)

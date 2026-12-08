@@ -798,6 +798,16 @@ class MultiAgentAction(ActionType):
             world_batch,
             axis=0,
         )
+        # Shared episode-runner contract: TRACE plans are already in world
+        # coordinates and retain their own control-space execution path.
+        self.env.latest_comparative_trajectory_world = (
+            self.env.latest_diffusion_dense_trajectory_world.copy()
+        )
+        self.env.latest_comparative_plan_diagnostics = [{
+            "source": "Diffusion-Joint-Trajectory-Projection-Control",
+            "jtp_status": jtp_status,
+            "jtp_constraints_satisfied": jtp_constraints_satisfied,
+        } for _ in vehicles]
 
         diagnostic_keys = (
             "spline_decode_ms",
@@ -962,6 +972,51 @@ class MultiAgentAction(ActionType):
         return result
 
     # APOLLO_EM_MINIMAL_PORT_V1
+    def _publish_comparative_trajectory_plans(self, plans):
+        """Publish a method-independent world-frame trajectory contract."""
+        vehicles = list(self.env.controlled_vehicles)
+        if len(plans) != len(vehicles):
+            raise RuntimeError(
+                f"Planner returned {len(plans)} trajectories for {len(vehicles)} controlled vehicles"
+            )
+        world_batch = []
+        diagnostics = []
+        for vehicle, plan in zip(vehicles, plans):
+            xy = np.asarray(plan.get("xy"), dtype=np.float32)
+            time_s = np.asarray(plan.get("time_s"), dtype=np.float32).reshape(-1)
+            heading = np.asarray(plan.get("heading"), dtype=np.float32).reshape(-1)
+            speed = np.asarray(plan.get("speed_mps"), dtype=np.float32).reshape(-1)
+            accel = np.asarray(plan.get("accel_mps2", np.zeros_like(time_s)), dtype=np.float32).reshape(-1)
+            n = time_s.size
+            if (xy.shape != (n, 2) or heading.shape != (n,) or speed.shape != (n,)
+                    or accel.shape != (n,) or n < 2):
+                raise RuntimeError(
+                    "Invalid comparative trajectory contract: "
+                    f"xy={xy.shape}, time={time_s.shape}, heading={heading.shape}, "
+                    f"speed={speed.shape}, accel={accel.shape}"
+                )
+            if not (np.isfinite(xy).all() and np.isfinite(time_s).all()
+                    and np.isfinite(heading).all() and np.isfinite(speed).all()
+                    and np.isfinite(accel).all()):
+                raise RuntimeError("Comparative trajectory contains NaN or Inf")
+            if np.any(np.diff(time_s) <= 0.0):
+                raise RuntimeError("Comparative trajectory time axis must be strictly increasing")
+            normalized = {
+                "time_s": time_s.copy(),
+                "xy": xy.copy(),
+                "heading": heading.copy(),
+                "speed_mps": np.maximum(speed, 0.0).copy(),
+                "accel_mps2": accel.copy(),
+                "source": str(plan.get("source", "trajectory-space-planner")),
+                "diagnostics": copy.deepcopy(plan.get("diagnostics", {}) or {}),
+            }
+            vehicle.latest_comparative_trajectory_plan = normalized
+            world_batch.append(normalized["xy"])
+            diagnostics.append(normalized["diagnostics"])
+        self.env.latest_comparative_trajectory_world = np.stack(world_batch, axis=0)
+        self.env.latest_comparative_plan_diagnostics = diagnostics
+        return plans
+
     def _run_apollo_em(self, vehicle_actions, planner_flag):
         """Run the opt-in minimal Apollo EM planner on a shared state snapshot."""
         apollo_config = dict(planner_flag.get("ApolloEM", {}) or {})
@@ -969,7 +1024,84 @@ class MultiAgentAction(ActionType):
             return None
         from evaluation.comparative_planning.apollo_em.adapter import run_apollo_em_batch
 
-        return run_apollo_em_batch(self.env, vehicle_actions, apollo_config)
+        plans = run_apollo_em_batch(self.env, vehicle_actions, apollo_config)
+        return self._publish_comparative_trajectory_plans(plans)
+
+    def _run_transfuser_ar(self, features, planner_flag):
+        """Run TransFuser-AR and convert its ego-local spline into world plans."""
+        ar_config = dict(planner_flag.get("TransFuserAR", {}) or {})
+        if not bool(ar_config.get("enabled", False)):
+            return None
+        if features is None:
+            raise RuntimeError("TransFuser-AR requires planner scene features")
+        checkpoint = ar_config.get("checkpoint")
+        if not checkpoint:
+            raise ValueError("Planner.TransFuserAR.checkpoint must be configured")
+        from highway_env.planner.transfuser_ar.runtime import TransFuserARRuntime
+        from highway_env.planner.geometry import ego_to_world_point, ego_to_world_vector
+
+        runtime = getattr(self.env, "transfuser_ar_runtime", None)
+        if runtime is None or str(getattr(runtime, "checkpoint", "")) != str(checkpoint):
+            runtime = TransFuserARRuntime(
+                checkpoint, device=str(ar_config.get("device", "auto"))
+            )
+            self.env.transfuser_ar_runtime = runtime
+        output = runtime.infer(features)
+
+        def as_numpy(value):
+            if hasattr(value, "detach"):
+                value = value.detach().cpu().numpy()
+            return np.asarray(value, dtype=np.float32)
+
+        local_xy = as_numpy(output["trajectory_dense"])
+        local_velocity = as_numpy(output["trajectory_dense_velocity"])
+        local_acceleration = as_numpy(output["trajectory_dense_acceleration"])
+        time_s = as_numpy(output["trajectory_dense_time_s"]).reshape(-1)
+        vehicles = list(self.env.controlled_vehicles)
+        expected = (len(vehicles), time_s.size, 2)
+        if (local_xy.shape != expected or local_velocity.shape != expected
+                or local_acceleration.shape != expected):
+            raise RuntimeError(
+                "TransFuser-AR output does not match the shared dense trajectory contract: "
+                f"xy={local_xy.shape}, velocity={local_velocity.shape}, "
+                f"acceleration={local_acceleration.shape}, expected={expected}"
+            )
+
+        plans = []
+        for index, vehicle in enumerate(vehicles):
+            origin = np.asarray(vehicle.position, dtype=np.float32).copy()
+            origin_heading = float(vehicle.heading)
+            world_xy = ego_to_world_point(local_xy[index], origin, origin_heading)
+            world_velocity = ego_to_world_vector(local_velocity[index], origin_heading)
+            world_acceleration = ego_to_world_vector(local_acceleration[index], origin_heading)
+            speed = np.linalg.norm(world_velocity, axis=-1).astype(np.float32)
+            heading = np.arctan2(
+                world_velocity[:, 1], world_velocity[:, 0]
+            ).astype(np.float32)
+            heading[speed < 1e-4] = np.float32(origin_heading)
+            heading_direction = np.stack((np.cos(heading), np.sin(heading)), axis=-1)
+            longitudinal_acceleration = np.sum(
+                world_acceleration * heading_direction, axis=-1
+            ).astype(np.float32)
+            sparse_output = output["trajectory"]
+            sparse_steps = int(sparse_output.shape[1])
+            plans.append({
+                "time_s": time_s.copy(),
+                "xy": world_xy,
+                "heading": heading,
+                "speed_mps": speed,
+                "accel_mps2": longitudinal_acceleration,
+                "source": "TransFuser-AR-GRU-Waypoint",
+                "diagnostics": {
+                    "inference_latency_ms": float(output["latency_ms"]),
+                    "prediction_steps": sparse_steps,
+                    "dense_points": int(time_s.size),
+                    "checkpoint": str(checkpoint),
+                },
+            })
+        self.env.latest_transfuser_ar_output = output
+        self.env.latest_transfuser_ar_latency_ms = float(output["latency_ms"])
+        return self._publish_comparative_trajectory_plans(plans)
 
     def act(
         self,
@@ -1022,17 +1154,30 @@ class MultiAgentAction(ActionType):
         planner_flag = self.env.config["Planner"]
 
         apollo_config = dict(planner_flag.get("ApolloEM", {}) or {})
+        ar_config = dict(planner_flag.get("TransFuserAR", {}) or {})
         apollo_enabled = bool(apollo_config.get("enabled", False))
+        ar_enabled = bool(ar_config.get("enabled", False))
+        if apollo_enabled and ar_enabled:
+            raise RuntimeError("ApolloEM and TransFuserAR cannot be enabled simultaneously")
+        if (apollo_enabled or ar_enabled) and not bool(planner_flag.get("state", False)):
+            raise RuntimeError("Comparative planner execution requires Planner.state=True")
+
+        # Clear the previous frame's plan before planning. A failed planner call
+        # must never leave a stale trajectory available to the low-level tracker.
+        self.env.latest_comparative_trajectory_world = None
+        self.env.latest_comparative_plan_diagnostics = []
+        for vehicle in self.env.controlled_vehicles:
+            vehicle.latest_comparative_trajectory_plan = None
+
+        features = self._build_planner_features(
+            vehicle_actions,
+            planner_flag,
+        )
         if apollo_enabled:
-            if not bool(planner_flag.get("state", False)):
-                raise RuntimeError("Apollo EM execution requires Planner.state=True")
-            self.env.latest_planner_features = None
             self._run_apollo_em(vehicle_actions, planner_flag)
+        elif ar_enabled:
+            self._run_transfuser_ar(features, planner_flag)
         else:
-            features = self._build_planner_features(
-                vehicle_actions,
-                planner_flag,
-            )
             self._run_diffusion_shadow(
                 features,
                 planner_flag,
@@ -1070,7 +1215,7 @@ class MultiAgentAction(ActionType):
         # All three Polynomial trajectories exist here, but road.step()
         # has not yet advanced the simulation. Apollo owns its independent
         # path-speed trajectory and does not participate in expert capture.
-        if apollo_enabled:
+        if apollo_enabled or ar_enabled:
             self.env.latest_expert_trajectory = None
         else:
             self._build_expert_trajectory(planner_flag)

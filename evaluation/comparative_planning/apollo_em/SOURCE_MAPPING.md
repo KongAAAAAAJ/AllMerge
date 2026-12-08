@@ -5,6 +5,9 @@ algorithmic reference is the user-provided Apollo Release 3.0 source archive
 (`r3.0model.zip`). It does not import or execute the Apollo runtime, C++ Tasks,
 ROS, Protobuf messages, HDMap, Frame, or AdapterManager.
 
+Verified source archive SHA-256: `4d06882e139b947a047ccc68983fa717982a789cea8bdfe9d671cd6b332faa42`.
+
+
 ## Upstream algorithm mapping
 
 | AllMerge port | Apollo r3.0 source | Preserved algorithmic elements | Adapted boundary |

@@ -1,0 +1,97 @@
+{
+  "package": "V1_1_RECONCILE_20261208",
+  "installed_at_utc": "20261208T151939Z",
+  "records": [
+    {
+      "path": "evaluation/comparative_planning/README_FOUR_METHODS.md",
+      "action": "add",
+      "previous_sha256": null,
+      "installed_sha256": "4dcd07e79cc6c0c3bacd09e3addb7979262d66952606eb98e4f789d1413ec35e",
+      "backup": null
+    },
+    {
+      "path": "evaluation/comparative_planning/runner.py",
+      "action": "update",
+      "previous_sha256": "3404f08274528ad771ecd34e013dca4fc2faac0cc4bcfea3d65703fecb8810b0",
+      "installed_sha256": "32830f78d62226d71d44b11f28e08aa78a0b59ed258ba470dc68a3f2c4f3585c",
+      "backup": ".patch_backups\\four_method_compare_v1_1_reconcile\\20261208T151939Z\\evaluation\\comparative_planning\\runner.py"
+    },
+    {
+      "path": "evaluation/comparative_planning/config.yaml",
+      "action": "update",
+      "previous_sha256": "dacad674dae69ccf7c4a29558ba71b6849049a67080465b8ed825f963eabdf6b",
+      "installed_sha256": "bc4182a6c93b4d46d9b9b837fbaedec921eb1b275709439722d91fd82118158d",
+      "backup": ".patch_backups\\four_method_compare_v1_1_reconcile\\20261208T151939Z\\evaluation\\comparative_planning\\config.yaml"
+    },
+    {
+      "path": "evaluation/comparative_planning/reporting.py",
+      "action": "merge",
+      "previous_sha256": "b3ac7bc3f87de9c4293ddf1c59cf222dbf9b171407e59856f0f7fee3de0a3a56",
+      "installed_sha256": "9a67fb130a8f2e94eba918ec68921635377b985946f99e73a259ecfa2edd04d9",
+      "backup": ".patch_backups\\four_method_compare_v1_1_reconcile\\20261208T151939Z\\evaluation\\comparative_planning\\reporting.py"
+    },
+    {
+      "path": "evaluation/comparative_planning/apollo_em/README.md",
+      "action": "update",
+      "previous_sha256": "90c01d9ea0b7dabe0916793a8f5d378d403d661663d1313e56c6b2c5b5510830",
+      "installed_sha256": "94cecf878f2451128f9fc40ef4bab60b53ee6dda1ae7ac4d38d7fe24fee0bc1b",
+      "backup": ".patch_backups\\four_method_compare_v1_1_reconcile\\20261208T151939Z\\evaluation\\comparative_planning\\apollo_em\\README.md"
+    },
+    {
+      "path": "evaluation/comparative_planning/apollo_em/SOURCE_MAPPING.md",
+      "action": "update",
+      "previous_sha256": "e7421deeb7da72faac298195be25b1ba71a52e86d8f699c4ce7642546fbd0fb2",
+      "installed_sha256": "3952df9abd21049ff8525e641425ace2223af04001aef991de0e0614109c30a6",
+      "backup": ".patch_backups\\four_method_compare_v1_1_reconcile\\20261208T151939Z\\evaluation\\comparative_planning\\apollo_em\\SOURCE_MAPPING.md"
+    },
+    {
+      "path": "evaluation/comparative_planning/tests/test_reporting.py",
+      "action": "update",
+      "previous_sha256": "8c989dd9fc076796178c5dc9917c57ea92297e628986f2842583fd3a58d076b8",
+      "installed_sha256": "6cd07aab69e40597cb29fe01ee51faa9321054b721a736a2511a3381f9792899",
+      "backup": ".patch_backups\\four_method_compare_v1_1_reconcile\\20261208T151939Z\\evaluation\\comparative_planning\\tests\\test_reporting.py"
+    },
+    {
+      "path": "evaluation/comparative_planning/tests/test_four_method_registry.py",
+      "action": "add",
+      "previous_sha256": null,
+      "installed_sha256": "d780f44557493f37eb84b9c6064c0d8d501f0347984f00e983980db6bab27682",
+      "backup": null
+    },
+    {
+      "path": "evaluation/comparative_planning/tests/test_trajectory_tracking.py",
+      "action": "add",
+      "previous_sha256": null,
+      "installed_sha256": "14313a3a340ad46a640c171f192b608ab22ec9d7081e417155db16a008a32c2e",
+      "backup": null
+    },
+    {
+      "path": "highway_env/vehicle/controller.py",
+      "action": "merge",
+      "previous_sha256": "dbcfebff1b33194cd8baba7a747cc71e8527406d80bf35e76676ff4b59f1c3cf",
+      "installed_sha256": "428a2b7c1e3ff044a1dea8978241770292c62a34fbfbe635e7d0b70822790d24",
+      "backup": ".patch_backups\\four_method_compare_v1_1_reconcile\\20261208T151939Z\\highway_env\\vehicle\\controller.py"
+    },
+    {
+      "path": "highway_env/vehicle/trajectory_tracking.py",
+      "action": "add",
+      "previous_sha256": null,
+      "installed_sha256": "e25f935c91a8dffc5659fa5dc8a2c7b469e45f30d8298dd92242349f1f19b5e1",
+      "backup": null
+    },
+    {
+      "path": "highway_env/envs/common/action.py",
+      "action": "merge",
+      "previous_sha256": "67e2fc4c9f2bfb71385059c1817f7327aaa0b8f4a0ea5dca6ee49e2014b0e8b5",
+      "installed_sha256": "b924651acf918262d20d76c39f236f9499a71a2e65c3a1cc834d9243a5b84456",
+      "backup": ".patch_backups\\four_method_compare_v1_1_reconcile\\20261208T151939Z\\highway_env\\envs\\common\\action.py"
+    },
+    {
+      "path": "scripts/diagnostics/smoke_comparative_planning.py",
+      "action": "add",
+      "previous_sha256": null,
+      "installed_sha256": "ab886a0db78128ceabc060a3e1c3ca2a2b7c4c19fe3564e65a662b15d33c5c90",
+      "backup": null
+    }
+  ]
+}

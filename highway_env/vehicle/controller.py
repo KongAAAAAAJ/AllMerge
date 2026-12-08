@@ -1735,7 +1735,29 @@ class FOLLOWVehicle(ControlledVehicle):
                 diffusion_config.get("jtp_control_execution_enabled", False)
             )
             jtp_controls = getattr(self, "latest_diffusion_control_sequence", None)
-            if apollo_enabled:
+            trajectory_tracking_config = dict(
+                planner.get("TrajectoryTracking", {}) or {}
+            )
+            trajectory_tracking_enabled = bool(
+                trajectory_tracking_config.get("enabled", False)
+            )
+            comparative_plan = getattr(
+                self, "latest_comparative_trajectory_plan", None
+            )
+            if trajectory_tracking_enabled:
+                if not isinstance(comparative_plan, dict):
+                    raise RuntimeError(
+                        "Trajectory tracking is enabled but no comparative trajectory was published"
+                    )
+                from highway_env.vehicle.trajectory_tracking import track_world_trajectory
+
+                action, path, tracking_diagnostics = track_world_trajectory(
+                    self, comparative_plan, trajectory_tracking_config
+                )
+                path["tracking_diagnostics"] = tracking_diagnostics
+                self.latest_planner_trajectory = None
+
+            elif apollo_enabled:
                 apollo_plan = getattr(self, "latest_apollo_em_plan", None)
                 if not isinstance(apollo_plan, dict):
                     raise RuntimeError("Apollo EM execution enabled but no plan was published")

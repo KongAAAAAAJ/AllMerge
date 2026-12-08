@@ -1,0 +1,30 @@
+# First-stage Comparative Evaluation: TRACE (K2-Fuel) vs TRACE (K2+VT-CPFM).
+evaluation:
+  methods:
+    trace_k2_fuel:
+      label: "TRACE (K2-Fuel)"
+      config: configs/train/fuel_ablation/k2_fuel.yaml
+    trace_k2_vt_cpfm:
+      label: "TRACE (K2+VT-CPFM)"
+      config: configs/train/fuel_ablation/k2_vt_cpfm.yaml
+
+  # Four scenario classes are registered in the current project source.
+  # Add the fifth paper scenario only after its TruckSim scenario is implemented.
+  scenarios: [straight, curved, merge_in, merge_out]
+  representative_scenarios: [straight, merge_in, merge_out]
+
+  primary_physical_case: L4_MU08-Fuel
+  payload_physical_cases: [L0_MU08-Fuel, L4_MU08-Fuel, L8_MU08-Fuel]
+  episodes_per_scenario: 10
+  seed_start: 0
+  platoon_size: 3
+  duration_s: 5.0
+  warmup_steps: 4
+  group_action: 3
+  figure_seed: 0
+  fuel_density_kg_per_l: 0.835
+  copy_dlls: true
+
+  koopman_config: configs/koopman/collect.yaml
+  jtp_config: configs/projection/jtp.yaml
+  output_dir: G:/all_merge/outputs/evaluation/comparative_planning

@@ -9,7 +9,9 @@ from evaluation.comparative_planning.metrics import summarize_comparison
 from evaluation.comparative_planning.reporting import generate_paper_outputs
 
 
-METHODS = ["trace_k2_fuel", "trace_k2_vt_cpfm"]
+METHODS = [
+    "trace_k2_fuel", "trace_k2_vt_cpfm", "apollo_em", "transfuser_ar"
+]
 SCENARIOS = ["straight", "merge_in"]
 CASES = ["L0_MU08-Fuel", "L4_MU08-Fuel"]
 
@@ -87,11 +89,17 @@ class ComparativeReportingTests(unittest.TestCase):
                     {"method": METHODS[0], "sample_index": 1, "inference_seed": 0, "ade_m": 0.6, "fde_m": 1.0},
                     {"method": METHODS[1], "sample_index": 0, "inference_seed": 0, "ade_m": 0.4, "fde_m": 0.8},
                     {"method": METHODS[1], "sample_index": 1, "inference_seed": 0, "ade_m": 0.45, "fde_m": 0.85},
+                    {"method": METHODS[2], "sample_index": 0, "inference_seed": 0, "ade_m": 0.7, "fde_m": 1.1},
+                    {"method": METHODS[2], "sample_index": 1, "inference_seed": 0, "ade_m": 0.8, "fde_m": 1.2},
+                    {"method": METHODS[3], "sample_index": 0, "inference_seed": 0, "ade_m": 1.2, "fde_m": 2.1},
+                    {"method": METHODS[3], "sample_index": 1, "inference_seed": 0, "ade_m": 1.3, "fde_m": 2.2},
                 ],
             }
             method_labels = {
                 METHODS[0]: "TRACE (K2-Fuel)",
                 METHODS[1]: "TRACE (K2+VT-CPFM)",
+                METHODS[2]: "Apollo EM Planner",
+                METHODS[3]: "TransFuser-AR",
             }
             paper_dir = root / "paper_results"
             generate_paper_outputs(summary, method_labels, SCENARIOS, 0, paper_dir)

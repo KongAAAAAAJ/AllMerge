@@ -1,0 +1,1073 @@
+"""Independent paired closed-loop TruckSim evaluation for TRACE fuel variants."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import itertools
+import json
+import math
+import os
+import subprocess
+import sys
+import time
+from copy import deepcopy
+from pathlib import Path
+
+import numpy as np
+import torch
+import yaml
+
+from .metrics import stability_flags, summarize_comparison, load_expert_deviation_distribution
+from .reporting import generate_paper_outputs, write_csv
+
+ROOT = Path(__file__).resolve().parents[2]
+METHODS = ("trace_k2_fuel", "trace_k2_vt_cpfm")
+SCENARIOS = ("straight", "curved", "merge_in", "merge_out")
+
+
+def resolve_path(value):
+    path = Path(value).expanduser()
+    return path if path.is_absolute() else (ROOT / path).resolve()
+
+
+def load_evaluation_config(path):
+    filename = resolve_path(path)
+    data = yaml.safe_load(filename.read_text(encoding="utf-8"))
+    return filename, data["evaluation"]
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def scenario_class(name):
+    from highway_env.envs.scenarios.curved_lane_change_env import CurvedLaneChangeEnv
+    from highway_env.envs.scenarios.merge_in_env import MergeInEnv
+    from highway_env.envs.scenarios.merge_out_env import MergeOutEnv
+    from highway_env.envs.scenarios.straight_lane_change_env import StraightLaneChangeEnv
+
+    return {
+        "straight": StraightLaneChangeEnv,
+        "curved": CurvedLaneChangeEnv,
+        "merge_in": MergeInEnv,
+        "merge_out": MergeOutEnv,
+    }[name]
+
+
+def _seeded_one_shot(env_cls, fixed_seed):
+    class SeededTruckSimEpisode(env_cls):
+        def reset(self, *, seed=None, options=None):
+            if getattr(self, "_comparative_native_initialized", False):
+                raise RuntimeError("A native TruckSim episode cannot reset twice")
+            self._comparative_native_initialized = True
+            return super().reset(seed=int(fixed_seed), options=options)
+
+    return SeededTruckSimEpisode
+
+
+def _platoon_spawn_config(defaults, platoon_size):
+    traffic = defaults["traffic_randomization"]
+    spacing = float(traffic["platoon_spacing"])
+    leader_s = float(defaults["platoon_longitudinal"][0])
+    leader_speed = float(defaults["initial_controlled_vehicle_speed"][0])
+    return {
+        "controlled_vehicles": int(platoon_size),
+        "platoon_longitudinal": [leader_s - index * spacing for index in range(platoon_size)],
+        "initial_controlled_vehicle_speed": [leader_speed] * platoon_size,
+        "initial_controlled_vehicle_acc": [0.0] * platoon_size,
+    }
+
+
+def _build_environment_config(scenario, config, checkpoint, jtp_config,
+                              physical_cfg, physical_case, *, platoon_size,
+                              duration_s, warmup_steps, copy_dlls):
+    from data_pipeline.expert_collection.trucksim import scenario_trucksim_config
+
+    env_cls = scenario_class(scenario)
+    defaults = env_cls.default_config()
+    planner = deepcopy(defaults["Planner"])
+    planner["Diffusion"] = {
+        "config_yaml": str(config),
+        "checkpoint": str(checkpoint),
+        "shadow_enabled": True,
+        "output_space": "control",
+        "jtp_enabled": True,
+        "jtp_config": str(jtp_config),
+        "jtp_control_execution_enabled": True,
+        "diffusion_execution_enabled": False,
+        "diffusion_spline_enabled": False,
+    }
+    planner["ExpertTrajectory"]["enabled"] = False
+    planner["features"]["anchors"]["enabled"] = False
+
+    overrides = scenario_trucksim_config(
+        physical_cfg, physical_case, int(platoon_size), copy_instances=bool(copy_dlls)
+    )
+    overrides.update(_platoon_spawn_config(defaults, int(platoon_size)))
+    overrides["TruckSim"]["payload_kg"] = float(physical_case["payload_kg"])
+    overrides["TruckSim"]["road_mu"] = float(physical_case["road_mu"])
+    overrides.update(
+        Planner=planner,
+        duration=float(duration_s),
+        offscreen_rendering=True,
+    )
+    return env_cls, overrides
+
+
+def _snapshot(env):
+    from highway_env.vehicle.koopman.data.processing import ltr_from_fz, to_si
+
+    sign = float(env.config["TruckSim"].get("wheel_compression_sign", 1.0))
+    poses, headings, states, ltrs, accels = [], [], [], [], []
+    for vehicle in env.controlled_vehicles:
+        raw = np.asarray(vehicle.export_array, dtype=np.float64).reshape(1, -1)
+        state, pose, extra = to_si(
+            raw, {"velocity": "km/h", "position": "m", "engine_speed": "rpm"}
+        )
+        ltr = ltr_from_fz(raw, sign=sign)[0]
+        poses.append(pose[0, :2])
+        headings.append(pose[0, 2])
+        states.append(state[0])
+        ltrs.append(ltr)
+        accels.append([extra["ax_mps2"][0], extra["ay_mps2"][0]])
+    return (np.asarray(poses, dtype=np.float64),
+            np.asarray(headings, dtype=np.float64),
+            np.asarray(states, dtype=np.float64),
+            np.asarray(ltrs, dtype=np.float64),
+            np.asarray(accels, dtype=np.float64))
+
+
+def _background_positions(env):
+    return np.asarray([vehicle.position for vehicle in env.background_vehicles], dtype=np.float64).reshape(-1, 2)
+
+
+def _min_clearance_metrics(position_array, background_array):
+    min_clearance = np.inf
+    min_platoon_spacing = np.inf
+    for step in range(position_array.shape[0]):
+        controlled = position_array[step]
+        if controlled.shape[0] >= 2:
+            delta = controlled[:, None, :] - controlled[None, :, :]
+            pairwise = np.linalg.norm(delta, axis=-1)
+            mask = ~np.eye(controlled.shape[0], dtype=bool)
+            current = float(pairwise[mask].min())
+            min_platoon_spacing = min(min_platoon_spacing, current)
+            min_clearance = min(min_clearance, current)
+        background = background_array[step]
+        if background.size:
+            bg_dist = np.linalg.norm(controlled[:, None, :] - background[None, :, :], axis=-1)
+            min_clearance = min(min_clearance, float(bg_dist.min()))
+    if not np.isfinite(min_clearance):
+        min_clearance = float("nan")
+    if not np.isfinite(min_platoon_spacing):
+        min_platoon_spacing = float("nan")
+    return float(min_clearance), float(min_platoon_spacing)
+
+
+def _comfort_metrics(accel_array, dt_s):
+    if accel_array.shape[1] < 2:
+        return 0.0, 0.0, float(np.abs(accel_array[:, :, 0]).max()), float(np.abs(accel_array[:, :, 1]).max())
+    jerk = np.diff(accel_array, axis=1) / float(dt_s)
+    rms_longitudinal_jerk = float(np.sqrt(np.mean(np.square(jerk[:, :, 0]))))
+    rms_lateral_jerk = float(np.sqrt(np.mean(np.square(jerk[:, :, 1]))))
+    max_abs_longitudinal_accel = float(np.abs(accel_array[:, :, 0]).max())
+    max_abs_lateral_accel = float(np.abs(accel_array[:, :, 1]).max())
+    return (rms_longitudinal_jerk, rms_lateral_jerk,
+            max_abs_longitudinal_accel, max_abs_lateral_accel)
+
+
+def _parse_key_value_dirs(items, methods):
+    mapping = {}
+    for item in items or []:
+        if "=" not in item:
+            raise ValueError(f"Expected METHOD=PATH mapping, received: {item}")
+        key, value = item.split("=", 1)
+        key = key.strip()
+        if key not in methods:
+            raise ValueError(f"Unknown method key {key!r}; expected one of {methods}")
+        mapping[key] = resolve_path(value.strip())
+    return mapping
+
+
+def _road_geometry(env):
+    arrays = {}
+    metadata = []
+    for index, (lane_index, lane) in enumerate(env.road.network.lanes_dict().items()):
+        count = max(2, int(math.ceil(float(lane.length) / 2.0)) + 1)
+        s_values = np.linspace(0.0, float(lane.length), count)
+        center, left, right = [], [], []
+        for s in s_values:
+            half_width = float(lane.width_at(float(s))) / 2.0
+            center.append(lane.position(float(s), 0.0))
+            left.append(lane.position(float(s), half_width))
+            right.append(lane.position(float(s), -half_width))
+        center_key = f"road_lane_{index}_center"
+        left_key = f"road_lane_{index}_left"
+        right_key = f"road_lane_{index}_right"
+        arrays[center_key] = np.asarray(center, dtype=np.float32)
+        arrays[left_key] = np.asarray(left, dtype=np.float32)
+        arrays[right_key] = np.asarray(right, dtype=np.float32)
+        metadata.append({
+            "lane_index": [str(value) for value in lane_index], "center_key": center_key,
+            "left_key": left_key, "right_key": right_key,
+        })
+    return metadata, arrays
+
+
+def _footprint_on_drivable_road(env, vehicle, jtp_config):
+    lanes = list(env.road.network.lanes_dict().values())
+    footprint = jtp_config["geometry"]["footprint"]
+    offsets = np.asarray(footprint["circle_offsets_m"], dtype=np.float64)
+    radius = float(footprint["circle_radius_m"])
+    heading = float(vehicle.heading)
+    direction = np.asarray([np.cos(heading), np.sin(heading)], dtype=np.float64)
+    angles = np.arange(8, dtype=np.float64) * (2.0 * np.pi / 8.0)
+    circle = radius * np.stack((np.cos(angles), np.sin(angles)), axis=-1)
+    samples = np.concatenate([
+        vehicle.position + offset * direction + circle for offset in offsets
+    ], axis=0)
+    for point in samples:
+        inside = False
+        for lane in lanes:
+            longitudinal, lateral = lane.local_coordinates(point)
+            if (0.0 <= longitudinal <= float(lane.length)
+                    and abs(lateral) <= float(lane.width_at(longitudinal)) / 2.0):
+                inside = True
+                break
+        if not inside:
+            return False
+    return True
+
+
+def _initial_state_signature(positions, headings, states, ltrs, background,
+                             background_speeds, background_headings,
+                             background_lane_indices, lane_indices, road_arrays,
+                             engine_rpm, throttle_pct):
+    payload = {
+        "positions": np.round(positions, 6).tolist(),
+        "headings": np.round(headings, 7).tolist(),
+        "states": np.round(states, 6).tolist(),
+        "ltr": np.round(ltrs, 7).tolist(),
+        "engine_rpm": np.round(engine_rpm, 3).tolist(),
+        "throttle_pct": np.round(throttle_pct, 4).tolist(),
+        "background_positions": np.round(background, 6).tolist(),
+        "background_speeds": np.round(background_speeds, 6).tolist(),
+        "background_headings": np.round(background_headings, 7).tolist(),
+        "background_lane_indices": [list(index) for index in background_lane_indices],
+        "lane_indices": [list(index) for index in lane_indices],
+        "road_geometry": {
+            key: np.round(value, 5).tolist() for key, value in sorted(road_arrays.items())
+        },
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _target_points_world(features, origins, headings):
+    local = np.asarray(features["target_point"], dtype=np.float64)
+    c, s = np.cos(headings), np.sin(headings)
+    return origins + np.stack((c * local[:, 0] - s * local[:, 1],
+                               s * local[:, 0] + c * local[:, 1]), axis=-1)
+
+
+def _rpm_snapshot(vehicles):
+    return np.asarray([
+        float(vehicle.export_array[vehicle.signal_map["exports"]["engine_rpm"]])
+        for vehicle in vehicles
+    ], dtype=np.float64)
+
+
+def _throttle_snapshot(vehicles):
+    return np.asarray([
+        float(vehicle.trucksim_inputs[vehicle.signal_map["imports"]["throttle"]])
+        for vehicle in vehicles
+    ], dtype=np.float64)
+
+
+def _load_fuel_maps(physical_cfg, env):
+    from highway_env.planner.diffusion.config.experiment import project_root
+    from highway_env.vehicle.koopman.data.fuel import load_fuel_calibration
+
+    fuel_cfg = physical_cfg["fuel_labels"]
+    engine_map_path = physical_cfg["reference_controller"]["engine_map_path"]
+    return load_fuel_calibration(
+        project_root(), fuel_cfg, engine_map_path,
+        env.controlled_vehicles[0].engine_map,
+    )
+
+
+def _validate_fuel_readout(method, fuel_enabled):
+    # VT-CPFM selects the training fuel objective, not the execution model's heads.
+    if method == "trace_k2_fuel" and not bool(fuel_enabled):
+        raise ValueError(f"{method} checkpoint fuel_enabled=False; expected True")
+
+
+def _validate_model_checkpoint(config_path, checkpoint_path, method, platoon_size):
+    from highway_env.planner.diffusion.config.experiment import load_mode_yaml
+    from highway_env.planner.diffusion.training.control import load_control_checkpoint
+
+    config = load_mode_yaml(config_path)
+    if config["output_space"] != "control":
+        raise ValueError(f"{config_path} must use output_space=control")
+    candidate_fuel_weight = float(
+        config["losses"]["candidate_scoring"]["efficiency"]["fuel_weight"]
+    )
+    if not math.isclose(candidate_fuel_weight, 0.0, abs_tol=1e-12):
+        raise ValueError("Comparative evaluation freezes online candidate fuel_weight=0.0")
+    model, payload = load_control_checkpoint(checkpoint_path, device="cpu")
+    if model.vehicle_model.kind != "koopman_k2":
+        raise ValueError(f"{checkpoint_path} does not contain a K2 execution model")
+    actual_fuel = bool(model.vehicle_model.koopman.fuel_enabled)
+    _validate_fuel_readout(method, actual_fuel)
+    if int(payload["platoon_size"]) != int(platoon_size):
+        raise ValueError(f"{checkpoint_path} was trained for platoon_size={payload['platoon_size']}")
+    if not math.isclose(float(model.ctrl_cfg.dt), 0.1, abs_tol=1e-8):
+        raise ValueError("Comparative evaluation requires a 10-Hz control-diffusion checkpoint")
+    if int(model.ctrl_cfg.horizon_steps) != 40:
+        raise ValueError("Comparative evaluation requires a 4-s / 40-step planning horizon")
+    metadata = {
+        "model_config": payload["model_config"],
+        "control_config": payload["control_config"],
+        "anchors_config": payload["anchors_config"],
+        "candidate_scoring": config["losses"]["candidate_scoring"],
+        "execution_config": payload["execution_config"],
+        "fuel_enabled": actual_fuel,
+        "checkpoint_sha256": sha256_file(checkpoint_path),
+    }
+    del model
+    return config, metadata
+
+
+def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
+                    checkpoint_path, koopman_config, jtp_config, output_dir,
+                    platoon_size, duration_s, warmup_steps, group_action,
+                    fuel_density_kg_per_l, copy_dlls):
+    from data_pipeline.expert_collection.trucksim import (
+        load_collection_config, physical_cases,
+    )
+    from highway_env.planner.diffusion.config.experiment import (
+        load_mode_yaml, resolve_repo_file, runtime_settings,
+    )
+    from highway_env.planner.diffusion.inference.runtime import DiffusionPlannerRuntime
+    from highway_env.planner.diffusion.projection.config import load_jtp_config
+    from highway_env.vehicle.koopman.data.fuel import interval_fuel_labels
+
+    config_path = resolve_repo_file(config_path)
+    checkpoint_path = resolve_repo_file(checkpoint_path)
+    koopman_config = resolve_repo_file(koopman_config)
+    jtp_config = resolve_repo_file(jtp_config)
+    physical_cfg = load_collection_config(koopman_config)
+    physical_cases_by_id = {case["model_id"]: case for case in physical_cases(physical_cfg)}
+    physical_case = physical_cases_by_id[physical_case_id]
+    sim_path, dll_path = Path(physical_case["simfile"]), Path(physical_case["dll"])
+    if not sim_path.is_file() or not dll_path.is_file():
+        raise FileNotFoundError(f"TruckSim model is missing: {sim_path} / {dll_path}")
+    sim_sha256, dll_sha256 = sha256_file(sim_path), sha256_file(dll_path)
+    mode_cfg = load_mode_yaml(config_path)
+    if mode_cfg["output_space"] != "control":
+        raise ValueError(f"{config_path} must use output_space=control")
+    jtp_cfg = load_jtp_config(jtp_config)
+
+    env_cls, overrides = _build_environment_config(
+        scenario, config_path, checkpoint_path, jtp_config,
+        physical_cfg, physical_case, platoon_size=platoon_size,
+        duration_s=duration_s, warmup_steps=warmup_steps,
+        copy_dlls=copy_dlls,
+    )
+    seeded_env_cls = _seeded_one_shot(env_cls, seed)
+    env = None
+    try:
+        env = seeded_env_cls(config=overrides, render_mode=None)
+        vehicles = list(env.controlled_vehicles)
+        if not math.isclose(float(env.config["policy_frequency"]), 10.0, abs_tol=1e-8):
+            raise ValueError("Comparative evaluation requires a 10-Hz environment policy frequency")
+        if len(vehicles) != int(platoon_size):
+            raise RuntimeError(f"Expected {platoon_size} controlled TruckSim trucks, got {len(vehicles)}")
+        if not all(hasattr(vehicle, "trucksim_model") for vehicle in vehicles):
+            raise RuntimeError("Every controlled truck must be backed by a native TruckSim model")
+
+        # Load the planner before timing starts. The first four common Polynomial
+        # cycles build the five-state/four-control K2 history.
+        runtime_config = runtime_settings(mode_cfg)
+        runtime_config.update({
+            "checkpoint": str(checkpoint_path),
+            "output_space": "control",
+            "shadow_enabled": True,
+            "jtp_enabled": True,
+            "jtp_config": str(jtp_config),
+            "jtp_control_execution_enabled": True,
+            "diffusion_execution_enabled": False,
+            "diffusion_spline_enabled": False,
+        })
+        env.diffusion_planner_runtime = DiffusionPlannerRuntime(runtime_config)
+        runtime_model = env.diffusion_planner_runtime.model
+        if runtime_model.vehicle_model.kind != "koopman_k2":
+            raise ValueError(f"{checkpoint_path} does not contain a K2 execution model")
+        _validate_fuel_readout(method, runtime_model.vehicle_model.koopman.fuel_enabled)
+        if int(runtime_model.ctrl_cfg.horizon_steps) != 40 or not math.isclose(
+            float(runtime_model.ctrl_cfg.dt), 0.1, abs_tol=1e-8
+        ):
+            raise ValueError("Comparative evaluation requires a 4-s / 40-step, 10-Hz checkpoint")
+
+        original_act = env.action_type.act
+        capture_plan = False
+        episode_start_time = 0.0
+        plan_times, planned_xy, target_points, planning_latency = [], [], [], []
+        jtp_statuses, jtp_constraint_flags = [], []
+
+        def timed_act(action):
+            if not capture_plan:
+                return original_act(action)
+            origins = np.asarray([vehicle.position for vehicle in vehicles], dtype=np.float64)
+            headings_at_plan = np.asarray([vehicle.heading for vehicle in vehicles], dtype=np.float64)
+            if torch.cuda.is_available():
+                torch.cuda.synchronize()
+            start = time.perf_counter()
+            result = original_act(action)
+            if torch.cuda.is_available():
+                torch.cuda.synchronize()
+            planning_latency.append((time.perf_counter() - start) * 1000.0)
+
+            source = [getattr(vehicle, "latest_control_source", None) for vehicle in vehicles]
+            expected_source = "Diffusion-Joint-Trajectory-Projection-Control"
+            if any(value != expected_source for value in source):
+                raise RuntimeError(f"A post-warmup truck did not execute JTP controls: {source}")
+            trajectory = np.asarray(env.latest_diffusion_dense_trajectory_world, dtype=np.float32)
+            if trajectory.shape != (int(platoon_size), 40, 2):
+                raise RuntimeError(f"Expected JTP execution trajectories [N,40,2], got {trajectory.shape}")
+            features = env.latest_planner_features
+            goals_world = _target_points_world(features, origins, headings_at_plan)
+            planned_xy.append(trajectory.copy())
+            target_points.append(goals_world.astype(np.float32))
+            plan_times.append(max(0.0, float(env.time) - 1.0 / float(env.config["policy_frequency"]) - episode_start_time))
+            jtp_statuses.append(str(getattr(env, "latest_diffusion_jtp_status", "unknown")))
+            jtp_constraint_flags.append(all(bool(getattr(
+                vehicle, "latest_diffusion_jtp_projector_constraints_satisfied", False
+            )) for vehicle in vehicles))
+            return result
+
+        env.action_type.act = timed_act
+        if int(warmup_steps) < 4:
+            raise ValueError("K2 live context requires at least four common warmup cycles")
+        warmup_duration_s = float(warmup_steps) / float(env.config["policy_frequency"])
+        positions0, headings0, states0, ltrs0, accels0 = _snapshot(env)
+        background0 = _background_positions(env)
+        background_speeds0 = np.asarray([v.speed for v in env.background_vehicles], dtype=np.float64)
+        background_headings0 = np.asarray([v.heading for v in env.background_vehicles], dtype=np.float64)
+        background_lane_indices0 = [tuple(str(value) for value in v.lane_index)
+                                    for v in env.background_vehicles]
+        lane_indices0 = [tuple(str(value) for value in vehicle.lane_index)
+                         for vehicle in vehicles]
+        engine_rpm0 = _rpm_snapshot(vehicles)
+        throttle_pct0 = _throttle_snapshot(vehicles)
+        road_lane_meta, road_arrays = _road_geometry(env)
+        initial_signature = _initial_state_signature(
+            positions0, headings0, states0, ltrs0, background0,
+            background_speeds0, background_headings0,
+            background_lane_indices0, lane_indices0, road_arrays,
+            engine_rpm0, throttle_pct0,
+        )
+        if float(fuel_density_kg_per_l) <= 0:
+            raise ValueError("fuel_density_kg_per_l must be positive")
+        torque_map, fuel_map = _load_fuel_maps(physical_cfg, env)
+        fuel_rpm_max = float(physical_cfg["fuel_labels"].get("rpm_max", 2500.0))
+
+        time_s = [0.0]
+        positions, headings, states, ltrs, accelerations = [positions0], [headings0], [states0], [ltrs0], [accels0]
+        background_positions = [background0]
+        engine_rpm = [engine_rpm0]
+        throttle_pct = []
+        goal_completion_time_s = None
+        collision = any(bool(vehicle.crashed) for vehicle in vehicles)
+        road_departure = any(not _footprint_on_drivable_road(env, vehicle, jtp_cfg) for vehicle in vehicles)
+        final_info = {}
+
+        # Common Polynomial warmup is part of the task episode and its fuel/safety
+        # metrics, but its four controller calls are excluded from planning latency.
+        warmup_terminated = False
+        for _ in range(int(warmup_steps)):
+            _, _, terminated, truncated, info = env.step(int(group_action))
+            pose, heading, state, ltr, accel = _snapshot(env)
+            positions.append(pose)
+            headings.append(heading)
+            states.append(state)
+            ltrs.append(ltr)
+            accelerations.append(accel)
+            time_s.append(float(env.time) - episode_start_time)
+            background_positions.append(_background_positions(env))
+            engine_rpm.append(_rpm_snapshot(vehicles))
+            throttle_pct.append(_throttle_snapshot(vehicles))
+            collision = collision or any(bool(vehicle.crashed) for vehicle in vehicles)
+            road_departure = road_departure or any(
+                not _footprint_on_drivable_road(env, vehicle, jtp_cfg) for vehicle in vehicles
+            )
+            final_info = info
+            if goal_completion_time_s is None and bool(info.get("task_success", False)):
+                goal_completion_time_s = float(env.time) - episode_start_time
+            if terminated or truncated:
+                warmup_terminated = True
+                break
+
+        warmup_steps_completed = len(time_s) - 1
+        warmup_duration_s = float(time_s[-1])
+        max_total_steps = int(math.ceil(float(duration_s) * float(env.config["policy_frequency"])))
+        if max_total_steps <= int(warmup_steps):
+            raise ValueError("Episode duration must exceed the K2 warmup duration")
+        capture_plan = not warmup_terminated
+        for _ in range(0 if warmup_terminated else max_total_steps - int(warmup_steps)):
+            _, _, terminated, truncated, info = env.step(int(group_action))
+            pose, heading, state, ltr, accel = _snapshot(env)
+            positions.append(pose)
+            headings.append(heading)
+            states.append(state)
+            ltrs.append(ltr)
+            accelerations.append(accel)
+            time_s.append(float(env.time) - episode_start_time)
+            background_positions.append(_background_positions(env))
+            engine_rpm.append(_rpm_snapshot(vehicles))
+            throttle_pct.append(_throttle_snapshot(vehicles))
+            collision = collision or any(bool(vehicle.crashed) for vehicle in vehicles)
+            road_departure = road_departure or any(
+                not _footprint_on_drivable_road(env, vehicle, jtp_cfg) for vehicle in vehicles
+            )
+            final_info = info
+            if goal_completion_time_s is None and bool(info.get("task_success", False)):
+                goal_completion_time_s = float(env.time) - episode_start_time
+            if terminated or truncated:
+                break
+        capture_plan = False
+
+        position_array = np.stack(positions, axis=0)
+        heading_array = np.stack(headings, axis=0)
+        state_array = np.stack(states, axis=0).transpose(1, 0, 2)
+        ltr_array = np.stack(ltrs, axis=0).transpose(1, 0)
+        accel_array = np.stack(accelerations, axis=0).transpose(1, 0, 2)
+        time_array = np.asarray(time_s, dtype=np.float64)
+        rpm_array = np.stack(engine_rpm, axis=0)
+        throttle_array = np.stack(throttle_pct, axis=0)
+        background_array = np.stack(background_positions, axis=0)
+        distance_per_truck = np.linalg.norm(np.diff(position_array, axis=0), axis=-1).sum(axis=0)
+        mean_speed_mps = float(np.linalg.norm(state_array[:, :, :2], axis=-1).mean())
+        distance_mean_m = float(np.mean(distance_per_truck))
+        min_clearance_m, min_platoon_spacing_m = _min_clearance_metrics(position_array, background_array)
+        dt_s = float(1.0 / env.config["policy_frequency"])
+        (rms_longitudinal_jerk_mps3, rms_lateral_jerk_mps3,
+         max_abs_longitudinal_accel_mps2, max_abs_lateral_accel_mps2) = _comfort_metrics(accel_array, dt_s)
+
+        fuel_rate = np.zeros_like(throttle_array, dtype=np.float64)
+        fuel_mass = np.zeros_like(throttle_array, dtype=np.float64)
+        for vehicle_index in range(int(platoon_size)):
+            labels = interval_fuel_labels(
+                time_array, rpm_array[:, vehicle_index], throttle_array[:, vehicle_index],
+                torque_map, fuel_map, fuel_rpm_max=fuel_rpm_max,
+            )
+            fuel_rate[:, vehicle_index] = labels["fuel_rate_kgps_raw"]
+            fuel_mass[:, vehicle_index] = labels["fuel_mass_kg_raw"]
+        fuel_l_per_truck = fuel_mass.sum(axis=0) / float(fuel_density_kg_per_l)
+        per_truck_fc = (
+            float(np.mean(100000.0 * fuel_l_per_truck / distance_per_truck))
+            if np.all(distance_per_truck > 1.0) else None
+        )
+        total_fuel_l = float(fuel_l_per_truck.sum())
+
+        stability = stability_flags(
+            torch.as_tensor(state_array, dtype=torch.float32),
+            torch.as_tensor(ltr_array, dtype=torch.float32),
+            torch.full((int(platoon_size),), float(physical_case["payload_kg"])),
+            torch.full((int(platoon_size),), float(physical_case["road_mu"])),
+            jtp_cfg,
+        )
+        stability_violation = bool(stability["any"].any().item())
+        max_abs_ltr = float(np.abs(ltr_array).max())
+        max_abs_roll_deg = float(np.rad2deg(np.abs(state_array[:, :, 3])).max())
+        max_abs_yaw_rate_deg_s = float(np.rad2deg(np.abs(state_array[:, :, 2])).max())
+        max_abs_sideslip_deg = float(np.rad2deg(np.abs(np.arctan2(
+            state_array[:, :, 1], state_array[:, :, 0]
+        ))).max())
+        success = bool(final_info.get("task_success", False) and not collision and not road_departure)
+        if not success:
+            goal_completion_time_s = None
+
+        target_point_signature = (
+            hashlib.sha256(np.round(np.asarray(target_points[0], dtype=np.float64), 5).tobytes()).hexdigest()
+            if target_points else None
+        )
+        episode_dir = Path(output_dir)
+        episode_dir.mkdir(parents=True, exist_ok=True)
+        episode_npz = episode_dir / f"seed_{int(seed):03d}.npz"
+        arrays = {
+            "time_s": time_array,
+            "position_m": position_array.astype(np.float32),
+            "heading_rad": heading_array.astype(np.float32),
+            "state_si": state_array.astype(np.float32),
+            "ltr": ltr_array.astype(np.float32),
+            "background_positions": background_array.astype(np.float32),
+            "accel_mps2": accel_array.astype(np.float32),
+            "initial_background_speeds": background_speeds0.astype(np.float32),
+            "initial_background_headings": background_headings0.astype(np.float32),
+            "initial_engine_rpm": engine_rpm0.astype(np.float32),
+            "initial_throttle_pct": throttle_pct0.astype(np.float32),
+            "planned_xy_world": (np.stack(planned_xy, axis=0).astype(np.float32)
+                                  if planned_xy else np.empty((0, int(platoon_size), 40, 2), dtype=np.float32)),
+            "target_points_world": (np.stack(target_points, axis=0).astype(np.float32)
+                                    if target_points else np.empty((0, int(platoon_size), 2), dtype=np.float32)),
+            "plan_time_s": np.asarray(plan_times, dtype=np.float32),
+            "planning_latency_ms": np.asarray(planning_latency, dtype=np.float32),
+            "jtp_status": np.asarray(jtp_statuses, dtype="U64"),
+            "jtp_constraints_satisfied": np.asarray(jtp_constraint_flags, dtype=bool),
+            "engine_rpm": rpm_array.astype(np.float32),
+            "throttle_pct": throttle_array.astype(np.float32),
+            "fuel_rate_kgps": fuel_rate.astype(np.float32),
+            "fuel_mass_kg": fuel_mass.astype(np.float32),
+            "fuel_l_per_truck": fuel_l_per_truck.astype(np.float32),
+            "distance_m_per_truck": distance_per_truck.astype(np.float32),
+            "road_lane_meta": np.asarray(json.dumps(road_lane_meta)),
+            "initial_background_lane_indices": np.asarray(json.dumps(background_lane_indices0)),
+            **road_arrays,
+        }
+        np.savez_compressed(episode_npz, **arrays)
+        result = {
+            "method": method,
+            "scenario": scenario,
+            "seed": int(seed),
+            "physical_case": physical_case_id,
+            "payload_kg": float(physical_case["payload_kg"]),
+            "road_mu": float(physical_case["road_mu"]),
+            "status": "complete",
+            "success": success,
+            "task_success_raw": bool(final_info.get("task_success", False)),
+            "goal_completion_time_s": goal_completion_time_s,
+            "collision": bool(collision),
+            "road_departure": bool(road_departure),
+            "stability_violation": stability_violation,
+            "max_abs_ltr": max_abs_ltr,
+            "max_abs_roll_deg": max_abs_roll_deg,
+            "max_abs_yaw_rate_deg_s": max_abs_yaw_rate_deg_s,
+            "max_abs_sideslip_deg": max_abs_sideslip_deg,
+            "total_fuel_l": total_fuel_l,
+            "fuel_l_per_truck": fuel_l_per_truck.tolist(),
+            "per_truck_fc_l_per_100km": per_truck_fc,
+            "distance_m_per_truck": distance_per_truck.tolist(),
+            "distance_mean_m": distance_mean_m,
+            "mean_speed_mps": mean_speed_mps,
+            "min_clearance_m": min_clearance_m,
+            "min_platoon_spacing_m": min_platoon_spacing_m,
+            "rms_longitudinal_jerk_mps3": rms_longitudinal_jerk_mps3,
+            "rms_lateral_jerk_mps3": rms_lateral_jerk_mps3,
+            "max_abs_longitudinal_accel_mps2": max_abs_longitudinal_accel_mps2,
+            "max_abs_lateral_accel_mps2": max_abs_lateral_accel_mps2,
+            "planning_latency_ms": [float(value) for value in planning_latency],
+            "planning_latency_p95_ms": (float(np.percentile(planning_latency, 95))
+                                         if planning_latency else None),
+            "planning_calls": len(planning_latency),
+            "jtp_status_counts": {
+                status: int(jtp_statuses.count(status)) for status in sorted(set(jtp_statuses))
+            },
+            "jtp_constraints_satisfied_fraction": (float(np.mean(jtp_constraint_flags))
+                                                   if jtp_constraint_flags else None),
+            "warmup_steps": int(warmup_steps),
+            "warmup_steps_completed": int(warmup_steps_completed),
+            "warmup_duration_s": warmup_duration_s,
+            "planning_start_time_s": warmup_duration_s,
+            "evaluation_duration_s": float(time_array[-1]),
+            "initial_state_signature": initial_signature,
+            "target_point_signature": target_point_signature,
+            "physical_sim_sha256": sim_sha256,
+            "physical_dll_sha256": dll_sha256,
+            "checkpoint_sha256": sha256_file(checkpoint_path),
+            "fuel_density_kg_per_l": float(fuel_density_kg_per_l),
+            "fuel_source": "TruckSim-calibrated FuelRate map evaluated from measured engine RPM and applied throttle",
+            "goal_region_definition": "registered scenario task-success condition (all controlled vehicles reach the configured target lane/route)",
+            "episode_npz": str(episode_npz.resolve()),
+        }
+        episode_json = episode_dir / f"seed_{int(seed):03d}.json"
+        episode_json.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
+        print(f"[EPISODE DONE] {method} {physical_case_id} {scenario} seed={seed} success={success}", flush=True)
+        return result
+    finally:
+        if env is not None:
+            env.close()
+
+
+def _method_specs(eval_cfg, checkpoint_overrides):
+    from highway_env.planner.diffusion.config.experiment import load_mode_yaml
+
+    specs = {}
+    reference = None
+    candidate_scoring_reference = None
+    for method in METHODS:
+        method_cfg = eval_cfg["methods"][method]
+        config_path = resolve_path(method_cfg["config"])
+        mode_cfg = load_mode_yaml(config_path)
+        checkpoint = checkpoint_overrides.get(method)
+        if checkpoint is None:
+            checkpoint = resolve_path(Path(mode_cfg["training"]["output_dir"]) / "best.pt")
+        else:
+            checkpoint = resolve_path(checkpoint)
+        specs[method] = {"config": config_path, "checkpoint": Path(checkpoint),
+                         "label": method_cfg["label"]}
+        mode_cfg, metadata = _validate_model_checkpoint(config_path, checkpoint, method,
+                                                          int(eval_cfg["platoon_size"]))
+        current_scoring = mode_cfg["losses"]["candidate_scoring"]
+        if candidate_scoring_reference is None:
+            candidate_scoring_reference = current_scoring
+        elif current_scoring != candidate_scoring_reference:
+            raise ValueError("The TRACE variants must share the same online candidate-scoring configuration")
+        comparable = {
+            "model_config": metadata["model_config"],
+            "control_config": metadata["control_config"],
+            "anchors_config": metadata["anchors_config"],
+        }
+        if reference is None:
+            reference = comparable
+        elif comparable != reference:
+            raise ValueError("The two TRACE variants must share model, control and anchor configurations")
+        specs[method]["metadata"] = metadata
+    return specs
+
+
+def _validate_paired_rows(rows, methods, physical_cases, scenarios, seeds):
+    lookup = {
+        (row["physical_case"], row["scenario"], int(row["seed"]), row["method"]): row
+        for row in rows
+    }
+    for case, scenario, seed in itertools.product(physical_cases, scenarios, seeds):
+        initial_signatures = []
+        target_signatures = []
+        for method in methods:
+            row = lookup[(case, scenario, int(seed), method)]
+            initial_signatures.append(row["initial_state_signature"])
+            target_signatures.append(row["target_point_signature"])
+        if len(set(initial_signatures)) != 1:
+            raise RuntimeError(
+                f"Paired initial states differ for {case}/{scenario}/seed{seed}: {initial_signatures}"
+            )
+        if len(set(target_signatures)) != 1:
+            raise RuntimeError(
+                f"Paired planner target points differ for {case}/{scenario}/seed{seed}: {target_signatures}"
+            )
+
+
+def _load_rows(output_dir, methods, physical_cases, scenarios, seeds):
+    rows = []
+    for method, case, scenario, seed in itertools.product(methods, physical_cases, scenarios, seeds):
+        filename = Path(output_dir) / "episodes" / method / case / scenario / f"seed_{int(seed):03d}.json"
+        rows.append(json.loads(filename.read_text(encoding="utf-8")))
+    return rows
+
+
+def _write_outputs(rows, *, output_dir, methods, scenarios, physical_cases,
+                   primary_case, representative_scenarios, figure_seed,
+                   method_labels, manifest, expert_open_loop_dirs=None):
+    output_dir = Path(output_dir)
+    paper_dir = output_dir / "paper_results"
+    paper_dir.mkdir(parents=True, exist_ok=True)
+    write_csv(output_dir / "episodes.csv", rows)
+    summary = summarize_comparison(
+        rows, methods=methods, scenarios=scenarios,
+        primary_case=primary_case, payload_cases=physical_cases,
+    )
+    if expert_open_loop_dirs:
+        summary["expert_deviation_distribution"] = load_expert_deviation_distribution(
+            expert_open_loop_dirs, methods
+        )
+    (paper_dir / "comparison_summary.json").write_text(
+        json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    (output_dir / "run_manifest.json").write_text(
+        json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    paper_rows = []
+    scenario_rows = []
+    for method in methods:
+        row = {"method": method, "method_label": method_labels[method], **summary["overall"][method]}
+        paper_rows.append(row)
+        for scenario in scenarios:
+            scenario_rows.append({
+                "method": method, "method_label": method_labels[method],
+                "scenario": scenario, **summary["scenario_metrics"][method][scenario],
+            })
+    write_csv(paper_dir / "paper_metrics.csv", paper_rows)
+    write_csv(paper_dir / "scenario_metrics.csv", scenario_rows)
+    generate_paper_outputs(
+        summary, method_labels, representative_scenarios,
+        int(figure_seed), paper_dir,
+    )
+    lines = [
+        "# Comparative Platoon Motion Planning Evaluation",
+        "",
+        f"Primary physical case: `{primary_case}`.",
+        f"Registered scenarios: {', '.join(scenarios)}.",
+        f"Payload cases: {', '.join(physical_cases)}.",
+        "",
+        "## Overall results",
+        "",
+        "| Method | NGCR (%) | PGCT (s) | CER (%) | RDR (%) | CSVR (%) | Total fuel (L) | Per-truck FC (L/100 km) | P95 latency (ms) |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for method in methods:
+        value = summary["overall"][method]
+        cells = [value[key] for key in (
+            "ngcr_pct", "pgct_s", "cer_pct", "rdr_pct", "csvr_pct",
+            "total_fuel_l", "per_truck_fc_l_per_100km", "p95_latency_ms",
+        )]
+        lines.append("| " + method_labels[method] + " | " + " | ".join(
+            "--" if item is None else f"{item:.3f}" for item in cells
+        ) + " |")
+    lines.extend([
+        "",
+        "Fuel metrics use the common successful task set across all registered methods, separately within each scenario and payload case.",
+        "Overall table values use equal-weight averaging across the registered scenario categories. The current source registers four scenario classes.",
+        "Fuel mass is integrated from the TruckSim-calibrated FuelRate map using measured engine speed and the applied throttle command, then converted with the configured diesel density.",
+        "The common Polynomial warmup is included in task completion, safety/stability and fuel metrics, but excluded from planning latency.",
+        "The two TRACE checkpoints differ in their configured training fuel objectives; shared inference candidate scoring keeps fuel_weight=0.0.",
+        "Goal completion follows the registered scenario target-lane/route completion condition. The current scenarios do not expose fixed terminal waypoint regions.",
+        "Expert-trajectory deviation figures use paired open-loop ADE/FDE runs when method-specific directories are provided.",
+        "",
+        "## Generated artifacts",
+        "",
+        "- `planning_comparison_table.tex`",
+        "- `figures/planning_comparison.pdf`",
+        "- `figures/fuel_economy_distribution.pdf`",
+        "- `figures/chassis_stability_distribution.pdf`",
+        "- `figures/safety_distribution.pdf`",
+        "- `figures/efficiency_distribution.pdf`",
+        "- `figures/ride_comfort_distribution.pdf`",
+        "- `figures/expert_trajectory_deviation_distribution.pdf`",
+        "- `figures/planning_latency_distribution.pdf`",
+    ])
+    (paper_dir / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"[COMPARATIVE EVALUATION DONE] {paper_dir}", flush=True)
+
+
+def _run_check(eval_cfg, method_specs, scenarios, physical_cases, koopman_config, jtp_config):
+    from data_pipeline.expert_collection.trucksim import load_collection_config, physical_cases as list_physical_cases
+    from highway_env.planner.diffusion.config.experiment import resolve_repo_file
+    from highway_env.planner.diffusion.projection.config import load_jtp_config
+    from highway_env.vehicle.trucksim_dynamics import load_engine_map
+    from highway_env.vehicle.koopman.data.fuel import load_fuel_calibration
+    from highway_env.planner.diffusion.config.experiment import project_root
+
+    physical_cfg = load_collection_config(resolve_repo_file(koopman_config))
+    cases = {case["model_id"]: case for case in list_physical_cases(physical_cfg)}
+    selected = [cases[case] for case in physical_cases]
+    for case in selected:
+        if not Path(case["simfile"]).is_file() or not Path(case["dll"]).is_file():
+            raise FileNotFoundError(f"TruckSim .sim/.dll missing for {case['model_id']}: {case['simfile']} / {case['dll']}")
+    load_jtp_config(resolve_repo_file(jtp_config))
+    engine_map = load_engine_map(physical_cfg["reference_controller"])
+    load_fuel_calibration(
+        project_root(), physical_cfg["fuel_labels"],
+        physical_cfg["reference_controller"]["engine_map_path"], engine_map,
+    )
+    for method, spec in method_specs.items():
+        print(f"[CHECK] {method}: {spec['checkpoint']} sha256={spec['metadata']['checkpoint_sha256']}")
+    print(json.dumps({
+        "methods": {method: str(spec["checkpoint"]) for method, spec in method_specs.items()},
+        "scenarios": scenarios,
+        "physical_cases": physical_cases,
+        "episodes_per_scenario": int(eval_cfg["episodes_per_scenario"]),
+        "warmup_steps": int(eval_cfg["warmup_steps"]),
+        "duration_s": float(eval_cfg["duration_s"]),
+        "platoon_size": int(eval_cfg["platoon_size"]),
+        "jtp_config": str(resolve_repo_file(jtp_config)),
+        "koopman_config": str(resolve_repo_file(koopman_config)),
+    }, indent=2, ensure_ascii=False))
+
+
+def _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs):
+    scenarios = [item.strip() for item in (args.scenarios or ",".join(eval_cfg["scenarios"])).split(",") if item.strip()]
+    physical_cases = [item.strip() for item in (args.physical_cases or ",".join(eval_cfg["payload_physical_cases"])).split(",") if item.strip()]
+    episodes = int(args.episodes if args.episodes is not None else eval_cfg["episodes_per_scenario"])
+    seed_start = int(args.seed_start if args.seed_start is not None else eval_cfg["seed_start"])
+    seeds = list(range(seed_start, seed_start + episodes))
+    output_dir = resolve_path(args.output_dir or eval_cfg["output_dir"])
+    primary_case = eval_cfg["primary_physical_case"]
+    if primary_case not in physical_cases:
+        raise ValueError("primary_physical_case must be included in payload_physical_cases")
+    if not set(scenarios).issubset(set(SCENARIOS)):
+        raise ValueError(f"Unknown scenario. Registered scenarios: {SCENARIOS}")
+    if episodes < 1:
+        raise ValueError("episodes must be positive")
+
+    if args.check_only:
+        _run_check(
+            eval_cfg, method_specs, scenarios, physical_cases,
+            eval_cfg["koopman_config"], eval_cfg["jtp_config"],
+        )
+        print("[CHECK OK] Configuration, checkpoints, K2 variants, TruckSim models and fuel calibration are valid.")
+        return 0
+
+    if args.aggregate_only:
+        rows = _load_rows(output_dir, METHODS, physical_cases, scenarios, seeds)
+    else:
+        for case, scenario, seed, method in itertools.product(
+            physical_cases, scenarios, seeds, METHODS
+        ):
+            spec = method_specs[method]
+            episode_dir = output_dir / "episodes" / method / case / scenario
+            command = [
+                sys.executable, "-m", "evaluation.comparative_planning.runner",
+                "--_worker", "--method", method, "--scenario", scenario,
+                "--seed", str(seed), "--physical-case", case,
+                "--config", str(spec["config"]), "--checkpoint", str(spec["checkpoint"]),
+                "--koopman-config", eval_cfg["koopman_config"],
+                "--jtp-config", eval_cfg["jtp_config"],
+                "--output-dir", str(episode_dir),
+                "--platoon-size", str(eval_cfg["platoon_size"]),
+                "--duration", str(args.duration if args.duration is not None else eval_cfg["duration_s"]),
+                "--warmup-steps", str(args.warmup_steps if args.warmup_steps is not None else eval_cfg["warmup_steps"]),
+                "--group-action", str(args.group_action if args.group_action is not None else eval_cfg["group_action"]),
+                "--fuel-density", str(eval_cfg["fuel_density_kg_per_l"]),
+            ]
+            if bool(eval_cfg.get("copy_dlls", True)):
+                command.append("--copy-dlls")
+            print("[RUN]", " ".join(command), flush=True)
+            subprocess.run(command, cwd=str(ROOT), check=True)
+        rows = _load_rows(output_dir, METHODS, physical_cases, scenarios, seeds)
+
+    _validate_paired_rows(rows, METHODS, physical_cases, scenarios, seeds)
+    manifest = {
+        "evaluation": "comparative_platoon_motion_planning",
+        "methods": {
+            method: {
+                "label": method_specs[method]["label"],
+                "config": str(method_specs[method]["config"]),
+                "config_sha256": sha256_file(method_specs[method]["config"]),
+                "checkpoint": str(method_specs[method]["checkpoint"]),
+                "checkpoint_sha256": method_specs[method]["metadata"]["checkpoint_sha256"],
+                "fuel_enabled": method_specs[method]["metadata"]["fuel_enabled"],
+            }
+            for method in METHODS
+        },
+        "scenarios": scenarios,
+        "physical_cases": physical_cases,
+        "primary_physical_case": primary_case,
+        "seed_start": seed_start,
+        "episodes_per_scenario": episodes,
+        "platoon_size": int(eval_cfg["platoon_size"]),
+        "group_action": int(args.group_action if args.group_action is not None else eval_cfg["group_action"]),
+        "output_dir": str(output_dir),
+        "expert_open_loop_dirs": {k: str(v) for k, v in expert_open_loop_dirs.items()},
+        "planning_horizon_s": 4.0,
+        "planning_dt_s": 0.1,
+        "replanning_frequency_hz": 10,
+        "warmup_steps": int(args.warmup_steps if args.warmup_steps is not None else eval_cfg["warmup_steps"]),
+        "evaluation_duration_s": float(args.duration if args.duration is not None else eval_cfg["duration_s"]),
+        "fuel_density_kg_per_l": float(eval_cfg["fuel_density_kg_per_l"]),
+        "fuel_evaluation": "TruckSim-calibrated FuelRate map with measured engine RPM and applied throttle",
+        "goal_completion": "scenario target-lane/route task-success condition",
+        "table_aggregation": "equal-weight mean across registered scenario categories",
+        "note": "The current project source registers four scenario classes; the manuscript draft specifies five high-risk categories.",
+    }
+    representative_scenarios = [
+        item.strip() for item in (args.figure_scenarios or ",".join(eval_cfg["representative_scenarios"])).split(",") if item.strip()
+    ]
+    if not set(representative_scenarios).issubset(set(scenarios)):
+        raise ValueError("Representative figure scenarios must be included in the evaluation scenarios")
+    figure_seed = int(args.figure_seed if args.figure_seed is not None else eval_cfg["figure_seed"])
+    from data_pipeline.expert_collection.trucksim import load_collection_config
+    koopman_config_path = resolve_path(eval_cfg["koopman_config"])
+    jtp_config_path = resolve_path(eval_cfg["jtp_config"])
+    physical_cfg = load_collection_config(koopman_config_path)
+    fuel_map_path = resolve_path(physical_cfg["fuel_labels"]["fuel_rate_map_path"])
+    engine_map_path = resolve_path(physical_cfg["reference_controller"]["engine_map_path"])
+    manifest.update({
+        "koopman_config": str(koopman_config_path),
+        "koopman_config_sha256": sha256_file(koopman_config_path),
+        "jtp_config": str(jtp_config_path),
+        "jtp_config_sha256": sha256_file(jtp_config_path),
+        "fuel_rate_map": str(fuel_map_path),
+        "fuel_rate_map_sha256": sha256_file(fuel_map_path),
+        "engine_torque_map": str(engine_map_path),
+        "engine_torque_map_sha256": sha256_file(engine_map_path),
+        "representative_scenarios": representative_scenarios,
+        "figure_seed": figure_seed,
+        "copy_independent_trucksim_dlls": bool(eval_cfg.get("copy_dlls", True)),
+        "physical_case_settings": {
+            case: {
+                "payload_kg": next(row["payload_kg"] for row in rows if row["physical_case"] == case),
+                "road_mu": next(row["road_mu"] for row in rows if row["physical_case"] == case),
+            }
+            for case in physical_cases
+        },
+        "physical_model_hashes": {
+            case: {
+                "sim_sha256": next(row["physical_sim_sha256"] for row in rows if row["physical_case"] == case),
+                "dll_sha256": next(row["physical_dll_sha256"] for row in rows if row["physical_case"] == case),
+            }
+            for case in physical_cases
+        },
+    })
+    method_labels = {method: method_specs[method]["label"] for method in METHODS}
+    _write_outputs(
+        rows, output_dir=output_dir, methods=METHODS, scenarios=scenarios,
+        physical_cases=physical_cases, primary_case=primary_case,
+        representative_scenarios=representative_scenarios,
+        figure_seed=figure_seed, method_labels=method_labels, manifest=manifest,
+        expert_open_loop_dirs=expert_open_loop_dirs,
+    )
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Paired closed-loop TRACE comparative evaluation in native TruckSim")
+    parser.add_argument("--eval-config", default="evaluation/comparative_planning/config.yaml")
+    parser.add_argument("--checkpoint-k2-fuel")
+    parser.add_argument("--checkpoint-k2-vt-cpfm")
+    parser.add_argument("--expert-open-loop-dir", action="append", default=[],
+                        help="METHOD=PATH mapping to TRACE open-loop evaluation directories used for ADE/FDE distributions; repeat once per method")
+    parser.add_argument("--scenarios")
+    parser.add_argument("--physical-cases")
+    parser.add_argument("--episodes", type=int)
+    parser.add_argument("--seed-start", type=int)
+    parser.add_argument("--duration", type=float)
+    parser.add_argument("--warmup-steps", type=int)
+    parser.add_argument("--group-action", type=int)
+    parser.add_argument("--figure-seed", type=int)
+    parser.add_argument("--figure-scenarios")
+    parser.add_argument("--output-dir")
+    parser.add_argument("--check-only", action="store_true")
+    parser.add_argument("--aggregate-only", action="store_true")
+    parser.add_argument("--_worker", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--method", choices=METHODS, help=argparse.SUPPRESS)
+    parser.add_argument("--scenario", choices=SCENARIOS, help=argparse.SUPPRESS)
+    parser.add_argument("--seed", type=int, help=argparse.SUPPRESS)
+    parser.add_argument("--physical-case", help=argparse.SUPPRESS)
+    parser.add_argument("--config", help=argparse.SUPPRESS)
+    parser.add_argument("--checkpoint", help=argparse.SUPPRESS)
+    parser.add_argument("--koopman-config", help=argparse.SUPPRESS)
+    parser.add_argument("--jtp-config", help=argparse.SUPPRESS)
+    parser.add_argument("--fuel-density", type=float, help=argparse.SUPPRESS)
+    parser.add_argument("--platoon-size", type=int, help=argparse.SUPPRESS)
+    parser.add_argument("--copy-dlls", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+    os.chdir(ROOT)
+
+    if args._worker:
+        _episode_worker(
+            method=args.method, scenario=args.scenario, seed=args.seed,
+            physical_case_id=args.physical_case, config_path=args.config,
+            checkpoint_path=args.checkpoint, koopman_config=args.koopman_config,
+            jtp_config=args.jtp_config, output_dir=args.output_dir,
+            platoon_size=args.platoon_size, duration_s=args.duration,
+            warmup_steps=args.warmup_steps, group_action=args.group_action,
+            fuel_density_kg_per_l=args.fuel_density, copy_dlls=args.copy_dlls,
+        )
+        return 0
+
+    _, eval_cfg = load_evaluation_config(args.eval_config)
+    checkpoint_overrides = {
+        "trace_k2_fuel": args.checkpoint_k2_fuel,
+        "trace_k2_vt_cpfm": args.checkpoint_k2_vt_cpfm,
+    }
+    expert_open_loop_dirs = _parse_key_value_dirs(args.expert_open_loop_dir, METHODS)
+    method_specs = _method_specs(eval_cfg, checkpoint_overrides)
+    return _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

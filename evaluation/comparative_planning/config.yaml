@@ -1,4 +1,4 @@
-# First-stage Comparative Evaluation: TRACE (K2-Fuel) vs TRACE (K2+VT-CPFM).
+# Four-method paired closed-loop TruckSim comparison.
 evaluation:
   methods:
     trace_k2_fuel:
@@ -7,9 +7,15 @@ evaluation:
     trace_k2_vt_cpfm:
       label: "TRACE (K2+VT-CPFM)"
       config: configs/train/fuel_ablation/k2_vt_cpfm.yaml
+    apollo_em:
+      label: "Apollo EM Planner"
+      config: evaluation/comparative_planning/apollo_em/config.yaml
+    transfuser_ar:
+      label: "TransFuser-AR"
+      config: configs/train/transfuser_ar.yaml
+      checkpoint: outputs/transfuser_ar_smoke/best.pt
 
-  # Four scenario classes are registered in the current project source.
-  # Add the fifth paper scenario only after its TruckSim scenario is implemented.
+  # The same scenario, initial-state seed and payload are paired across all methods.
   scenarios: [straight, curved, merge_in, merge_out]
   representative_scenarios: [straight, merge_in, merge_out]
 
@@ -24,6 +30,11 @@ evaluation:
   figure_seed: 0
   fuel_density_kg_per_l: 0.835
   copy_dlls: true
+
+  # Shared by Apollo EM and TransFuser-AR. TRACE executes projected controls.
+  trajectory_tracking:
+    lookahead_distance_m: 12.0
+    speed_preview_s: 0.2
 
   koopman_config: configs/koopman/collect.yaml
   jtp_config: configs/projection/jtp.yaml

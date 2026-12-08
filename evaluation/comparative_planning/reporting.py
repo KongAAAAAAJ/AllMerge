@@ -85,7 +85,13 @@ def _payload_label(physical_case):
 
 
 def _short_method_label(label):
-    return label.removeprefix("TRACE (").removesuffix(")")
+    short = {
+        "TRACE (K2-Fuel)": "TRACE-F",
+        "TRACE (K2+VT-CPFM)": "TRACE-VT",
+        "Apollo EM Planner": "Apollo",
+        "TransFuser-AR": "TransFuser",
+    }
+    return short.get(label, label)
 
 
 def _grouped_boxplot_by_payload(ax, records, cases, methods, method_labels,
@@ -117,7 +123,11 @@ def _boxplot_by_method(ax, data_map, method_labels, ylabel, *, title):
     for i, (method, values) in enumerate(data_map.items()):
         draw_group(ax, values, i, i, group=method)
     ax.set_xticks(range(len(data_map)),
-                  [textwrap.fill(_short_method_label(method_labels[m]), 22) for m in data_map])
+                  [textwrap.fill(_short_method_label(method_labels[m]), 14) for m in data_map])
+    ax.tick_params(axis="x", labelsize=7, pad=2)
+    for label in ax.get_xticklabels():
+        label.set_rotation(18)
+        label.set_ha("right")
     finish_axis(ax, ylabel, title)
 
 
@@ -267,7 +277,8 @@ def plot_planning_latency_distribution(summary, method_labels, output_dir):
             ax.annotate(f"P95 {p95:.1f}", (i, p95), xytext=(0, 8),
                         textcoords="offset points", ha="center", fontsize=8)
     ax.set_xticks(range(len(summary["methods"])),
-                  [textwrap.fill(_short_method_label(method_labels[m]), 20) for m in summary["methods"]])
+                  [_short_method_label(method_labels[m]) for m in summary["methods"]])
+    ax.tick_params(axis="x", labelsize=7, pad=2)
     ax.set_xlim(-0.6, len(summary["methods"]) - 0.4)
     finish_axis(ax, "Planning-call latency (ms)", "Planning latency")
     ax.set_ylim(0, max(ax.get_ylim()[1] * 1.2, 1))
