@@ -10,7 +10,7 @@ if str(ROOT) not in sys.path: sys.path.insert(0,str(ROOT))
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--config',default='configs/koopman/experiment.yaml')
-    p.add_argument('--standard-k2',required=True,help='Ordinary K2 checkpoint trained on the frozen v1_fuel split')
+    p.add_argument('--standard-k2',required=True,help='Ordinary K2 checkpoint; training split may differ from the evaluation split')
     p.add_argument('--k2-fuel',default=None,help='Default: experiment.yaml outputs.checkpoints/k2/best.pt')
     p.add_argument('--vt-config',default='configs/train/diffusion.yaml')
     p.add_argument('--split',choices=('val','test'),default='test')

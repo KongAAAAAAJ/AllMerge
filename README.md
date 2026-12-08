@@ -99,7 +99,7 @@ python highway_env/vehicle/koopman/scripts/run_evaluation.py compare --split tes
 
 #### 评估燃油预测
 
-```bat
+#### ！！！！！！待删除，重复评估
 python highway_env/vehicle/koopman/scripts/evaluate_fuel_prediction.py --split test --device cuda ^
 --k2-checkpoint "G:/all_merge/outputs/koopman/checkpoints/v0/k2/best.pt" ^
 --k2-fuel-checkpoint "G:/all_merge/outputs/koopman/checkpoints/v2_direct_fuel/k2/best.pt" ^

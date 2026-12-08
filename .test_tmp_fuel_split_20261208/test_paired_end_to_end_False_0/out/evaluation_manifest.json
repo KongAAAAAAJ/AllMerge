@@ -1,0 +1,60 @@
+{
+  "split": "test",
+  "split_sha256": "14bdce2eb10d867fcb9250dddc1333a32462a17cdb8af1b45c49bb2dde167500",
+  "density_kg_per_l": 0.84,
+  "dt_s": 0.1,
+  "horizon_steps": 40,
+  "eval_stride": 5,
+  "reference": "TruckSim fuel-map-derived labels",
+  "aggregation": "pooled windows; episode-level boxplots",
+  "grouping": {
+    "speed_cut_kmh": 77.5,
+    "payload_cuts_kg": [
+      2187.5,
+      4812.5
+    ],
+    "labels": {
+      "Low-speed": "60–75 km/h",
+      "High-speed": "80–90 km/h",
+      "Light-load": "0–1750 kg",
+      "Medium-load": "2625–4375 kg",
+      "Heavy-load": "5250–7000 kg"
+    }
+  },
+  "checkpoints": {
+    "D:\\KONG_Files\\AllMerge\\all_merge\\.test_tmp_fuel_split_20261208\\test_paired_end_to_end_False_0\\model_False.pt": "89b59125bdf8074f24a05c03d8cb0416d04573649fb1ed935608c56e2185fe3b",
+    "D:\\KONG_Files\\AllMerge\\all_merge\\.test_tmp_fuel_split_20261208\\test_paired_end_to_end_False_0\\model_True.pt": "05e97cac3ef0a0325b57416ef6eecc034c8962cfc88845e2613bff02d5d99f49"
+  },
+  "vt_parameters": {
+    "empty_mass_kg": 4455,
+    "rolling_resistance": 0.007,
+    "drag_coefficient": 0.6,
+    "frontal_area_m2": 6.8,
+    "drivetrain_efficiency": 0.86,
+    "alpha0": 0.00156,
+    "alpha1": 8e-05,
+    "alpha2": 1e-08,
+    "air_density_kg_m3": 1.225,
+    "gravity_m_s2": 9.81
+  },
+  "representative_windows": [
+    {
+      "speed_group": "Low-speed",
+      "payload_group": "Light-load",
+      "episode": "D:\\KONG_Files\\AllMerge\\all_merge\\.test_tmp_fuel_split_20261208\\test_paired_end_to_end_False_0\\data\\ep0.npz",
+      "start_index": 15
+    },
+    {
+      "speed_group": "High-speed",
+      "payload_group": "Heavy-load",
+      "episode": "D:\\KONG_Files\\AllMerge\\all_merge\\.test_tmp_fuel_split_20261208\\test_paired_end_to_end_False_0\\data\\ep1.npz",
+      "start_index": 10
+    },
+    {
+      "speed_group": "High-speed",
+      "payload_group": "Light-load",
+      "episode": "D:\\KONG_Files\\AllMerge\\all_merge\\.test_tmp_fuel_split_20261208\\test_paired_end_to_end_False_0\\data\\ep2.npz",
+      "start_index": 15
+    }
+  ]
+}
