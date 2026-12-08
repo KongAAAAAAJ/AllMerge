@@ -408,3 +408,6 @@ python -m evaluation.comparative_planning.runner ^
 - 在上述命令末尾追加 `--check-only` 可先检查配置和依赖文件，不运行闭环仿真。
 
 手稿还包含 Apollo EM Planner 与 TransFuser-AR 对比方法，但当前根 README 未记录它们的训练与评估命令，不将旧流程视为已覆盖四方法对比。
+
+
+

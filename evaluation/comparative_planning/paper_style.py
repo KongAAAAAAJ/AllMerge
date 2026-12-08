@@ -89,14 +89,23 @@ def method_legend(fig, methods, labels):
 def save_figure(fig, output_dir, stem):
     import matplotlib.pyplot as plt
     output_dir = Path(output_dir)
-    fig.tight_layout(rect=(0, 0, 1, 0.88 if fig.legends else 1), pad=0.8)
+    fig.tight_layout(rect=(0, 0, 1, 0.88 if fig.legends else 1), pad=0.8,
+                     h_pad=2.2 if stem == "planning_comparison" else 0.8)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         fig.canvas.draw()
     renderer, canvas = fig.canvas.get_renderer(), fig.bbox
     issues = [str(item.message) for item in caught]
+    # Matplotlib keeps Text artists for locator ticks outside the view limits;
+    # those artists are not drawn and must not count as clipped text.
+    hidden_ticks = set()
+    for ax in fig.axes:
+        for axis, limits in ((ax.xaxis, ax.get_xlim()), (ax.yaxis, ax.get_ylim())):
+            for tick in axis.get_major_ticks() + axis.get_minor_ticks():
+                if not min(limits) <= tick.get_loc() <= max(limits):
+                    hidden_ticks.update((tick.label1, tick.label2))
     for artist in fig.findobj(Text):
-        if not artist.get_visible() or not artist.get_text():
+        if artist in hidden_ticks or not artist.get_visible() or not artist.get_text():
             continue
         box = artist.get_window_extent(renderer)
         if box.x0 < -1 or box.y0 < -1 or box.x1 > canvas.x1 + 1 or box.y1 > canvas.y1 + 1:
@@ -106,9 +115,14 @@ def save_figure(fig, output_dir, stem):
             boxes = [t.get_window_extent(renderer) for t in labels if t.get_visible() and t.get_text()]
             if any(a.overlaps(b) for a, b in zip(boxes, boxes[1:])):
                 issues.append("Overlapping tick labels")
+    for upper in fig.axes:
+        for lower in fig.axes:
+            if upper is lower or upper.get_position().y0 <= lower.get_position().y0:
+                continue
+            if upper.xaxis.label.get_text() and lower.title.get_text():
+                if upper.xaxis.label.get_window_extent(renderer).overlaps(lower.title.get_window_extent(renderer)):
+                    issues.append("Panel title overlaps another panel's axis label")
     fig.savefig(output_dir / f"{stem}.png", dpi=600)
-    for extension in ("pdf", "svg"):
-        fig.savefig(output_dir / f"{stem}.{extension}")
     with Image.open(output_dir / f"{stem}.png") as source:
         source.convert("L").save(output_dir / f"{stem}_grayscale.png", dpi=(600, 600))
     report = {
@@ -117,5 +131,10 @@ def save_figure(fig, output_dir, stem):
         "visual_review": "Required: inspect color and grayscale; automated checks are not visual approval.",
     }
     (output_dir / f"{stem}.qa.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    if issues:
+        plt.close(fig)
+        raise ValueError(f"Figure {stem} failed layout audit; inspect its PNG and .qa.json: {issues}")
+    for extension in ("pdf", "svg"):
+        fig.savefig(output_dir / f"{stem}.{extension}")
     plt.close(fig)
 

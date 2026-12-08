@@ -72,3 +72,51 @@ Each episode JSON now also records:
 
 Each episode NPZ also records `accel_mps2` in addition to the previously saved
 state, LTR, fuel, and trajectory arrays.
+
+## IEEE publication rendering
+
+The runner keeps its existing arguments and statistical definitions. All eight
+figures now use fixed final sizes: 7.16 inches for multi-panel figures and
+3.5 inches for planning latency. Fonts are 8?9 pt with Times New Roman preferred
+and DejaVu Serif as fallback. Rendering uses local Matplotlib settings and has no
+runtime dependency on a SciPilot installation.
+
+Existing PDF/PNG names are preserved. Each figure also has SVG, a 600-DPI PNG,
+a grayscale PNG, and a `.qa.json` audit. `figure_captions.md` explains sample
+selection, box plots, n, and the distinction between pooled-call P95 in the
+latency plot and scenario-macro P95 in the table. `figure_quality_report.json`
+collects layout warnings and omitted-value counts. Automated checks do not
+replace visual review of both color and grayscale previews.
+
+Continuous groups with n >= 10 show boxes and raw observations; smaller groups
+show observations and medians. Safety-event counts use raw observations and
+medians at integer ticks. Payload labels denote categorical physical model IDs.
+Trajectory viewports include both methods' executed paths, first plans and
+targets; road geometry and background vehicles outside the viewport are cropped.
+
+The LaTeX table requires `\usepackage{booktabs}`. It preserves the original
+numeric precision, missing-value markers, columns and label; no scaling wrapper
+is needed.
+
+### Re-render saved results without simulation
+
+From the project root:
+
+```powershell
+python -m evaluation.comparative_planning.replot `
+  --summary G:/all_merge/outputs/evaluation/comparative_planning/paper_results/comparison_summary.json `
+  --episode-root G:/all_merge/outputs/evaluation/comparative_planning `
+  --output-dir outputs/comparative_planning_replot
+```
+
+The default selection and labels come from `run_manifest.json` under the episode
+root. For a relocated manifest, pass `--manifest PATH`. Without selection metadata,
+pass `--figure-scenarios straight,merge_in,merge_out --figure-seed 0` explicitly.
+`--episode-root` is the directory containing `episodes/`, not `episodes/` itself.
+Archives use the saved path when available and fall back to the JSON's sibling
+`.npz` after relocation. Missing representative episodes fail explicitly.
+
+Replot does not load checkpoints, import the simulation runner, validate a new
+experiment or claim that incomplete data is complete. It reads an existing
+summary; full experiment aggregation still uses the runner's unchanged paired
+completeness validation. Keep previews in a separate output directory.

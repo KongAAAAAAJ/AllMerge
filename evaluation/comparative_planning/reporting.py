@@ -11,6 +11,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.lines import Line2D
+from matplotlib.ticker import MaxNLocator
 from .paper_style import (paper_style, save_figure as _save_figure, draw_group,
                           finish_axis, method_legend, COLORS, MARKERS)
 
@@ -101,6 +102,9 @@ def _grouped_boxplot_by_payload(ax, records, cases, methods, method_labels,
     ax.set_xticks(range(len(cases)), [_payload_label(c) for c in cases])
     ax.set_xlim(-0.6, len(cases) - 0.4)
     ax.set_xlabel("Payload case")
+    if not any(g["n"] for g in ax.figure._paper_groups if g["panel"] == title):
+        ax.text(0.5, 0.5, "No available finite observations", ha="center",
+                va="center", transform=ax.transAxes)
     finish_axis(ax, ylabel, title)
     if key == "safety_event_count":
         ax.set_ylim(0, 3.3)
@@ -232,11 +236,11 @@ def plot_expert_trajectory_deviation_distribution(summary, method_labels, output
     methods = summary["methods"]
     records = data["records"]
     ade_map = {
-        method: [float(row["ade_m"]) for row in records if row["method"] == method]
+        method: [row.get("ade_m") for row in records if row["method"] == method]
         for method in methods
     }
     fde_map = {
-        method: [float(row["fde_m"]) for row in records if row["method"] == method]
+        method: [row.get("fde_m") for row in records if row["method"] == method]
         for method in methods
     }
     _boxplot_by_method(
@@ -278,11 +282,12 @@ def plot_planning_comparison(summary, method_labels, representative_scenarios,
     root = Path(episode_root) if episode_root is not None else Path(output_dir).parents[1]
     fig, axes = plt.subplots(
         len(representative_scenarios), len(methods),
-        figsize=(7.16, 2.6 * len(representative_scenarios) + 0.8),
+        figsize=(7.16, 1.9 * len(representative_scenarios) + 0.8),
         squeeze=False,
     )
     legend_handles = {}
     for row_index, scenario in enumerate(representative_scenarios):
+        foreground = []
         for col_index, method in enumerate(methods):
             ax = axes[row_index, col_index]
             episode_json = root / "episodes" / method / primary_case / scenario / f"seed_{figure_seed:03d}.json"
@@ -317,6 +322,9 @@ def plot_planning_comparison(summary, method_labels, representative_scenarios,
             goals = (archive["target_points_world"][0]
                      if archive["target_points_world"].shape[0]
                      else np.empty((0, 2), dtype=np.float32))
+            foreground.extend([executed.reshape(-1, 2), goals.reshape(-1, 2)])
+            if planned.shape[0]:
+                foreground.append(planned[0].reshape(-1, 2))
             for vehicle_index in range(executed.shape[1]):
                 line, = ax.plot(
                     executed[:, vehicle_index, 0], executed[:, vehicle_index, 1],
@@ -335,9 +343,9 @@ def plot_planning_comparison(summary, method_labels, representative_scenarios,
                            color=line.get_color())
             ax.scatter(goals[:, 0], goals[:, 1], marker="x", s=35,
                        color="black", label="Planner target point")
-            ax.set_title(method_labels[method] if row_index == 0 else "")
-            if col_index == 0:
-                ax.set_ylabel(SCENARIO_LABELS.get(scenario, scenario) + "\nY (m)")
+            panel = chr(ord("a") + row_index * len(methods) + col_index)
+            ax.set_title(f"({panel}) {method_labels[method]}\n{SCENARIO_LABELS.get(scenario, scenario)}")
+            ax.set_ylabel("Y (m)")
             ax.set_xlabel("X (m)")
             ax.set_aspect("equal", adjustable="box")
             ax.grid(alpha=0.15)
@@ -347,16 +355,24 @@ def plot_planning_comparison(summary, method_labels, representative_scenarios,
                 legend_handles.setdefault(label, handle)
             archive.close()
         row_axes = axes[row_index]
-        xlow = min(ax.dataLim.x0 for ax in row_axes)
-        xhigh = max(ax.dataLim.x1 for ax in row_axes)
-        ylow = min(ax.dataLim.y0 for ax in row_axes)
-        yhigh = max(ax.dataLim.y1 for ax in row_axes)
+        points = np.concatenate(foreground)
+        points = points[np.isfinite(points).all(axis=1)]
+        if not len(points):
+            plt.close(fig)
+            raise ValueError(f"Representative scenario has no finite trajectory coordinates: {scenario}")
+        xlow, ylow = points.min(axis=0)
+        xhigh, yhigh = points.max(axis=0)
         xpad = max((xhigh - xlow) * 0.04, 1.0)
         ypad = max((yhigh - ylow) * 0.15, 2.0)
+        # Reserve enough physical height for readable axes without distorting
+        # the world coordinates of these long, narrow road segments.
+        yspan = max(yhigh - ylow + 2 * ypad, (xhigh - xlow + 2 * xpad) * 0.33)
+        ycenter = (yhigh + ylow) / 2
         for ax in row_axes:
             ax.set_xlim(xlow - xpad, xhigh + xpad)
-            ax.set_ylim(ylow - ypad, yhigh + ypad)
-            ax.set_title(textwrap.fill(ax.get_title(), 34))
+            ax.set_ylim(ycenter - yspan / 2, ycenter + yspan / 2)
+            ax.yaxis.set_major_locator(MaxNLocator(3))
+            ax.xaxis.set_major_locator(MaxNLocator(4))
     legend_handles["Executed"] = Line2D([], [], color="black")
     legend_handles["Start"] = Line2D([], [], marker="o", color="black", linestyle="none")
     legend_handles["End"] = Line2D([], [], marker="*", color="black", linestyle="none")
