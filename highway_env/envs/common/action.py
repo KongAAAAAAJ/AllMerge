@@ -961,6 +961,16 @@ class MultiAgentAction(ActionType):
         self.env.latest_expert_trajectory = result
         return result
 
+    # APOLLO_EM_MINIMAL_PORT_V1
+    def _run_apollo_em(self, vehicle_actions, planner_flag):
+        """Run the opt-in minimal Apollo EM planner on a shared state snapshot."""
+        apollo_config = dict(planner_flag.get("ApolloEM", {}) or {})
+        if not bool(apollo_config.get("enabled", False)):
+            return None
+        from evaluation.comparative_planning.apollo_em.adapter import run_apollo_em_batch
+
+        return run_apollo_em_batch(self.env, vehicle_actions, apollo_config)
+
     def act(
         self,
         action: Action,
@@ -1011,16 +1021,23 @@ class MultiAgentAction(ActionType):
 
         planner_flag = self.env.config["Planner"]
 
-        features = self._build_planner_features(
-            vehicle_actions,
-            planner_flag,
-        )
-
-        self._run_diffusion_shadow(
-            features,
-            planner_flag,
-            target_lane_indices=vehicle_actions["lane index"],
-        )
+        apollo_config = dict(planner_flag.get("ApolloEM", {}) or {})
+        apollo_enabled = bool(apollo_config.get("enabled", False))
+        if apollo_enabled:
+            if not bool(planner_flag.get("state", False)):
+                raise RuntimeError("Apollo EM execution requires Planner.state=True")
+            self.env.latest_planner_features = None
+            self._run_apollo_em(vehicle_actions, planner_flag)
+        else:
+            features = self._build_planner_features(
+                vehicle_actions,
+                planner_flag,
+            )
+            self._run_diffusion_shadow(
+                features,
+                planner_flag,
+                target_lane_indices=vehicle_actions["lane index"],
+            )
 
         env_state = (
             self.env.controlled_vehicles[0].env_state
@@ -1051,8 +1068,12 @@ class MultiAgentAction(ActionType):
             )
 
         # All three Polynomial trajectories exist here, but road.step()
-        # has not yet advanced the simulation.
-        self._build_expert_trajectory(planner_flag)
+        # has not yet advanced the simulation. Apollo owns its independent
+        # path-speed trajectory and does not participate in expert capture.
+        if apollo_enabled:
+            self.env.latest_expert_trajectory = None
+        else:
+            self._build_expert_trajectory(planner_flag)
     def get_available_actions(self):
         return itertools.product(
             *[

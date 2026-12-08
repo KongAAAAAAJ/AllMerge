@@ -1,0 +1,14 @@
+{
+  "version": "apollo_em_minimal_port_v1_1",
+  "installed_at_utc": "20261208T120208Z",
+  "backup_dir": ".patch_backups\\apollo_em_minimal_v1_1\\20261208T120208Z",
+  "backup_manifest": {
+    "highway_env\\envs\\common\\action.py": true,
+    "highway_env\\vehicle\\controller.py": true,
+    "evaluation\\comparative_planning\\README.md": true,
+    "evaluation\\comparative_planning\\apollo_em": false,
+    "evaluation\\comparative_planning\\tests\\test_apollo_em_planner.py": false
+  },
+  "runner_methods_modified": false,
+  "osqp_available_at_install": true
+}

@@ -1,0 +1,76 @@
+apollo_em:
+  enabled: false
+  planning_horizon_s: 4.0
+  output_dt_s: 0.1
+
+  # Apollo r3.0 DP Poly Path parameters, adapted to the 4 s AllMerge horizon.
+  path:
+    sample_points_num_each_level: 7
+    step_length_min: 20.0
+    step_length_max: 40.0
+    sample_look_forward_time: 4.0
+    path_horizon_s: 4.0
+    path_min_length_m: 40.0
+    path_resolution_m: 1.0
+    path_l_cost: 6.5
+    path_dl_cost: 8000.0
+    path_ddl_cost: 50.0
+    path_l_cost_param_l0: 1.5
+    path_l_cost_param_b: 0.4
+    path_l_cost_param_k: 1.5
+    path_end_l_cost: 10000.0
+    obstacle_collision_distance_m: 0.5
+    obstacle_risk_distance_m: 2.0
+    obstacle_collision_cost: 100000000.0
+    boundary_buffer_m: 0.2
+    lateral_ignore_buffer_m: 0.3
+    sample_lateral_span_min_m: 1.2
+    sample_lateral_span_max_m: 3.5
+
+  # Apollo r3.0 DP ST Speed parameters, with total_time adapted from 7 s to 4 s.
+  speed_dp:
+    total_time_s: 4.0
+    matrix_dimension_s: 150
+    matrix_dimension_t: 9
+    max_speed_mps: 33.0
+    max_acceleration_mps2: 3.0
+    max_deceleration_mps2: -4.0
+    speed_weight: 0.0
+    accel_weight: 10.0
+    jerk_weight: 10.0
+    obstacle_weight: 1.0
+    default_obstacle_cost: 1000.0
+    default_speed_cost: 1000.0
+    exceed_speed_penalty: 10.0
+    low_speed_penalty: 10.0
+    accel_penalty: 1.0
+    decel_penalty: 1.0
+    positive_jerk_coeff: 1.0
+    negative_jerk_coeff: 1.0
+    obstacle_follow_time_s: 3.0
+    obstacle_follow_buffer_m: 20.0
+    st_boundary_buffer_m: 2.0
+
+  # Apollo r3.0 QP Spline ST parameters, shortened to the 4 s evaluation horizon.
+  speed_qp:
+    total_time_s: 4.0
+    number_of_discrete_graph_t: 4
+    spline_order: 5
+    accel_kernel_weight: 1000.0
+    jerk_kernel_weight: 1000.0
+    cruise_weight: 0.3
+    regularization_weight: 0.1
+    init_accel_weight: 50000.0
+    max_speed_mps: 33.0
+    preferred_max_acceleration_mps2: 2.5
+    preferred_min_deceleration_mps2: -3.3
+    max_acceleration_mps2: 3.0
+    min_deceleration_mps2: -4.0
+    output_dt_s: 0.1
+    solver_eps_abs: 0.0001
+    solver_eps_rel: 0.0001
+    solver_max_iter: 10000
+
+  tracking:
+    lookahead_distance_m: 12.0
+    speed_preview_s: 0.2

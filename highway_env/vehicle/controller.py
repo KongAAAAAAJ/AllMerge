@@ -1728,15 +1728,71 @@ class FOLLOWVehicle(ControlledVehicle):
         if planner is not None and planner["state"] is True:
             diffusion_config = planner.get("Diffusion", {})
 
-            # TRACE_JTP_CONTROL_EXECUTION_V2: execute the first control pair
-            # returned by JTP, regardless of projector-internal feasibility.
-            # Projection exceptions propagate; no nominal/Polynomial fallback
-            # is selected after a JTP call has been attempted.
+            # APOLLO_EM_MINIMAL_PORT_V1: opt-in Apollo path-speed execution.
+            apollo_config = dict(planner.get("ApolloEM", {}) or {})
+            apollo_enabled = bool(apollo_config.get("enabled", False))
             jtp_control_enabled = bool(
                 diffusion_config.get("jtp_control_execution_enabled", False)
             )
             jtp_controls = getattr(self, "latest_diffusion_control_sequence", None)
-            if jtp_control_enabled and jtp_controls is not None:
+            if apollo_enabled:
+                apollo_plan = getattr(self, "latest_apollo_em_plan", None)
+                if not isinstance(apollo_plan, dict):
+                    raise RuntimeError("Apollo EM execution enabled but no plan was published")
+                dense_xy = np.asarray(apollo_plan.get("xy"), dtype=np.float64)
+                dense_heading = np.asarray(apollo_plan.get("heading"), dtype=np.float64).reshape(-1)
+                dense_time = np.asarray(apollo_plan.get("time_s"), dtype=np.float64).reshape(-1)
+                dense_speed = np.asarray(apollo_plan.get("speed_mps"), dtype=np.float64).reshape(-1)
+                dense_accel = np.asarray(apollo_plan.get("accel_mps2"), dtype=np.float64).reshape(-1)
+                if (dense_xy.ndim != 2 or dense_xy.shape[1] != 2 or
+                        dense_heading.shape != (dense_xy.shape[0],) or
+                        dense_time.shape != (dense_xy.shape[0],) or
+                        dense_speed.shape != (dense_xy.shape[0],) or
+                        dense_accel.shape != (dense_xy.shape[0],) or
+                        dense_xy.shape[0] < 2 or not np.isfinite(dense_xy).all()):
+                    raise RuntimeError("Apollo EM plan has an invalid trajectory contract")
+                current_xy = np.asarray(self.position, dtype=np.float64).reshape(1, 2)
+                path_with_origin = np.concatenate((current_xy, dense_xy), axis=0)
+                arc = np.concatenate(([0.0], np.cumsum(
+                    np.linalg.norm(np.diff(path_with_origin, axis=0), axis=1)
+                )))
+                tracking_config = dict(
+                    getattr(self.env, "apollo_em_config", {}).get("tracking", {}) or {}
+                )
+                tracking_config.update(apollo_config.get("tracking", {}) or {})
+                lookahead = float(tracking_config.get("lookahead_distance_m", 12.0))
+                tracking_index = int(np.searchsorted(arc[1:], lookahead, side="left"))
+                tracking_index = min(max(tracking_index, 0), dense_xy.shape[0] - 1)
+                speed_preview = float(tracking_config.get("speed_preview_s", 0.2))
+                target_speed = float(np.interp(speed_preview, dense_time, dense_speed))
+                reference_position = dense_xy[tracking_index]
+                reference_heading = float(dense_heading[tracking_index])
+                action = {
+                    "steering": self.trajectory_steering_control(
+                        reference_position, reference_heading
+                    ),
+                    # Reuse the existing speed controller and TruckSim actuator path.
+                    "acceleration": self.speed_control(target_speed),
+                }
+                path = {
+                    "x": dense_xy[:, 0].tolist(),
+                    "y": dense_xy[:, 1].tolist(),
+                    "heading": dense_heading.tolist(),
+                    "time_s": dense_time.tolist(),
+                    "speed_mps": dense_speed.tolist(),
+                    "accel_mps2": dense_accel.tolist(),
+                    "source": str(apollo_plan.get(
+                        "source", "Apollo-EM-DP-Path-DP-ST-QP-Spline-ST"
+                    )),
+                    "diagnostics": apollo_plan.get("diagnostics", {}),
+                }
+                self.latest_planner_trajectory = None
+
+            # TRACE_JTP_CONTROL_EXECUTION_V2: execute the first control pair
+            # returned by JTP, regardless of projector-internal feasibility.
+            # Projection exceptions propagate; no nominal/Polynomial fallback
+            # is selected after a JTP call has been attempted.
+            elif jtp_control_enabled and jtp_controls is not None:
                 jtp_controls = np.asarray(jtp_controls, dtype=np.float32)
                 if jtp_controls.ndim != 2 or jtp_controls.shape[0] < 1 or jtp_controls.shape[1] != 2:
                     raise RuntimeError(

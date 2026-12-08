@@ -120,3 +120,21 @@ Replot does not load checkpoints, import the simulation runner, validate a new
 experiment or claim that incomplete data is complete. It reads an existing
 summary; full experiment aggregation still uses the runner's unchanged paired
 completeness validation. Keep previews in a separate output directory.
+
+<!-- APOLLO_EM_MINIMAL_PORT_V1 -->
+## Apollo EM Planner minimal port (opt-in)
+
+The optional Apollo r3.0 adapted planner is installed under
+`evaluation/comparative_planning/apollo_em/`. It retains the Frenet DP path,
+DP ST speed and piecewise-quintic QP ST speed algorithms while using AllMerge
+lane geometry, vehicle snapshots and the existing FOLLOWVehicle tracking and
+TruckSim actuator paths. It is disabled by default.
+
+Enable it in the environment's `Planner` configuration with
+`ApolloEM.enabled: true` and point `ApolloEM.config_yaml` to
+`evaluation/comparative_planning/apollo_em/config.yaml`. The comparative
+runner's `METHODS` registry and worker dispatch are deliberately unchanged by
+this installer; Apollo method registration and unified episode reporting are a
+subsequent integration step. See the package `README.md` and
+`SOURCE_MAPPING.md` for the exact porting boundary and upstream mapping.
+
