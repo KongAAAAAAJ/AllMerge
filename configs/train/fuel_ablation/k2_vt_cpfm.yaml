@@ -1,4 +1,5 @@
-# Ablation: independent VT-CPFM fuel objective with the ordinary frozen K2.
+# Ablation: independent VT-CPFM fuel objective with a frozen K2 execution model.
+# The execution model may retain its fuel readout; the fuel objective uses VT-CPFM.
 extends: base.yaml
 
 control:

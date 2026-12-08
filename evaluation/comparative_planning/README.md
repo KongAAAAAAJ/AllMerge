@@ -6,6 +6,12 @@ current first-stage paper setting:
 - `TRACE (K2-Fuel)`
 - `TRACE (K2+VT-CPFM)`
 
+The methods differ in their planning-training fuel objectives: `koopman_fuel`
+versus `vt_cpfm`. Both may use a K2 execution model with a fuel readout.
+`TRACE (K2-Fuel)` requires that readout; `TRACE (K2+VT-CPFM)` permits it to be
+present or absent. Selecting VT-CPFM does not require an ordinary K2 checkpoint
+without a fuel readout. Evaluation records the actual `fuel_enabled` setting.
+
 The package remains isolated under `evaluation/comparative_planning/` and does
 not modify training code, existing evaluation entries, project models, or the
 scenario source.

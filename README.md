@@ -106,6 +106,11 @@ python highway_env/vehicle/koopman/scripts/evaluate_fuel_prediction.py --split t
 --output-dir "G:/all_merge/outputs/koopman/evaluation/v2"
 ```
 
+python highway_env/vehicle/koopman/scripts/run_fuel_validation.py --split test --device cuda ^
+  --standard-k2 "G:/all_merge/outputs/koopman/checkpoints/v0/k2/best.pt" ^
+  --k2-fuel "G:/all_merge/outputs/koopman/checkpoints/v2_direct_fuel/k2/best.pt" ^
+  --output "G:/all_merge/outputs/koopman/evaluation/v2"
+
 <a id="anchor-ablation"></a>
 
 ## 3. Adaptive Anchor Ablation
@@ -392,6 +397,19 @@ python scripts/training/run_diffusion.py ^
   --output-dir G:/all_merge/outputs/compare/k2_vt_cpfm
 ### 5.2 评估
 
-当前 [Comparative Planning README](evaluation/comparative_planning/README.md) 未记录完整评估运行命令。此处只链接现有说明，不从聊天记录或代码补写命令。
+模块说明：[Comparative Planning README](evaluation/comparative_planning/README.md)。
+
+```bat
+python -m evaluation.comparative_planning.runner ^
+  --eval-config evaluation/comparative_planning/config.yaml ^
+  --checkpoint-k2-fuel G:/all_merge/outputs/compare/k2_fuel/best.pt ^
+  --checkpoint-k2-vt-cpfm G:/all_merge/outputs/compare/k2_vt_cpfm/best.pt ^
+  --output-dir G:/all_merge/outputs/compare/evaluation
+```
+
+- 默认运行 4 类场景（`straight`、`curved`、`merge_in`、`merge_out`）、3 种载荷，每组 10 个种子；两种方法共进行 240 次闭环仿真，每次评估时长为 5 秒。
+- 需要配置中的 TruckSim `.sim`、DLL 和燃油标定文件可用。
+- 完成后自动汇总指标、生成表格和图形；专家轨迹偏差图需要额外通过 `--expert-open-loop-dir` 提供两种方法配对的开环评估结果，格式见模块说明。
+- 在上述命令末尾追加 `--check-only` 可先检查配置和依赖文件，不运行闭环仿真。
 
 手稿还包含 Apollo EM Planner 与 TransFuser-AR 对比方法，但当前根 README 未记录它们的训练与评估命令，不将旧流程视为已覆盖四方法对比。

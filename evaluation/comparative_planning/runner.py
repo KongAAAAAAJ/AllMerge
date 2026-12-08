@@ -299,6 +299,12 @@ def _load_fuel_maps(physical_cfg, env):
     )
 
 
+def _validate_fuel_readout(method, fuel_enabled):
+    # VT-CPFM selects the training fuel objective, not the execution model's heads.
+    if method == "trace_k2_fuel" and not bool(fuel_enabled):
+        raise ValueError(f"{method} checkpoint fuel_enabled=False; expected True")
+
+
 def _validate_model_checkpoint(config_path, checkpoint_path, method, platoon_size):
     from highway_env.planner.diffusion.config.experiment import load_mode_yaml
     from highway_env.planner.diffusion.training.control import load_control_checkpoint
@@ -314,12 +320,8 @@ def _validate_model_checkpoint(config_path, checkpoint_path, method, platoon_siz
     model, payload = load_control_checkpoint(checkpoint_path, device="cpu")
     if model.vehicle_model.kind != "koopman_k2":
         raise ValueError(f"{checkpoint_path} does not contain a K2 execution model")
-    expected_fuel = method == "trace_k2_fuel"
     actual_fuel = bool(model.vehicle_model.koopman.fuel_enabled)
-    if actual_fuel != expected_fuel:
-        raise ValueError(
-            f"{method} checkpoint fuel_enabled={actual_fuel}; expected {expected_fuel}"
-        )
+    _validate_fuel_readout(method, actual_fuel)
     if int(payload["platoon_size"]) != int(platoon_size):
         raise ValueError(f"{checkpoint_path} was trained for platoon_size={payload['platoon_size']}")
     if not math.isclose(float(model.ctrl_cfg.dt), 0.1, abs_tol=1e-8):
@@ -404,9 +406,7 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
         runtime_model = env.diffusion_planner_runtime.model
         if runtime_model.vehicle_model.kind != "koopman_k2":
             raise ValueError(f"{checkpoint_path} does not contain a K2 execution model")
-        expected_fuel = method == "trace_k2_fuel"
-        if bool(runtime_model.vehicle_model.koopman.fuel_enabled) != expected_fuel:
-            raise ValueError(f"{method} checkpoint has an unexpected K2 fuel-readout setting")
+        _validate_fuel_readout(method, runtime_model.vehicle_model.koopman.fuel_enabled)
         if int(runtime_model.ctrl_cfg.horizon_steps) != 40 or not math.isclose(
             float(runtime_model.ctrl_cfg.dt), 0.1, abs_tol=1e-8
         ):
