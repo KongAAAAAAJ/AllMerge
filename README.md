@@ -402,12 +402,9 @@ python -m evaluation.comparative_planning.runner ^
   --output-dir G:/all_merge/outputs/compare/evaluation
 ```
 
-- 默认运行 4 类场景（`straight`、`curved`、`merge_in`、`merge_out`）、3 种载荷，每组 10 个种子；两种方法共进行 240 次闭环仿真，每次评估时长为 5 秒。
-- 需要配置中的 TruckSim `.sim`、DLL 和燃油标定文件可用。
-- 完成后自动汇总指标、生成表格和图形；专家轨迹偏差图需要额外通过 `--expert-open-loop-dir` 提供两种方法配对的开环评估结果，格式见模块说明。
-- 在上述命令末尾追加 `--check-only` 可先检查配置和依赖文件，不运行闭环仿真。
-
-手稿还包含 Apollo EM Planner 与 TransFuser-AR 对比方法，但当前根 README 未记录它们的训练与评估命令，不将旧流程视为已覆盖四方法对比。
+#### baseline 2: Transfuser训练命令
+python scripts\training\train_transfuser_ar.py ^
+  --config configs/train/transfuser_ar.yaml
 
 
 

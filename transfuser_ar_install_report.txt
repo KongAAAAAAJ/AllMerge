@@ -1,0 +1,7 @@
+TransFuser-AR V1 installation
+timestamp: 2026-12-08T19:03:04
+package: D:\KONG_Files\AllMerge\TransFuser_AR_V1_Installer
+installed_files: 13
+identical_files_skipped: 0
+backup: none
+Existing TRACE source files were not modified.
