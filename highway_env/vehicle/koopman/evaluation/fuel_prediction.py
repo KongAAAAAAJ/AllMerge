@@ -4,6 +4,7 @@ from __future__ import annotations
 import csv
 import json
 from pathlib import Path
+from time import perf_counter
 
 import numpy as np
 import torch
@@ -103,7 +104,9 @@ def _checkpoint_path(project_root, value):
 
 
 def _load_pair(k2_checkpoint, k2_fuel_checkpoint, split_sha256, device):
+    print(f'[FUEL EVAL] Loading K2: {k2_checkpoint}', flush=True)
     k2, k2_info = load_neural(k2_checkpoint, device)
+    print(f'[FUEL EVAL] Loading K2-Fuel: {k2_fuel_checkpoint}', flush=True)
     k2_fuel, fuel_info = load_neural(k2_fuel_checkpoint, device)
     if k2_info['model_type'] != 'K2' or fuel_info['model_type'] != 'K2':
         raise ValueError('Both evaluation checkpoints must be K2 models')
@@ -135,6 +138,9 @@ def _evaluate_episode(k2, k2_fuel, episode, cfg, fuel_params, density, device, b
     method_rows = {name: [] for name in MODEL_NAMES}
     window_rows = []
     loader = DataLoader(dataset, batch_size=batch_size, shuffle=False, num_workers=0)
+    started = perf_counter()
+    print(f'[FUEL EVAL] {episode.path.stem}: windows={len(dataset)} '
+          f'batches={len(loader)} horizon={horizon}', flush=True)
     for batch_index, batch in enumerate(loader):
         with torch.inference_mode():
             pred_k2 = _predict(k2, batch, device, dt)
@@ -171,6 +177,10 @@ def _evaluate_episode(k2, k2_fuel, episode, cfg, fuel_params, density, device, b
                     'window_start_time_s': start_time,
                     **row,
                 })
+        if batch_index == 0 or (batch_index + 1) % 10 == 0 or batch_index + 1 == len(loader):
+            print(f'[FUEL EVAL BATCH] {episode.path.stem} '
+                  f'{batch_index + 1}/{len(loader)} elapsed={perf_counter() - started:.1f}s',
+                  flush=True)
 
     per_method = {name: summarize_windows(rows) for name, rows in method_rows.items()}
     for name, summary in per_method.items():
@@ -253,11 +263,19 @@ def evaluate_fuel_prediction(cfg: dict, project_root: str | Path, *,
                              output_dir: str | Path | None = None,
                              device: str = 'auto', batch_size: int = 128) -> dict:
     project_root = Path(project_root).resolve()
+    started = perf_counter()
+    print(f'[FUEL EVAL] Loading frozen split: {cfg["split"]["path"]}', flush=True)
+    print(f'[FUEL EVAL] Scanning/loading ALL accepted dataset episodes: '
+          f'{[data_root] if data_root else cfg["data"]["roots"]}', flush=True)
     selected, split_manifest = load_shared(cfg, project_root, data_root)
+    print(f'[FUEL EVAL] Data ready in {perf_counter() - started:.1f}s; '
+          f'train/val/test={len(selected["train"])}/{len(selected["val"])}/{len(selected["test"])}',
+          flush=True)
     episodes = selected[split]
     if not episodes:
         raise ValueError(f'No episodes in frozen {split} split')
     device = choose_device(device)
+    print(f'[FUEL EVAL] Using device={device}', flush=True)
     k2_checkpoint = _checkpoint_path(project_root, k2_checkpoint)
     k2_fuel_checkpoint = _checkpoint_path(project_root, k2_fuel_checkpoint)
     k2, k2_fuel, k2_info, fuel_info = _load_pair(

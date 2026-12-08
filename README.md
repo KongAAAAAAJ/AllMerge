@@ -100,7 +100,10 @@ python highway_env/vehicle/koopman/scripts/run_evaluation.py compare --split tes
 #### 评估燃油预测
 
 ```bat
-python highway_env/vehicle/koopman/scripts/evaluate_fuel_prediction.py --split test --device cuda
+python highway_env/vehicle/koopman/scripts/evaluate_fuel_prediction.py --split test --device cuda ^
+--k2-checkpoint "G:/all_merge/outputs/koopman/checkpoints/v0/k2/best.pt" ^
+--k2-fuel-checkpoint "G:/all_merge/outputs/koopman/checkpoints/v2_direct_fuel/k2/best.pt" ^
+--output-dir "G:/all_merge/outputs/koopman/evaluation/v2"
 ```
 
 <a id="anchor-ablation"></a>
@@ -356,6 +359,15 @@ python scripts/training/run_diffusion.py ^
   --auto-resume ^
   --output-dir G:/all_merge/outputs/compare/k2_fuel
 ```
+续训：
+python scripts/training/run_diffusion.py ^
+  --config configs/train/fuel_ablation/k2_fuel.yaml ^
+  --dataset-root G:/all_merge/outputs/expert_dataset/expert_trucksim_dual_100k ^
+  --max-epochs 60 ^
+  --device cuda ^
+  --auto-resume ^
+  --resume G:/all_merge/outputs/compare/k2_fuel/last.pt ^
+  --output-dir G:/all_merge/outputs/compare/k2_fuel
 
 #### TRACE（K2+VT-CPFM）
 
@@ -369,6 +381,15 @@ python scripts/training/run_diffusion.py ^
   --output-dir G:/all_merge/outputs/compare/k2_vt_cpfm
 ```
 
+续训：
+python scripts/training/run_diffusion.py ^
+  --config configs/train/fuel_ablation/k2_vt_cpfm.yaml ^
+  --dataset-root G:/all_merge/outputs/expert_dataset/expert_trucksim_dual_100k ^
+  --max-epochs 60 ^
+  --device cuda ^
+  --auto-resume ^
+  --resume G:/all_merge/outputs/compare/k2_vt_cpfm/last.pt ^
+  --output-dir G:/all_merge/outputs/compare/k2_vt_cpfm
 ### 5.2 评估
 
 当前 [Comparative Planning README](evaluation/comparative_planning/README.md) 未记录完整评估运行命令。此处只链接现有说明，不从聊天记录或代码补写命令。

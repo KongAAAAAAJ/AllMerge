@@ -13,8 +13,8 @@ def main():
     parser = argparse.ArgumentParser(description='Held-out K2-Fuel / VT-CPFM fuel prediction evaluation')
     parser.add_argument('--config', default=str(ROOT / 'configs/koopman/experiment.yaml'))
     parser.add_argument('--split', default='test', choices=('val', 'test'))
-    parser.add_argument('--k2-checkpoint', default='outputs/koopman/checkpoints/v0/k2/best.pt')
-    parser.add_argument('--k2-fuel-checkpoint', default=None)
+    parser.add_argument('--k2-checkpoint', default='G:/all_merge/outputs/koopman/checkpoints/v0/k2/best.pt')
+    parser.add_argument('--k2-fuel-checkpoint', default='G:/all_merge/outputs/koopman/checkpoints/v2_direct_fuel/k2/best.pt')
     parser.add_argument('--vt-cpfm-config', default='configs/train/diffusion.yaml')
     parser.add_argument('--data-root', default=None)
     parser.add_argument('--output-dir', default=None)
@@ -22,6 +22,8 @@ def main():
     parser.add_argument('--batch-size', type=int, default=128)
     args = parser.parse_args()
 
+    print(f'[FUEL EVAL START] split={args.split} device={args.device}', flush=True)
+    print('[FUEL EVAL] Loading configuration and Python dependencies...', flush=True)
     import yaml
     cfg_path = Path(args.config).resolve()
     cfg = yaml.safe_load(cfg_path.read_text(encoding='utf-8'))
