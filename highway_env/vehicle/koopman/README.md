@@ -9,7 +9,12 @@ python highway_env/vehicle/koopman/scripts/run_evaluation.py compare --split tes
 python highway_env/vehicle/koopman/scripts/run_evaluation.py compare --split test --models EDMDc K0 K1-P K1-F K2
 
 ## koopman fuel 评估
-python highway_env/vehicle/koopman/scripts/evaluate_fuel_prediction.py --split test --device cuda
+```bat
+python highway_env/vehicle/koopman/scripts/run_fuel_validation.py --split test --device cuda ^
+  --standard-k2 "G:/all_merge/outputs/koopman/checkpoints/v0/k2/best.pt" ^
+  --k2-fuel "G:/all_merge/outputs/koopman/checkpoints/v2_direct_fuel/k2/best.pt" ^
+  --output "G:/all_merge/outputs/koopman/evaluation/v2"
+```
 
 
 

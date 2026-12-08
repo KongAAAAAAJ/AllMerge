@@ -1,0 +1,18 @@
+\begin{table*}[!t]
+\centering
+\caption{Overall Fuel Prediction Accuracy of K2-Fuel and VT-CPFM}
+\label{tab:koopman_fuel_validation}
+\footnotesize
+\renewcommand{\arraystretch}{1.25}
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{lcccccc}
+\hline
+& \multicolumn{3}{c}{Fuel Rate (L/s)} & \multicolumn{3}{c}{Cumulative Fuel (4 s)} \\
+\cline{2-4}\cline{5-7}
+Model & MAE$\downarrow$ & RMSE$\downarrow$ & MBE & MAE (L)$\downarrow$ & RMSE (L)$\downarrow$ & WAPE (\%)$\downarrow$ \\
+\hline
+K2 + VT-CPFM & 0.001719 & 0.001872 & -0.001719 & 0.006875 & 0.006946 & 52.42 \\
+K2-Fuel (Ours) & 0.005880 & 0.005927 & 0.005880 & 0.023520 & 0.023541 & 179.33 \\
+\hline
+\end{tabular}
+\end{table*}

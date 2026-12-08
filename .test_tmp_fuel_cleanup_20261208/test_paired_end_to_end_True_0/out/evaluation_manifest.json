@@ -1,0 +1,60 @@
+{
+  "split": "test",
+  "split_sha256": "97da1174fc0b0155593afa23ddf9288866ac658ff14785f2978d8ab7ed5b7dc1",
+  "density_kg_per_l": 0.84,
+  "dt_s": 0.1,
+  "horizon_steps": 40,
+  "eval_stride": 5,
+  "reference": "TruckSim fuel-map-derived labels",
+  "aggregation": "pooled windows; episode-level boxplots",
+  "grouping": {
+    "speed_cut_kmh": 77.5,
+    "payload_cuts_kg": [
+      2187.5,
+      4812.5
+    ],
+    "labels": {
+      "Low-speed": "60–75 km/h",
+      "High-speed": "80–90 km/h",
+      "Light-load": "0–1750 kg",
+      "Medium-load": "2625–4375 kg",
+      "Heavy-load": "5250–7000 kg"
+    }
+  },
+  "checkpoints": {
+    "D:\\KONG_Files\\AllMerge\\all_merge\\.test_tmp_fuel_cleanup_20261208\\test_paired_end_to_end_True_0\\model_False.pt": "c3b9177ead381945eca5f1b10bbf3b1361202db48dfb3c43d364e2c6ab6b9b54",
+    "D:\\KONG_Files\\AllMerge\\all_merge\\.test_tmp_fuel_cleanup_20261208\\test_paired_end_to_end_True_0\\model_True.pt": "b1d8af56ec474ee7cb6dca94d3d64c7f265587a5d08ee582681c982ccbd03f64"
+  },
+  "vt_parameters": {
+    "empty_mass_kg": 4455,
+    "rolling_resistance": 0.007,
+    "drag_coefficient": 0.6,
+    "frontal_area_m2": 6.8,
+    "drivetrain_efficiency": 0.86,
+    "alpha0": 0.00156,
+    "alpha1": 8e-05,
+    "alpha2": 1e-08,
+    "air_density_kg_m3": 1.225,
+    "gravity_m_s2": 9.81
+  },
+  "representative_windows": [
+    {
+      "speed_group": "Low-speed",
+      "payload_group": "Light-load",
+      "episode": "D:\\KONG_Files\\AllMerge\\all_merge\\.test_tmp_fuel_cleanup_20261208\\test_paired_end_to_end_True_0\\data\\ep0.npz",
+      "start_index": 15
+    },
+    {
+      "speed_group": "High-speed",
+      "payload_group": "Heavy-load",
+      "episode": "D:\\KONG_Files\\AllMerge\\all_merge\\.test_tmp_fuel_cleanup_20261208\\test_paired_end_to_end_True_0\\data\\ep1.npz",
+      "start_index": 15
+    },
+    {
+      "speed_group": "High-speed",
+      "payload_group": "Light-load",
+      "episode": "D:\\KONG_Files\\AllMerge\\all_merge\\.test_tmp_fuel_cleanup_20261208\\test_paired_end_to_end_True_0\\data\\ep2.npz",
+      "start_index": 15
+    }
+  ]
+}

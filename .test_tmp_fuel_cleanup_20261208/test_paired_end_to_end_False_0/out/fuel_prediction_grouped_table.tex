@@ -1,0 +1,38 @@
+\begin{table*}[!t]
+\centering
+\caption{Fuel Prediction Accuracy under Speed and Payload Categories}
+\label{tab:fuel_prediction_grouped}
+\footnotesize
+\renewcommand{\arraystretch}{1.25}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrcccccc}
+\hline
+\multicolumn{8}{l}{(a) Fuel Rate (L/s)} \\
+& & \multicolumn{3}{c}{K2 + VT-CPFM} & \multicolumn{3}{c}{K2-Fuel (Ours)} \\
+\cline{3-5}\cline{6-8}
+Category & Episodes & MAE & RMSE & MBE & MAE & RMSE & MBE \\
+\hline
+Low-speed (60--75 km/h) & 2 & 0.001719 & 0.001872 & -0.001719 & 0.005874 & 0.005921 & 0.005874 \\
+High-speed (80--90 km/h) & 2 & 0.001719 & 0.001872 & -0.001719 & 0.005886 & 0.005932 & 0.005886 \\
+Light-load (0--1750 kg) & 2 & 0.001719 & 0.001872 & -0.001719 & 0.005878 & 0.005925 & 0.005878 \\
+Medium-load (2625--4375 kg) & 1 & 0.001719 & 0.001872 & -0.001719 & 0.005880 & 0.005927 & 0.005880 \\
+Heavy-load (5250--7000 kg) & 1 & 0.001719 & 0.001872 & -0.001719 & 0.005884 & 0.005930 & 0.005884 \\
+\hline
+\end{tabular}
+\par\medskip
+\begin{tabular}{lrcccccc}
+\hline
+\multicolumn{8}{l}{(b) Cumulative Fuel (4 s)} \\
+& & \multicolumn{3}{c}{K2 + VT-CPFM} & \multicolumn{3}{c}{K2-Fuel (Ours)} \\
+\cline{3-5}\cline{6-8}
+Category & Episodes & MAE (L) & RMSE (L) & WAPE (\%) & MAE (L) & RMSE (L) & WAPE (\%) \\
+\hline
+Low-speed (60--75 km/h) & 2 & 0.006875 & 0.006946 & 52.42 & 0.023497 & 0.023518 & 179.16 \\
+High-speed (80--90 km/h) & 2 & 0.006875 & 0.006946 & 52.42 & 0.023543 & 0.023563 & 179.50 \\
+Light-load (0--1750 kg) & 2 & 0.006875 & 0.006946 & 52.42 & 0.023512 & 0.023532 & 179.27 \\
+Medium-load (2625--4375 kg) & 1 & 0.006875 & 0.006946 & 52.42 & 0.023522 & 0.023542 & 179.34 \\
+Heavy-load (5250--7000 kg) & 1 & 0.006875 & 0.006946 & 52.42 & 0.023535 & 0.023556 & 179.45 \\
+\hline
+\end{tabular}
+\par\medskip
+\end{table*}
