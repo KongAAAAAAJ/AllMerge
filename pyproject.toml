@@ -11,6 +11,7 @@ dependencies = ["shapely>=2.0,<3"]
 readme = "README.md"
 
 [project.optional-dependencies]
+video = ["imageio>=2.31", "imageio-ffmpeg>=0.4.9"]
 jtp = [
     "PyYAML>=6.0",
     "scipy>=1.10",

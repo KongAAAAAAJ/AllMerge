@@ -377,7 +377,7 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
                     checkpoint_path, koopman_config, jtp_config, output_dir,
                     platoon_size, duration_s, warmup_steps, group_action,
                     fuel_density_kg_per_l, copy_dlls,
-                    trajectory_tracking_config=None):
+                    trajectory_tracking_config=None, save_video=False):
     from data_pipeline.expert_collection.trucksim import (
         load_collection_config, physical_cases,
     )
@@ -433,8 +433,12 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
     )
     seeded_env_cls = _seeded_one_shot(env_cls, seed)
     env = None
+    video = None
+    if save_video:
+        overrides.update(offscreen_rendering=True, screen_width=1280, screen_height=720,
+                         real_time_rendering=False)
     try:
-        env = seeded_env_cls(config=overrides, render_mode=None)
+        env = seeded_env_cls(config=overrides, render_mode="rgb_array" if save_video else None)
         vehicles = list(env.controlled_vehicles)
         if not math.isclose(float(env.config["policy_frequency"]), 10.0, abs_tol=1e-8):
             raise ValueError("Comparative evaluation requires a 10-Hz environment policy frequency")
@@ -583,9 +587,15 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
 
         # Common Polynomial warmup is part of the task episode and its fuel/safety
         # metrics, but its four controller calls are excluded from planning latency.
+        if save_video:
+            from .video import EpisodeVideo
+            video = EpisodeVideo(env, Path(output_dir) / f"seed_{int(seed):03d}.mp4")
+            video.capture()
         warmup_terminated = False
         for _ in range(int(warmup_steps)):
             _, _, terminated, truncated, info = env.step(int(group_action))
+            if video is not None:
+                video.capture()
             pose, heading, state, ltr, accel = _snapshot(env)
             positions.append(pose)
             headings.append(heading)
@@ -621,6 +631,8 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
         capture_plan = not warmup_terminated
         for _ in range(0 if warmup_terminated else max_total_steps - int(warmup_steps)):
             _, _, terminated, truncated, info = env.step(int(group_action))
+            if video is not None:
+                video.capture()
             pose, heading, state, ltr, accel = _snapshot(env)
             positions.append(pose)
             headings.append(heading)
@@ -797,12 +809,19 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
             "episode_npz": str(episode_npz.resolve()),
         }
         episode_json = episode_dir / f"seed_{int(seed):03d}.json"
+        result.update(video.finish() if video is not None else {
+            "video_path": None, "video_fps": None, "video_frame_count": 0,
+        })
         episode_json.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
         print(f"[EPISODE DONE] {method} {physical_case_id} {scenario} seed={seed} success={success}", flush=True)
         return result
     finally:
-        if env is not None:
-            env.close()
+        try:
+            if video is not None:
+                video.abort()
+        finally:
+            if env is not None:
+                env.close()
 
 
 def _method_specs(eval_cfg, checkpoint_overrides, methods=METHODS):
@@ -1177,13 +1196,19 @@ def _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs):
         raise ValueError("trajectory_tracking.speed_preview_s must be nonnegative")
 
     if args.check_only:
+        check_cfg = dict(eval_cfg, episodes_per_scenario=episodes,
+                         duration_s=duration_s, warmup_steps=warmup_steps)
         _run_check(
-            eval_cfg, method_specs, scenarios, physical_cases,
+            check_cfg, method_specs, scenarios, physical_cases,
             eval_cfg["koopman_config"], eval_cfg["jtp_config"],
         )
         print("[CHECK OK] Selected planner configurations/checkpoints, paired TruckSim models and fuel calibration are valid.")
         return 0
 
+    print(f"[EVALUATION] {len(methods)} methods x {len(physical_cases)} physical cases x "
+          f"{len(scenarios)} scenarios x {episodes} seeds = "
+          f"{len(methods) * len(physical_cases) * len(scenarios) * episodes} episodes; "
+          f"save_video={args.save_video}", flush=True)
     if args.aggregate_only:
         rows = _load_rows(output_dir, methods, physical_cases, scenarios, seeds)
     else:
@@ -1208,6 +1233,8 @@ def _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs):
                 "--group-action", str(args.group_action if args.group_action is not None else eval_cfg["group_action"]),
                 "--fuel-density", str(eval_cfg["fuel_density_kg_per_l"]),
             ]
+            if args.save_video:
+                command.append("--save-video")
             if spec["checkpoint"] is not None:
                 command.extend(["--checkpoint", str(spec["checkpoint"])])
             if bool(eval_cfg.get("copy_dlls", True)):
@@ -1240,6 +1267,11 @@ def _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs):
         "primary_physical_case": primary_case,
         "seed_start": seed_start,
         "episodes_per_scenario": episodes,
+        "video": {
+            "enabled": any(row.get("video_path") for row in rows),
+            "width": 1280, "height": 720, "fps": 10,
+            "codec": "h264", "camera": "platoon_follow",
+        },
         "platoon_size": int(eval_cfg["platoon_size"]),
         "group_action": int(args.group_action if args.group_action is not None else eval_cfg["group_action"]),
         "output_dir": str(output_dir),
@@ -1317,7 +1349,8 @@ def main(argv=None):
                         help="METHOD=PATH mapping to paired open-loop evaluation directories used for ADE/FDE distributions; repeat once per registered method")
     parser.add_argument("--scenarios")
     parser.add_argument("--physical-cases")
-    parser.add_argument("--episodes", type=int)
+    parser.add_argument("--episodes", type=int, help="Episodes per method / physical case / scenario")
+    parser.add_argument("--save-video", action="store_true", help="Save a native top-down platoon MP4 for every episode")
     parser.add_argument("--seed-start", type=int)
     parser.add_argument("--duration", type=float)
     parser.add_argument("--warmup-steps", type=int)
@@ -1341,6 +1374,11 @@ def main(argv=None):
     parser.add_argument("--copy-dlls", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--trajectory-tracking-json", default="{}", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.save_video and args.aggregate_only:
+        parser.error("--aggregate-only cannot be combined with --save-video; native video requires a new rollout")
+    if args.save_video:
+        from .video import check_video_dependencies
+        check_video_dependencies()
     os.chdir(ROOT)
 
     if args._worker:
@@ -1353,6 +1391,7 @@ def main(argv=None):
             warmup_steps=args.warmup_steps, group_action=args.group_action,
             fuel_density_kg_per_l=args.fuel_density, copy_dlls=args.copy_dlls,
             trajectory_tracking_config=json.loads(args.trajectory_tracking_json),
+            save_video=args.save_video,
         )
         return 0
 

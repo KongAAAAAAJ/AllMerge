@@ -408,6 +408,34 @@ python scripts/training/train_transfuser_ar.py ^
 
 ### 5.2 评估
 
+总 episode 数 = 方法数 × 载荷工况数 × 场景数 × `--episodes`。
+默认四方法、三载荷、四场景、每组合十个种子，共 480 回合；仅选择两个 TRACE 方法时共 240 回合。
+`--episodes 1` 表示每个组合运行一次。
+
+可在评估命令后加 `--save-video`，保存每个回合的 highway 原生俯视视频。
+首次使用在项目目录安装可选依赖：`python -m pip install -e ".[video]"`。
+视频跟随整个车队，自动缩放，采用 1280×720、10 FPS、H.264 MP4，路径为
+`<output-dir>/episodes/<method>/<physical_case>/<scenario>/seed_000.mp4`。
+录制包含初始帧、warmup 和终止帧，因此视频比仿真时长约多 0.1 秒。
+JSON 记录 `video_path`、`video_fps` 和 `video_frame_count`，运行清单记录录制设置。
+录制增加运行总耗时；精确延迟基准建议关闭录制。
+`--check-only --save-video` 检查依赖；`--aggregate-only` 不能与 `--save-video` 同用，历史结果需重新运行才能录制原生视频。
+
+仅录制主工况弯道、两个方法各一个回合：
+
+```bat
+python -m evaluation.comparative_planning.runner ^
+  --methods trace_k2_fuel,trace_k2_vt_cpfm ^
+  --checkpoint-k2-fuel G:/all_merge/outputs/compare/k2_fuel/best.pt ^
+  --checkpoint-k2-vt-cpfm G:/all_merge/outputs/compare/k2_vt_cpfm/best.pt ^
+  --scenarios curved ^
+  --figure-scenarios curved ^
+  --physical-cases L4_MU08-Fuel ^
+  --episodes 1 ^
+  --save-video ^
+  --output-dir G:/all_merge/outputs/compare/video_smoke
+```
+
 模块说明：[Comparative Planning README](evaluation/comparative_planning/README.md)。
 
 #### 直接评估4个对比模型
