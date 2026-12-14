@@ -217,7 +217,6 @@ def summarize_comparison(rows, *, methods, scenarios, primary_case, payload_case
         pgct_values = [per_scenario[s]["pgct_s"] for s in scenarios]
         fuel_values = [per_scenario[s]["total_fuel_l"] for s in scenarios]
         fc_values = [per_scenario[s]["per_truck_fc_l_per_100km"] for s in scenarios]
-        fuel_complete = all(value is not None for value in fuel_values)
         latency_values = [per_scenario[s]["p95_latency_ms"] for s in scenarios]
         latency_complete = all(value is not None for value in latency_values)
         overall[method] = {
@@ -226,8 +225,8 @@ def summarize_comparison(rows, *, methods, scenarios, primary_case, payload_case
             "cer_pct": _mean([per_scenario[s]["cer_pct"] for s in scenarios]),
             "rdr_pct": _mean([per_scenario[s]["rdr_pct"] for s in scenarios]),
             "csvr_pct": _mean([per_scenario[s]["csvr_pct"] for s in scenarios]),
-            "total_fuel_l": _mean(fuel_values) if fuel_complete else None,
-            "per_truck_fc_l_per_100km": _mean(fc_values) if fuel_complete else None,
+            "total_fuel_l": _mean(fuel_values),
+            "per_truck_fc_l_per_100km": _mean(fc_values),
             "p95_latency_ms": _mean(latency_values) if latency_complete else None,
             "scenario_macro_average": True,
             "fuel_common_success_episodes": sum(
@@ -299,8 +298,8 @@ def summarize_comparison(rows, *, methods, scenarios, primary_case, payload_case
                         "method": row["method"], "scenario": scenario,
                         "physical_case": physical_case, "seed": int(row["seed"]),
                         "payload_kg": float(row["payload_kg"]),
-                        "total_fuel_l": float(row["total_fuel_l"]),
-                        "per_truck_fc_l_per_100km": float(row["per_truck_fc_l_per_100km"]),
+                        "total_fuel_l": row["total_fuel_l"],
+                        "per_truck_fc_l_per_100km": row["per_truck_fc_l_per_100km"],
                     })
 
     goal_distribution = {}

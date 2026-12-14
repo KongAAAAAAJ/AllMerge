@@ -44,6 +44,32 @@ def _cell(value, digits=2):
     return "--" if value is None else f"{float(value):.{digits}f}"
 
 
+def fuel_coverage_warnings(summary, method_labels):
+    messages = []
+    scenarios = summary["scenarios"]
+    for method in summary["methods"]:
+        scene_metrics = summary["scenario_metrics"][method]
+        groups = {}
+        for metric, label in (("total_fuel_l", "Total Fuel"),
+                              ("per_truck_fc_l_per_100km", "Per-truck FC")):
+            missing = tuple(s for s in scenarios if scene_metrics[s][metric] is None
+                            or not np.isfinite(scene_metrics[s][metric]))
+            if missing:
+                groups.setdefault(missing, []).append(label)
+        for missing, labels in groups.items():
+            excluded = "; ".join(
+                s + (" (no common successful episodes)" if scene_metrics[s]["paired_fuel_episodes"] == 0
+                     else " (no valid metric values)") for s in missing
+            )
+            available = len(scenarios) - len(missing)
+            messages.append(
+                f"Warning: {summary['primary_physical_case']}, {method_labels[method]}, "
+                f"{' and '.join(labels)}: averaging {available}/{len(scenarios)} available scenarios; "
+                f"excluded: {excluded}." + (" No available fuel mean." if available == 0 else "")
+            )
+    return messages
+
+
 def write_paper_table(summary, method_labels, output_dir):
     lines = [
         r"\begin{table*}[!t]", r"\centering",
@@ -71,9 +97,10 @@ def write_paper_table(summary, method_labels, output_dir):
         "NGCR: navigation goal completion rate; PGCT: platoon goal completion time; "
         "CER: collision event rate; RDR: road departure rate; CSVR: chassis stability violation rate; "
         "FC: fuel consumption. Metrics are equal-weight scenario macro averages. "
-        "PGCT uses successful episodes; fuel uses tasks completed by all methods. "
+        "PGCT uses successful episodes; fuel uses tasks completed by all methods and averages available scenarios equally. "
         "P95 latency is the macro average of scenario P95 values. "
         r"$\uparrow$/$\downarrow$: higher/lower is better. --: unavailable.",
+        *[_latex(message) for message in fuel_coverage_warnings(summary, method_labels)],
         r"\end{minipage}", r"\end{table*}"])
     Path(output_dir, "planning_comparison_table.tex").write_text(
         "\n".join(lines) + "\n", encoding="utf-8"

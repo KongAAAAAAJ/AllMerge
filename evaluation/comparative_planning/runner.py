@@ -18,7 +18,7 @@ import torch
 import yaml
 
 from .metrics import stability_flags, summarize_comparison, load_expert_deviation_distribution
-from .reporting import generate_paper_outputs, write_csv
+from .reporting import generate_paper_outputs, write_csv, fuel_coverage_warnings
 
 ROOT = Path(__file__).resolve().parents[2]
 METHODS = ("trace_k2_fuel", "trace_k2_vt_cpfm", "apollo_em", "transfuser_ar")
@@ -1046,6 +1046,9 @@ def _write_outputs(rows, *, output_dir, methods, scenarios, physical_cases,
         rows, methods=methods, scenarios=scenarios,
         primary_case=primary_case, payload_cases=physical_cases,
     )
+    fuel_warnings = fuel_coverage_warnings(summary, method_labels)
+    for message in fuel_warnings:
+        print(f"[WARNING] {message}", flush=True)
     if expert_open_loop_dirs:
         summary["expert_deviation_distribution"] = load_expert_deviation_distribution(
             expert_open_loop_dirs, methods
@@ -1095,7 +1098,8 @@ def _write_outputs(rows, *, output_dir, methods, scenarios, physical_cases,
         ) + " |")
     lines.extend([
         "",
-        "Fuel metrics use the common successful task set across all registered methods, separately within each scenario and payload case.",
+        "Fuel metrics use the common successful task set across all registered methods, separately within each scenario and payload case, and average available scenarios equally.",
+        *fuel_warnings,
         "Overall table values use equal-weight averaging across the registered scenario categories. The current source registers four scenario classes.",
         "Fuel mass is integrated from the TruckSim-calibrated FuelRate map using measured engine speed and the applied throttle command, then converted with the configured diesel density.",
         "The common Polynomial warmup is included in task completion, safety/stability and fuel metrics, but excluded from planning latency.",
