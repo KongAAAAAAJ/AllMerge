@@ -390,17 +390,43 @@ python scripts/training/run_diffusion.py ^
   --auto-resume ^
   --resume G:/all_merge/outputs/compare/k2_vt_cpfm/last.pt ^
   --output-dir G:/all_merge/outputs/compare/k2_vt_cpfm
+
+
+#### Transfuser
+自动续训：
+python scripts\training\train_transfuser_ar.py ^
+  --config configs\train\transfuser_ar.yaml ^
+  --max-epochs 60 ^
+  --auto-resume
+
+续训：
+python scripts/training/train_transfuser_ar.py ^
+  --max-epochs 60 ^
+  --auto-resume ^
+  --resume G:/all_merge/outputs/compare/transfuser_ar/last.pt
+
+
 ### 5.2 评估
 
 模块说明：[Comparative Planning README](evaluation/comparative_planning/README.md)。
 
+#### 直接评估4个对比模型
 ```bat
 python -m evaluation.comparative_planning.runner ^
   --eval-config evaluation/comparative_planning/config.yaml ^
   --checkpoint-k2-fuel G:/all_merge/outputs/compare/k2_fuel/best.pt ^
   --checkpoint-k2-vt-cpfm G:/all_merge/outputs/compare/k2_vt_cpfm/best.pt ^
+  --checkpoint-transfuser-ar G:/all_merge/outputs/compare/transfuser_ar/best.pt ^
   --output-dir G:/all_merge/outputs/compare/evaluation
 ```
+
+#### 只评估两个模型
+python -m evaluation.comparative_planning.runner ^
+  --eval-config evaluation/comparative_planning/config.yaml ^
+  --methods trace_k2_fuel,trace_k2_vt_cpfm ^
+  --checkpoint-k2-fuel G:/all_merge/outputs/compare/k2_fuel/best.pt ^
+  --checkpoint-k2-vt-cpfm G:/all_merge/outputs/compare/k2_vt_cpfm/best.pt ^
+  --output-dir G:/all_merge/outputs/compare/evaluation
 
 #### baseline 2: Transfuser训练命令
 python scripts\training\train_transfuser_ar.py ^
@@ -408,3 +434,17 @@ python scripts\training\train_transfuser_ar.py ^
 
 
 
+
+#### TransFuser-AR auto-resume
+
+Run from `all_merge`:
+
+```powershell
+# Start from scratch; requires a clean output directory.
+python scripts/training/train_transfuser_ar.py --config configs/train/transfuser_ar.yaml --auto-resume
+
+# Resume an existing run with automatic restart.
+python scripts/training/train_transfuser_ar.py --config configs/train/transfuser_ar.yaml --auto-resume --resume G:/all_merge/outputs/compare/transfuser_ar/last.pt
+```
+
+Retries use fixed YAML/CLI parameters from this invocation's `auto_resume_run.json`. Failed workers restart after 10 seconds from the latest saved epoch; three consecutive failures without epoch progress stop the run. Normal completion, patience early stopping, and Ctrl+C do not restart. Manual `--resume` still uses current YAML/CLI settings.

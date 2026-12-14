@@ -162,8 +162,8 @@ def _write_history(path: Path, history) -> None:
         writer.writerows(history)
 
 
-def train(args) -> Path:
-    cfg = load_mode_yaml(args.config)
+def train(args, cfg=None) -> Path:
+    cfg = load_mode_yaml(args.config) if cfg is None else cfg
     if cfg.get("output_space") != "control":
         raise ValueError("TransFuser-AR uses the shared AllMerge control-mode scene configuration")
 
@@ -358,6 +358,31 @@ def train(args) -> Path:
     return output_dir / "best.pt"
 
 
+def _auto_resume(args):
+    from scripts.training.auto_resume import auto_resume
+
+    cfg = load_mode_yaml(args.config)
+    tr = cfg['training']
+    initial = resolve_repo_file(args.resume) if args.resume else None
+    output = resolve_repo_file(args.output_dir or (initial.parent if initial else tr['output_dir']))
+    if initial is None and output.exists() and any(output.glob('*.pt')):
+        raise ValueError('--auto-resume from scratch requires an output directory without checkpoints')
+    output.mkdir(parents=True, exist_ok=True)
+    fixed_args = vars(args).copy()
+    fixed_args.update(auto_resume=False, _auto_worker=None,
+                      config=str(resolve_repo_file(args.config)),
+                      dataset_root=str(resolve_repo_file(args.dataset_root or tr['dataset_root'])),
+                      output_dir=str(output))
+    device = args.device or tr.get('device', 'auto')
+    fixed_args['device'] = ('cuda' if torch.cuda.is_available() else 'cpu') if device == 'auto' else device
+    target = int(args.max_epochs if args.max_epochs is not None else tr.get('max_epochs', 60))
+    snapshot = output / 'auto_resume_run.json'
+    snapshot.write_text(json.dumps({'config': cfg, 'args': fixed_args}, indent=2), encoding='utf-8')
+    return auto_resume(output, target, str(initial) if initial else None,
+                       [sys.executable, '-u', str(Path(__file__).resolve()),
+                        '--_auto-worker', str(snapshot)])
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Train AllMerge TransFuser-AR baseline")
     parser.add_argument("--config", default="configs/train/transfuser_ar.yaml")
@@ -370,8 +395,18 @@ def main(argv=None):
     parser.add_argument("--limit-samples", type=int, default=0)
     parser.add_argument("--device", default=None)
     parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument("--auto-resume", action="store_true", help="Restart failed training from last.pt")
+    parser.add_argument("--_auto-worker", default=None, help=argparse.SUPPRESS)
     parser.add_argument("--resume", default=None)
     args = parser.parse_args(argv)
+    if args._auto_worker:
+        run = json.loads(Path(args._auto_worker).read_text(encoding='utf-8'))
+        worker_args = argparse.Namespace(**run['args'])
+        worker_args.resume = args.resume
+        train(worker_args, cfg=run['config'])
+        return 0
+    if args.auto_resume:
+        return _auto_resume(args)
     train(args)
     return 0
 

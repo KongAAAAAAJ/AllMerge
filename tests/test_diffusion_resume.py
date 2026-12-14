@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 import torch
+
+from scripts.training import auto_resume as supervisor
 from torch import nn
 
 if importlib.util.find_spec('gymnasium') is None:
@@ -288,7 +290,7 @@ sys.exit(1 if epoch==1 else 0)
         return result
     monkeypatch.setattr(entry, '_run_attempt', run)
     sleeps = []
-    monkeypatch.setattr(entry.time, 'sleep', sleeps.append)
+    monkeypatch.setattr(supervisor.time, 'sleep', sleeps.append)
     output = tmp_path / 'output'
     assert entry.main(['--auto-resume', '--config', str(config_path),
                        '--dataset-root', str(tmp_path / 'raw'), '--output-dir', str(output),
@@ -314,7 +316,7 @@ def test_auto_resume_exit_rules(tmp_path, monkeypatch, scenario, exit_code, expe
     from scripts.training import run_diffusion as entry
     calls = []
     sleeps = []
-    monkeypatch.setattr(entry.time, 'sleep', sleeps.append)
+    monkeypatch.setattr(supervisor.time, 'sleep', sleeps.append)
     output = tmp_path / 'output'
     def run(command):
         calls.append(command)
@@ -344,7 +346,7 @@ def test_auto_resume_initial_checkpoint_and_existing_output(tmp_path, monkeypatc
     with pytest.raises(ValueError, match='without checkpoints'):
         entry._auto_resume(_config(), dict(output_dir=str(output), max_epochs=10), None)
     calls = []
-    monkeypatch.setattr(entry.time, 'sleep', lambda seconds: None)
+    monkeypatch.setattr(supervisor.time, 'sleep', lambda seconds: None)
     def fail(command):
         calls.append(command)
         return 1
@@ -380,7 +382,7 @@ def test_auto_worker_and_original_entry_do_not_change_training_call(tmp_path, mo
 
 
 def test_auto_resume_interrupt_stops_child_tree(monkeypatch):
-    from scripts.training import run_diffusion as entry
+    from scripts.training import auto_resume as entry
     waits = iter([KeyboardInterrupt(), 0])
     class Child:
         pid = 12345

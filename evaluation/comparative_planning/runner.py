@@ -805,13 +805,13 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
             env.close()
 
 
-def _method_specs(eval_cfg, checkpoint_overrides):
+def _method_specs(eval_cfg, checkpoint_overrides, methods=METHODS):
     """Validate each registered planner and return its runtime artifacts."""
     specs = {}
     trace_reference = None
     candidate_scoring_reference = None
 
-    for method in METHODS:
+    for method in methods:
         method_cfg = eval_cfg["methods"][method]
         config_path = resolve_path(method_cfg["config"])
         if not config_path.is_file():
@@ -1143,6 +1143,7 @@ def _run_check(eval_cfg, method_specs, scenarios, physical_cases, koopman_config
 
 
 def _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs):
+    methods = tuple(method_specs)
     scenarios = [item.strip() for item in (args.scenarios or ",".join(eval_cfg["scenarios"])).split(",") if item.strip()]
     physical_cases = [item.strip() for item in (args.physical_cases or ",".join(eval_cfg["payload_physical_cases"])).split(",") if item.strip()]
     episodes = int(args.episodes if args.episodes is not None else eval_cfg["episodes_per_scenario"])
@@ -1163,7 +1164,7 @@ def _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs):
         args.warmup_steps if args.warmup_steps is not None else eval_cfg["warmup_steps"]
     )
     if warmup_steps != 4:
-        raise ValueError("The paired four-method protocol fixes warmup_steps=4")
+        raise ValueError("The paired comparison protocol fixes warmup_steps=4")
     duration_s = float(
         args.duration if args.duration is not None else eval_cfg["duration_s"]
     )
@@ -1180,14 +1181,14 @@ def _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs):
             eval_cfg, method_specs, scenarios, physical_cases,
             eval_cfg["koopman_config"], eval_cfg["jtp_config"],
         )
-        print("[CHECK OK] Four planner configurations/checkpoints, paired TruckSim models and fuel calibration are valid.")
+        print("[CHECK OK] Selected planner configurations/checkpoints, paired TruckSim models and fuel calibration are valid.")
         return 0
 
     if args.aggregate_only:
-        rows = _load_rows(output_dir, METHODS, physical_cases, scenarios, seeds)
+        rows = _load_rows(output_dir, methods, physical_cases, scenarios, seeds)
     else:
         for case, scenario, seed, method in itertools.product(
-            physical_cases, scenarios, seeds, METHODS
+            physical_cases, scenarios, seeds, methods
         ):
             spec = method_specs[method]
             episode_dir = output_dir / "episodes" / method / case / scenario
@@ -1213,9 +1214,9 @@ def _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs):
                 command.append("--copy-dlls")
             print("[RUN]", " ".join(command), flush=True)
             subprocess.run(command, cwd=str(ROOT), check=True)
-        rows = _load_rows(output_dir, METHODS, physical_cases, scenarios, seeds)
+        rows = _load_rows(output_dir, methods, physical_cases, scenarios, seeds)
 
-    _validate_paired_rows(rows, METHODS, physical_cases, scenarios, seeds)
+    _validate_paired_rows(rows, methods, physical_cases, scenarios, seeds)
     manifest = {
         "evaluation": "comparative_platoon_motion_planning",
         "methods": {
@@ -1232,7 +1233,7 @@ def _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs):
                 "planner_type": method_specs[method]["metadata"].get("planner_type"),
                 "metadata": method_specs[method]["metadata"],
             }
-            for method in METHODS
+            for method in methods
         },
         "scenarios": scenarios,
         "physical_cases": physical_cases,
@@ -1294,9 +1295,9 @@ def _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs):
             for case in physical_cases
         },
     })
-    method_labels = {method: method_specs[method]["label"] for method in METHODS}
+    method_labels = {method: method_specs[method]["label"] for method in methods}
     _write_outputs(
-        rows, output_dir=output_dir, methods=METHODS, scenarios=scenarios,
+        rows, output_dir=output_dir, methods=methods, scenarios=scenarios,
         physical_cases=physical_cases, primary_case=primary_case,
         representative_scenarios=representative_scenarios,
         figure_seed=figure_seed, method_labels=method_labels, manifest=manifest,
@@ -1306,8 +1307,9 @@ def _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Four-method paired closed-loop platoon planning evaluation in native TruckSim")
+    parser = argparse.ArgumentParser(description="Paired closed-loop platoon planning evaluation in native TruckSim")
     parser.add_argument("--eval-config", default="evaluation/comparative_planning/config.yaml")
+    parser.add_argument("--methods", help="Comma-separated planner names; default: all four registered methods")
     parser.add_argument("--checkpoint-k2-fuel")
     parser.add_argument("--checkpoint-k2-vt-cpfm")
     parser.add_argument("--checkpoint-transfuser-ar")
@@ -1360,8 +1362,13 @@ def main(argv=None):
         "trace_k2_vt_cpfm": args.checkpoint_k2_vt_cpfm,
         "transfuser_ar": args.checkpoint_transfuser_ar,
     }
-    expert_open_loop_dirs = _parse_key_value_dirs(args.expert_open_loop_dir, METHODS)
-    method_specs = _method_specs(eval_cfg, checkpoint_overrides)
+    methods = METHODS if args.methods is None else tuple(
+        item.strip() for item in args.methods.split(",") if item.strip()
+    )
+    if not methods or len(set(methods)) != len(methods) or not set(methods).issubset(METHODS):
+        parser.error(f"--methods must contain unique names from {', '.join(METHODS)}")
+    expert_open_loop_dirs = _parse_key_value_dirs(args.expert_open_loop_dir, methods)
+    method_specs = _method_specs(eval_cfg, checkpoint_overrides, methods)
     return _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs)
 
 
