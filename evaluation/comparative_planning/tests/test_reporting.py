@@ -12,7 +12,7 @@ from evaluation.comparative_planning.reporting import generate_paper_outputs
 METHODS = [
     "trace_k2_fuel", "trace_k2_vt_cpfm", "apollo_em", "transfuser_ar"
 ]
-SCENARIOS = ["straight", "merge_in"]
+SCENARIOS = ["straight", "curved", "merge_in", "merge_out"]
 CASES = ["L0_MU08-Fuel", "L4_MU08-Fuel"]
 
 
@@ -33,7 +33,7 @@ class ComparativeReportingTests(unittest.TestCase):
                                 "method": method, "scenario": scenario, "seed": seed,
                                 "physical_case": case,
                                 "payload_kg": 0.0 if case.startswith("L0") else 4000.0,
-                                "success": True, "goal_completion_time_s": 3.0 + seed,
+                                "full_horizon_completed": True,
                                 "collision": False, "road_departure": False,
                                 "stability_violation": False,
                                 "max_abs_ltr": 0.4, "max_abs_roll_deg": 4.0,
@@ -43,6 +43,7 @@ class ComparativeReportingTests(unittest.TestCase):
                                 "initial_state_signature": f"{case}-{scenario}-{seed}",
                                 "min_clearance_m": 4.0 - 0.1 * method_index,
                                 "min_platoon_spacing_m": 9.5,
+                                "min_platoon_clearance_m": 1.5,
                                 "mean_speed_mps": 18.0 + method_index,
                                 "distance_mean_m": 70.0 + seed,
                                 "rms_longitudinal_jerk_mps3": 0.8 + 0.02 * method_index,

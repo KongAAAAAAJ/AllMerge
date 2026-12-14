@@ -4,7 +4,7 @@ import pytest
 from PIL import Image
 
 from evaluation.comparative_planning.reporting import (
-    plot_planning_comparison, select_representative_scenarios,
+    plot_planning_comparison,
 )
 from evaluation.comparative_planning.video import make_platoon_viewer, EGO_COLOR
 from evaluation.comparative_planning.tests.test_video import scene
@@ -46,18 +46,6 @@ def test_native_scene_history_future_and_png_without_encoder(scene, tmp_path, mo
     assert viewer.color(scene.controlled_vehicles[0]) == EGO_COLOR
 
 
-def test_scene_selection_uses_ours_all_seeds_and_registered_order():
-    metrics = {
-        'curved': dict(ngcr_pct=70, cer_pct=0, rdr_pct=0, csvr_pct=0),
-        'straight': dict(ngcr_pct=100, cer_pct=0, rdr_pct=0, csvr_pct=0),
-        'merge_in': dict(ngcr_pct=100, cer_pct=0, rdr_pct=0, csvr_pct=0),
-        'merge_out': dict(ngcr_pct=100, cer_pct=0, rdr_pct=0, csvr_pct=0),
-    }
-    summary = {'scenario_metrics': {'trace_k2_fuel': metrics}}
-    assert select_representative_scenarios(summary, list(metrics)) == ['straight', 'merge_in', 'merge_out']
-    assert select_representative_scenarios(summary, ['curved']) == ['curved']
-
-
 def test_two_native_groups_use_same_scenes_seed_and_final_times(tmp_path):
     methods = ['trace_k2_fuel', 'trace_k2_vt_cpfm', 'apollo_em', 'transfuser_ar']
     scenarios = ['straight', 'merge_in', 'merge_out']
@@ -69,7 +57,7 @@ def test_two_native_groups_use_same_scenes_seed_and_final_times(tmp_path):
             Image.new('RGB', (1280, 240), 'white').save(path)
             (folder / 'seed_003.json').write_text(json.dumps({
                 'scene_image_path': str(path), 'evaluation_duration_s': 1.2 + method_index,
-                'success': True, 'collision': False, 'road_departure': False,
+                'full_horizon_completed': True, 'collision': False, 'road_departure': False,
             }))
     figures = tmp_path / 'figures'
     figures.mkdir()

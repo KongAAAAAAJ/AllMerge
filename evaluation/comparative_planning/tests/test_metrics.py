@@ -7,7 +7,6 @@ from pathlib import Path
 from evaluation.comparative_planning.metrics import (
     load_expert_deviation_distribution,
     summarize_comparison,
-    wilson_interval,
 )
 
 
@@ -22,15 +21,14 @@ def _rows():
         for scenario in SCENARIOS:
             for seed in (0, 1):
                 for method_index, method in enumerate(METHODS):
-                    success = not (method_index == 1 and seed == 1 and scenario == "merge_in")
+                    full_horizon = not (method_index == 1 and seed == 1 and scenario == "merge_in")
                     rows.append({
                         "method": method,
                         "scenario": scenario,
                         "seed": seed,
                         "physical_case": case,
                         "payload_kg": 0.0 if case.startswith("L0") else 4000.0,
-                        "success": success,
-                        "goal_completion_time_s": 3.0 + seed if success else None,
+                        "full_horizon_completed": full_horizon,
                         "collision": False,
                         "road_departure": False,
                         "stability_violation": bool(seed == 1),
@@ -42,6 +40,7 @@ def _rows():
                         "initial_state_signature": f"{case}-{scenario}-{seed}",
                         "min_clearance_m": 5.0 - 0.1 * seed - 0.2 * method_index,
                         "min_platoon_spacing_m": 10.0 - 0.1 * seed,
+                        "min_platoon_clearance_m": 2.0 - 0.1 * seed,
                         "mean_speed_mps": 17.0 + method_index,
                         "distance_mean_m": 80.0 + seed,
                         "rms_longitudinal_jerk_mps3": 0.7 + 0.05 * method_index,
@@ -52,20 +51,14 @@ def _rows():
 
 
 class ComparativeMetricsTests(unittest.TestCase):
-    def test_wilson_interval_is_bounded_and_contains_rate(self):
-        lower, upper = wilson_interval(8, 10)
-        self.assertLessEqual(0.0, lower)
-        self.assertLessEqual(lower, 0.8)
-        self.assertLessEqual(0.8, upper)
-        self.assertLessEqual(upper, 1.0)
-
     def test_summary_exposes_candidate_distribution_payloads(self):
         summary = summarize_comparison(
             _rows(), methods=METHODS, scenarios=SCENARIOS,
             primary_case="L4_MU08-Fuel", payload_cases=CASES,
         )
-        self.assertEqual(summary["overall"][METHODS[0]]["ngcr_pct"], 100.0)
-        self.assertEqual(summary["overall"][METHODS[1]]["ngcr_pct"], 75.0)
+        self.assertNotIn("ngcr_pct", summary["overall"][METHODS[0]])
+        self.assertNotIn("pgct_s", summary["overall"][METHODS[0]])
+        self.assertNotIn("goal_distribution", summary)
         self.assertEqual(summary["scenario_metrics"][METHODS[0]]["merge_in"]["paired_fuel_episodes"], 1)
         self.assertEqual(summary["scenario_metrics"][METHODS[1]]["merge_in"]["paired_fuel_episodes"], 1)
         self.assertEqual(len(summary["fuel_distribution"]), 2 * 2 * 3)

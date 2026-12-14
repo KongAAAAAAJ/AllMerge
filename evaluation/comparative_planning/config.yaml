@@ -8,16 +8,15 @@ evaluation:
       label: "TRACE (K2+VT-CPFM)"
       config: configs/train/fuel_ablation/k2_vt_cpfm.yaml
     apollo_em:
-      label: "Apollo EM Planner"
+      label: "Apollo EM (adapted)"
       config: evaluation/comparative_planning/apollo_em/config.yaml
     transfuser_ar:
       label: "TransFuser-AR"
       config: configs/train/transfuser_ar.yaml
-      checkpoint: outputs/transfuser_ar_smoke/best.pt
+      checkpoint: G:/all_merge/outputs/compare/transfuser_ar/best.pt
 
   # The same scenario, initial-state seed and payload are paired across all methods.
   scenarios: [straight, curved, merge_in, merge_out]
-  representative_scenarios: [straight, merge_in, merge_out]
 
   primary_physical_case: L4_MU08-Fuel
   payload_physical_cases: [L0_MU08-Fuel, L4_MU08-Fuel, L8_MU08-Fuel]

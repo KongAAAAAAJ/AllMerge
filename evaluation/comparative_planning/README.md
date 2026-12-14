@@ -1,140 +1,95 @@
 # Comparative Planning Evaluation
 
-This package adds an independent closed-loop comparative evaluation entry for the
-current first-stage paper setting:
+One native TruckSim closed-loop runner for `trace_k2_fuel`, `trace_k2_vt_cpfm`,
+`apollo_em` (Apollo EM adapted from Release 3.0) and `transfuser_ar`.
+Apollo and TransFuser-AR use the existing shared trajectory tracker. The Apollo
+platoon follower acceleration cap is retained. TRACE uses its existing direct
+projected-control execution. See `apollo_em/SOURCE_MAPPING.md` for the adapted
+algorithm provenance. No changes to the four planners or physical plant are
+required by this evaluation revision.
 
-- `TRACE (K2-Fuel)`
-- `TRACE (K2+VT-CPFM)`
+## Fixed-horizon protocol
 
-The methods differ in their planning-training fuel objectives: `koopman_fuel`
-versus `vt_cpfm`. Both may use a K2 execution model with a fuel readout.
-`TRACE (K2-Fuel)` requires that readout; `TRACE (K2+VT-CPFM)` permits it to be
-present or absent. Selecting VT-CPFM does not require an ordinary K2 checkpoint
-without a fuel readout. Evaluation records the actual `fuel_enabled` setting.
+- Four scenarios: `straight`, `curved`, `merge_in`, `merge_out`.
+- Three controlled trucks, nominal 8.0 m by 2.6 m footprint and 5.5 m wheelbase
+  read from `configs/data/expert_collection.yaml`; collision diagonal updated
+  before native attachment.
+- Three physical cases, ten paired seeds by default. 5 s total including four
+  common Polynomial warmup steps at 10 Hz; 46 subsequent planning calls unless
+  collision or footprint departure ends the episode early. Reaching the target
+  lane is not a termination condition for Compare. Warmup is included in fuel
+  and safety but excluded from planning-call latency.
+- NPZ pose and heading use the existing native-to-scene transform exposed as
+  vehicle position and heading. Dynamics and fuel use native measured signals.
+  `clearance_m` is the minimum rectangular footprint distance to another
+  controlled or background vehicle at each time, `platoon_spacing_m` is the
+  minimum controlled-vehicle centre separation, and `platoon_clearance_m` is
+  the minimum controlled-vehicle footprint separation. The corresponding
+  `min_*` JSON fields are temporal minima. Zero footprint separation means
+  touching or overlapping rectangles; collision events retain the simulator's
+  existing collision semantics. Clearance is sampled, not continuous-time.
+- Main table: CER, RDR, CSVR, total fuel, per-truck FC, P95 planning latency.
+  Safety/stability use every episode, including early termination. Fuel uses
+  the intersection of full-horizon collision-free and road-departure-free
+  episodes with finite total and per-truck fuel values across selected methods
+  for each physical case and scenario. No extrapolated fuel for shorter runs.
+  Fuel comes from the existing FuelRate map, measured RPM and applied throttle.
+  Main table macro-averages scenarios; missing fuel coverage is disclosed.
+  Latency measures the whole post-warmup action/planning call, including shared
+  feature building and tracking, not the TruckSim integration or report.
+- Scene figures follow the supplied scenario order (all four by default), not a
+  performance-based selection. Apollo-only and other method subsets are valid.
 
-The package remains isolated under `evaluation/comparative_planning/` and does
-not modify training code, existing evaluation entries, project models, or the
-scenario source.
+Old goal-terminated/native-coordinate episodes and their summaries cannot be
+combined with this protocol (`fixed_horizon_scene_frame_v1`). Use new output
+folders and rerun all selected methods; do not relabel old records.
 
-## What this version adds
+## Commands (from the repository root, Windows Anaconda Prompt)
 
-Compared with the previous comparative-evaluation package, this update replaces
-`goal_completion_distribution` with four manuscript-candidate statistical
-figures:
+Apollo-only fixed-horizon smoke, followed by a four-method paired smoke:
 
-1. `safety_distribution`
-   - minimum clearance to any vehicle
-   - episode safety-event count
-2. `efficiency_distribution`
-   - episode-mean executed speed
-   - platoon goal completion time on successful episodes
-3. `ride_comfort_distribution`
-   - RMS longitudinal jerk
-   - RMS lateral jerk
-4. `expert_trajectory_deviation_distribution`
-   - ADE to the expert trajectory
-   - FDE to the expert trajectory
-
-The existing outputs are still preserved:
-
-- `planning_comparison`
-- `fuel_economy_distribution`
-- `chassis_stability_distribution`
-- `planning_latency_distribution`
-- `planning_comparison_table.tex`
-
-## Expert trajectory deviation source
-
-The expert-trajectory deviation figure is optional and is sourced from paired
-TRACE open-loop evaluation outputs. Pass one directory per method using:
-
-```bash
---expert-open-loop-dir trace_k2_fuel=<OPEN_LOOP_DIR_FOR_K2_FUEL>
---expert-open-loop-dir trace_k2_vt_cpfm=<OPEN_LOOP_DIR_FOR_K2_VT_CPFM>
+```cmd
+python -m evaluation.comparative_planning.runner --methods apollo_em --physical-cases L4_MU08-Fuel --episodes 1 --output-dir outputs/apollo_em_stage_b_fixed --check-only
+python -m evaluation.comparative_planning.runner --methods apollo_em --physical-cases L4_MU08-Fuel --episodes 1 --output-dir outputs/apollo_em_stage_b_fixed
+python -m evaluation.comparative_planning.runner --physical-cases L4_MU08-Fuel --episodes 1 --output-dir outputs/compare_four_smoke --check-only
+python -m evaluation.comparative_planning.runner --physical-cases L4_MU08-Fuel --episodes 1 --output-dir outputs/compare_four_smoke
 ```
 
-Each directory must contain `manifest.json` and `samples.csv` produced by
-`evaluation/trace_planning/open_loop.py`, and the two runs must use the same
-held-out dataset split and inference seeds.
+Then formal comparison (480 episodes by default):
 
-## Newly recorded closed-loop episode fields
-
-Each episode JSON now also records:
-
-- `min_clearance_m`
-- `min_platoon_spacing_m`
-- `mean_speed_mps`
-- `distance_mean_m`
-- `rms_longitudinal_jerk_mps3`
-- `rms_lateral_jerk_mps3`
-- `max_abs_longitudinal_accel_mps2`
-- `max_abs_lateral_accel_mps2`
-
-Each episode NPZ also records `accel_mps2` in addition to the previously saved
-state, LTR, fuel, and trajectory arrays.
-
-## IEEE publication rendering
-
-The runner keeps its existing arguments and statistical definitions. All eight
-figures now use fixed final sizes: 7.16 inches for multi-panel figures and
-3.5 inches for planning latency. Fonts are 8?9 pt with Times New Roman preferred
-and DejaVu Serif as fallback. Rendering uses local Matplotlib settings and has no
-runtime dependency on a SciPilot installation.
-
-Existing PDF/PNG names are preserved. Each figure also has SVG, a 600-DPI PNG,
-a grayscale PNG, and a `.qa.json` audit. `figure_captions.md` explains sample
-selection, box plots, n, and the distinction between pooled-call P95 in the
-latency plot and scenario-macro P95 in the table. `figure_quality_report.json`
-collects layout warnings and omitted-value counts. Automated checks do not
-replace visual review of both color and grayscale previews.
-
-Continuous groups with n >= 10 show boxes and raw observations; smaller groups
-show observations and medians. Safety-event counts use raw observations and
-medians at integer ticks. Payload labels denote categorical physical model IDs.
-Trajectory viewports include both methods' executed paths, first plans and
-targets; road geometry and background vehicles outside the viewport are cropped.
-
-The LaTeX table requires `\usepackage{booktabs}`. It preserves the original
-numeric precision, missing-value markers, columns and label; no scaling wrapper
-is needed.
-
-### Re-render saved results without simulation
-
-From the project root:
-
-```powershell
-python -m evaluation.comparative_planning.replot `
-  --summary G:/all_merge/outputs/evaluation/comparative_planning/paper_results/comparison_summary.json `
-  --episode-root G:/all_merge/outputs/evaluation/comparative_planning `
-  --output-dir outputs/comparative_planning_replot
+```cmd
+python -m evaluation.comparative_planning.runner --check-only
+python -m evaluation.comparative_planning.runner
 ```
 
-The default selection and labels come from `run_manifest.json` under the episode
-root. For a relocated manifest, pass `--manifest PATH`. Without selection metadata,
-pass `--figure-scenarios straight,merge_in,merge_out --figure-seed 0` explicitly.
-`--episode-root` is the directory containing `episodes/`, not `episodes/` itself.
-Archives use the saved path when available and fall back to the JSON's sibling
-`.npz` after relocation. Missing representative episodes fail explicitly.
+The two TRACE trained checkpoints resolve from their configured training output
+folders; the default TransFuser-AR checkpoint now points to the full training
+output `G:/all_merge/outputs/compare/transfuser_ar/best.pt`, not the smoke-train
+artifact. If actual files are elsewhere use `--checkpoint-k2-fuel`,
+`--checkpoint-k2-vt-cpfm`, `--checkpoint-transfuser-ar` with the real paths. The
+known two-epoch TransFuser checkpoint is blocked for multi-seed runs even at
+preflight. `--check-only` verifies artifacts and physical model configuration,
+not convergence or runtime success. `--save-video` enables optional native
+video. `--aggregate-only` uses the requested saved protocol and the selected
+method artifacts; it does not simulate new episodes.
 
-Replot does not load checkpoints, import the simulation runner, validate a new
-experiment or claim that incomplete data is complete. It reads an existing
-summary; full experiment aggregation still uses the runner's unchanged paired
-completeness validation. Keep previews in a separate output directory.
+## Outputs
 
-<!-- APOLLO_EM_MINIMAL_PORT_V1 -->
-## Apollo EM Planner minimal port (opt-in)
+`episodes/`, `episodes.csv`, `run_manifest.json`, and `paper_results/` with
+`comparison_summary.json`, overall/scenario CSVs, LaTeX table, report and
+IEEE-styled PDF/SVG/PNG figures with grayscale previews and quality audits.
+Safety, stability, speed/distance, comfort, fuel and latency distributions are
+retained. Expert ADE/FDE are optional: provide `--expert-open-loop-dir
+METHOD=PATH` for each selected method using matched held-out dataset and sample
+identities. Missing expert data is labeled, not inferred from closed-loop paths.
 
-The optional Apollo r3.0 adapted planner is installed under
-`evaluation/comparative_planning/apollo_em/`. It retains the Frenet DP path,
-DP ST speed and piecewise-quintic QP ST speed algorithms while using AllMerge
-lane geometry, vehicle snapshots and the existing FOLLOWVehicle tracking and
-TruckSim actuator paths. It is disabled by default.
+Re-render a new-protocol summary without simulation:
 
-Enable it in the environment's `Planner` configuration with
-`ApolloEM.enabled: true` and point `ApolloEM.config_yaml` to
-`evaluation/comparative_planning/apollo_em/config.yaml`. The comparative
-runner's `METHODS` registry and worker dispatch are deliberately unchanged by
-this installer; Apollo method registration and unified episode reporting are a
-subsequent integration step. See the package `README.md` and
-`SOURCE_MAPPING.md` for the exact porting boundary and upstream mapping.
+```cmd
+python -m evaluation.comparative_planning.replot --summary G:/all_merge/outputs/evaluation/comparative_planning/paper_results/comparison_summary.json --output-dir outputs/comparative_planning_replot
+```
 
+Optional `--episode-root`, `--manifest`, `--figure-scenarios` and `--figure-seed`
+select a relocated archive or preselected scenes. Replot is not a new validation
+run. The LaTeX table uses `booktabs`; visual review of generated figures remains
+necessary.

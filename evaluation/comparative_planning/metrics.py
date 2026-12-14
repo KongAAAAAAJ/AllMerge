@@ -9,17 +9,6 @@ from pathlib import Path
 import numpy as np
 
 
-def wilson_interval(successes: int, total: int, z: float = 1.96) -> tuple[float, float]:
-    if total <= 0:
-        raise ValueError("Wilson interval requires at least one episode")
-    p = float(successes) / float(total)
-    z2 = float(z) ** 2
-    denom = 1.0 + z2 / total
-    center = (p + z2 / (2.0 * total)) / denom
-    radius = (float(z) * math.sqrt(p * (1.0 - p) / total + z2 / (4.0 * total**2))) / denom
-    return max(0.0, center - radius), min(1.0, center + radius)
-
-
 def stability_flags(states, ltr, payload, mu, jtp):
     """Evaluate executed TruckSim states against the four JTP stability limits."""
     import torch
@@ -55,15 +44,18 @@ def _p95(rows):
     return float(np.percentile(np.asarray(values, dtype=np.float64), 95))
 
 
-def _common_success_keys(rows, methods):
-    success_sets = {}
+def _common_fuel_keys(rows, methods):
+    valid_sets = {}
     for method in methods:
-        success_sets[method] = {
+        valid_sets[method] = {
             (row["scenario"], int(row["seed"]))
             for row in rows
-            if row["method"] == method and bool(row["success"])
+            if row["method"] == method and row["full_horizon_completed"]
+            and not row["collision"] and not row["road_departure"]
+            and all(row[key] is not None and math.isfinite(float(row[key]))
+                    for key in ("total_fuel_l", "per_truck_fc_l_per_100km"))
         }
-    common = set.intersection(*(success_sets[method] for method in methods))
+    common = set.intersection(*(valid_sets[method] for method in methods))
     return common
 
 
@@ -161,8 +153,9 @@ def load_expert_deviation_distribution(method_open_loop_dirs, methods):
 def summarize_comparison(rows, *, methods, scenarios, primary_case, payload_cases):
     """Compute scenario-macro table metrics and manuscript distribution data.
 
-    NGCR/CER/RDR/CSVR use every episode. Fuel uses only paired tasks completed
-    by every currently registered method. Aggregate table values give equal
+    CER/RDR/CSVR use every episode. Fuel uses common full-horizon, collision-free
+    and road-departure-free episodes with finite fuel values across selected methods.
+    Aggregate table values give equal
     weight to each registered scenario category.
     """
     if not rows:
@@ -177,7 +170,7 @@ def summarize_comparison(rows, *, methods, scenarios, primary_case, payload_case
         paired_keys_by_case[physical_case] = {}
         for scenario in scenarios:
             scene_rows = [row for row in case_rows if row["scenario"] == scenario]
-            paired_keys_by_case[physical_case][scenario] = _common_success_keys(scene_rows, methods)
+            paired_keys_by_case[physical_case][scenario] = _common_fuel_keys(scene_rows, methods)
 
     for method in methods:
         for scenario in scenarios:
@@ -189,7 +182,6 @@ def summarize_comparison(rows, *, methods, scenarios, primary_case, payload_case
             ]
             if not scene_rows:
                 raise ValueError(f"Missing primary-case episodes for {method}/{scenario}")
-            successful = [row for row in scene_rows if bool(row["success"])]
             common_keys = paired_keys_by_case[primary_case][scenario]
             paired_fuel_rows = [
                 row for row in scene_rows
@@ -197,9 +189,6 @@ def summarize_comparison(rows, *, methods, scenarios, primary_case, payload_case
             ]
             scenario_summary[method][scenario] = {
                 "episodes": len(scene_rows),
-                "successes": len(successful),
-                "ngcr_pct": 100.0 * len(successful) / len(scene_rows),
-                "pgct_s": _mean([row["goal_completion_time_s"] for row in successful]),
                 "cer_pct": 100.0 * sum(bool(row["collision"]) for row in scene_rows) / len(scene_rows),
                 "rdr_pct": 100.0 * sum(bool(row["road_departure"]) for row in scene_rows) / len(scene_rows),
                 "csvr_pct": 100.0 * sum(bool(row["stability_violation"]) for row in scene_rows) / len(scene_rows),
@@ -214,14 +203,11 @@ def summarize_comparison(rows, *, methods, scenarios, primary_case, payload_case
     overall = {}
     for method in methods:
         per_scenario = scenario_summary[method]
-        pgct_values = [per_scenario[s]["pgct_s"] for s in scenarios]
         fuel_values = [per_scenario[s]["total_fuel_l"] for s in scenarios]
         fc_values = [per_scenario[s]["per_truck_fc_l_per_100km"] for s in scenarios]
         latency_values = [per_scenario[s]["p95_latency_ms"] for s in scenarios]
         latency_complete = all(value is not None for value in latency_values)
         overall[method] = {
-            "ngcr_pct": _mean([per_scenario[s]["ngcr_pct"] for s in scenarios]),
-            "pgct_s": _mean(pgct_values),
             "cer_pct": _mean([per_scenario[s]["cer_pct"] for s in scenarios]),
             "rdr_pct": _mean([per_scenario[s]["rdr_pct"] for s in scenarios]),
             "csvr_pct": _mean([per_scenario[s]["csvr_pct"] for s in scenarios]),
@@ -229,10 +215,10 @@ def summarize_comparison(rows, *, methods, scenarios, primary_case, payload_case
             "per_truck_fc_l_per_100km": _mean(fc_values),
             "p95_latency_ms": _mean(latency_values) if latency_complete else None,
             "scenario_macro_average": True,
-            "fuel_common_success_episodes": sum(
+            "fuel_common_valid_episodes": sum(
                 per_scenario[s]["paired_fuel_episodes"] for s in scenarios
             ),
-            "fuel_scenarios_with_common_success": sum(
+            "fuel_scenarios_with_common_valid_episodes": sum(
                 per_scenario[s]["paired_fuel_episodes"] > 0 for s in scenarios
             ),
             "p95_scenarios_with_calls": sum(
@@ -266,6 +252,7 @@ def summarize_comparison(rows, *, methods, scenarios, primary_case, payload_case
                     "payload_kg": float(row["payload_kg"]),
                     "min_clearance_m": float(row["min_clearance_m"]),
                     "min_platoon_spacing_m": float(row["min_platoon_spacing_m"]),
+                    "min_platoon_clearance_m": float(row["min_platoon_clearance_m"]),
                     "safety_event_count": int(bool(row["collision"]))
                                           + int(bool(row["road_departure"]))
                                           + int(bool(row["stability_violation"])),
@@ -279,11 +266,6 @@ def summarize_comparison(rows, *, methods, scenarios, primary_case, payload_case
                     "payload_kg": float(row["payload_kg"]),
                     "mean_speed_mps": float(row["mean_speed_mps"]),
                     "distance_mean_m": float(row["distance_mean_m"]),
-                    "goal_completion_time_s": (
-                        float(row["goal_completion_time_s"])
-                        if row["goal_completion_time_s"] is not None else None
-                    ),
-                    "success": bool(row["success"]),
                 })
                 comfort_distribution.append({
                     "method": row["method"], "scenario": scenario,
@@ -302,27 +284,18 @@ def summarize_comparison(rows, *, methods, scenarios, primary_case, payload_case
                         "per_truck_fc_l_per_100km": row["per_truck_fc_l_per_100km"],
                     })
 
-    goal_distribution = {}
     latency_distribution = {}
     for method in methods:
         primary_rows = [
             row for row in rows
             if row["method"] == method and row["physical_case"] == primary_case
         ]
-        successes = sum(bool(row["success"]) for row in primary_rows)
-        ci_low, ci_high = wilson_interval(successes, len(primary_rows))
-        goal_distribution[method] = {
-            "episodes": len(primary_rows), "successes": successes,
-            "ngcr_pct": 100.0 * successes / len(primary_rows),
-            "ci_low_pct": 100.0 * ci_low, "ci_high_pct": 100.0 * ci_high,
-            "pgct_s": [float(row["goal_completion_time_s"]) for row in primary_rows
-                       if row["success"] and row["goal_completion_time_s"] is not None],
-        }
         latency_distribution[method] = [
             float(value) for row in primary_rows for value in row["planning_latency_ms"]
         ]
 
     return {
+        "evaluation_protocol": "fixed_horizon_scene_frame_v1",
         "methods": methods,
         "scenarios": scenarios,
         "primary_physical_case": primary_case,
@@ -334,7 +307,6 @@ def summarize_comparison(rows, *, methods, scenarios, primary_case, payload_case
         "safety_distribution": safety_distribution,
         "efficiency_distribution": efficiency_distribution,
         "comfort_distribution": comfort_distribution,
-        "goal_distribution": goal_distribution,
         "latency_distribution": latency_distribution,
         "expert_deviation_distribution": {
             "available": False,
@@ -342,7 +314,7 @@ def summarize_comparison(rows, *, methods, scenarios, primary_case, payload_case
             "verified_runs": [],
             "note": "No expert-deviation source has been attached yet.",
         },
-        "paired_fuel_success_keys": {
+        "paired_fuel_valid_keys": {
             case: {
                 scenario: [list(key) for key in sorted(keys)]
                 for scenario, keys in scene_map.items()

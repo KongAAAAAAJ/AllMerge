@@ -18,6 +18,8 @@ def main(argv=None):
     parser.add_argument("--figure-seed", type=int)
     args = parser.parse_args(argv)
     summary = json.loads(args.summary.read_text(encoding="utf-8"))
+    if summary.get("evaluation_protocol") != "fixed_horizon_scene_frame_v1":
+        parser.error("This summary uses the old evaluation protocol; rerun the comparison.")
     root = args.episode_root or args.summary.resolve().parent.parent
     manifest_path = args.manifest or root / "run_manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}

@@ -57,7 +57,7 @@ def fuel_coverage_warnings(summary, method_labels):
                 groups.setdefault(missing, []).append(label)
         for missing, labels in groups.items():
             excluded = "; ".join(
-                s + (" (no common successful episodes)" if scene_metrics[s]["paired_fuel_episodes"] == 0
+                s + (" (no common valid full-horizon episodes)" if scene_metrics[s]["paired_fuel_episodes"] == 0
                      else " (no valid metric values)") for s in missing
             )
             available = len(scenarios) - len(missing)
@@ -75,17 +75,17 @@ def write_paper_table(summary, method_labels, output_dir):
         r"\caption{Comprehensive Closed-loop Performance Comparison of Platoon Motion Planning Methods}",
         r"\label{tab:planning_comparison}", r"\scriptsize",
         r"\renewcommand{\arraystretch}{1.3}", r"\setlength{\tabcolsep}{3pt}",
-        r"\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lcccccccc@{}}",
+        r"\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lcccccc@{}}",
         r"\toprule",
-        r"& \multicolumn{2}{c}{\textbf{Navigation Goal Execution}} & \multicolumn{3}{c}{\textbf{Safety and Stability}} & \multicolumn{2}{c}{\textbf{Fuel Economy}} & \textbf{Efficiency} \\",
-        r"\cmidrule(lr){2-3}\cmidrule(lr){4-6}\cmidrule(lr){7-8}\cmidrule(lr){9-9}",
-        r"\textbf{Method} & \shortstack{\textbf{NGCR}\\(\%)$\uparrow$} & \shortstack{\textbf{PGCT}\\(s)$\downarrow$} & \shortstack{\textbf{CER}\\(\%)$\downarrow$} & \shortstack{\textbf{RDR}\\(\%)$\downarrow$} & \shortstack{\textbf{CSVR}\\(\%)$\downarrow$} & \shortstack{\textbf{Total Fuel}\\(L)$\downarrow$} & \shortstack{\textbf{Per-truck FC}\\(L/100\,km)$\downarrow$} & \shortstack{\textbf{P95 Latency}\\(ms)$\downarrow$} \\",
+        r"& \multicolumn{3}{c}{\textbf{Safety and Stability}} & \multicolumn{2}{c}{\textbf{Fuel Economy}} & \textbf{Efficiency} \\",
+        r"\cmidrule(lr){2-4}\cmidrule(lr){5-6}\cmidrule(lr){7-7}",
+        r"\textbf{Method} & \shortstack{\textbf{CER}\\(\%)$\downarrow$} & \shortstack{\textbf{RDR}\\(\%)$\downarrow$} & \shortstack{\textbf{CSVR}\\(\%)$\downarrow$} & \shortstack{\textbf{Total Fuel}\\(L)$\downarrow$} & \shortstack{\textbf{Per-truck FC}\\(L/100\,km)$\downarrow$} & \shortstack{\textbf{P95 Latency}\\(ms)$\downarrow$} \\",
         r"\midrule",
     ]
     for method in summary["methods"]:
         row = summary["overall"][method]
         values = [
-            row["ngcr_pct"], row["pgct_s"], row["cer_pct"], row["rdr_pct"],
+            row["cer_pct"], row["rdr_pct"],
             row["csvr_pct"], row["total_fuel_l"],
             row["per_truck_fc_l_per_100km"], row["p95_latency_ms"],
         ]
@@ -93,10 +93,9 @@ def write_paper_table(summary, method_labels, output_dir):
     lines.extend([r"\bottomrule", r"\end{tabular*}", r"\par\smallskip",
         r"\begin{minipage}{\textwidth}\scriptsize",
         "Primary physical case: " + _latex(summary["primary_physical_case"]) + ". "
-        "NGCR: navigation goal completion rate; PGCT: platoon goal completion time; "
         "CER: collision event rate; RDR: road departure rate; CSVR: chassis stability violation rate; "
         "FC: fuel consumption. Metrics are equal-weight scenario macro averages. "
-        "PGCT uses successful episodes; fuel uses tasks completed by all methods and averages available scenarios equally. "
+        "Fuel uses common valid full-horizon episodes across selected methods and averages available scenarios equally. "
         "P95 latency is the macro average of scenario P95 pure-planner compute times, excluding IPC, feature construction and control execution. "
         r"$\uparrow$/$\downarrow$: higher/lower is better. --: unavailable.",
         *[_latex(message) for message in fuel_coverage_warnings(summary, method_labels)],
@@ -165,7 +164,7 @@ def plot_fuel_distribution(summary, method_labels, output_dir):
     fig, axes = plt.subplots(1, 2, figsize=(7.16, 3.8))
     if not records:
         for ax, title in zip(axes, ("(a) Total platoon fuel", "(b) Mean per-truck fuel consumption")):
-            ax.text(0.5, 0.5, "No common successful episodes", ha="center", va="center",
+            ax.text(0.5, 0.5, "No common valid full-horizon episodes", ha="center", va="center",
                     transform=ax.transAxes)
             ax.set_title(title)
         _save_figure(fig, output_dir, "fuel_economy_distribution")
@@ -228,9 +227,8 @@ def plot_efficiency_distribution(summary, method_labels, output_dir):
     )
     _grouped_boxplot_by_payload(
         axes[1], records, cases, methods, method_labels,
-        "goal_completion_time_s", "Platoon goal completion time (s)",
-        title="(b) Successful completion time",
-        predicate=lambda row: bool(row.get("success")),
+        "distance_mean_m", "Mean executed distance (m)",
+        title="(b) Executed distance",
     )
     _save_figure(fig, output_dir, "efficiency_distribution")
 
@@ -311,15 +309,6 @@ def plot_planning_latency_distribution(summary, method_labels, output_dir):
     _save_figure(fig, output_dir, "planning_latency_distribution")
 
 
-def select_representative_scenarios(summary, candidates):
-    scenes = summary["scenario_metrics"]["trace_k2_fuel"]
-    order = ("straight", "curved", "merge_in", "merge_out")
-    return sorted(candidates, key=lambda s: (
-        -scenes[s]["ngcr_pct"], scenes[s]["cer_pct"], scenes[s]["rdr_pct"],
-        scenes[s]["csvr_pct"], order.index(s),
-    ))[:3]
-
-
 @paper_style
 def plot_planning_comparison(summary, method_labels, representative_scenarios,
                              figure_seed, output_dir, *, episode_root=None):
@@ -352,9 +341,9 @@ def plot_planning_comparison(summary, method_labels, representative_scenarios,
                 ax.set_xticks([])
                 ax.set_yticks([])
                 ax.set_axis_off()
-                status = ("Success" if episode["success"] else
-                          "Collision" if episode["collision"] else
-                          "Road departure" if episode["road_departure"] else "Timeout")
+                status = ("Collision" if episode["collision"] else
+                          "Road departure" if episode["road_departure"] else
+                          "Full horizon" if episode["full_horizon_completed"] else "Incomplete")
                 label = method_labels[method] + (" (Ours)" if method == "trace_k2_fuel" else "")
                 ax.set_title(f"({chr(97 + 2 * row + col)}) {label}\n"
                              f"{SCENARIO_LABELS[scenario]} | t={episode['evaluation_duration_s']:.1f} s | {status}",
@@ -398,15 +387,15 @@ def write_figure_notes(summary, output_dir):
         "Box plots show medians, the 25th–75th percentiles, and whiskers extending to the most extreme observations within 1.5 IQR. Open symbols show individual observations; n denotes finite observations. Groups with n < 10 show observations and the median only. No significance tests are implied.",
         "Payload cases are categorical model identifiers, not interpolated payload masses. Methods have fixed colors and distinct markers. Deterministic jitter affects horizontal placement only. Nonfinite or missing values are omitted from plots and counted in the audit; saved statistics are unchanged.",
         "## planning_comparison_trace / planning_comparison_baselines",
-        "Native highway render snapshots at each method's final executed state, using the same seed and primary physical case. Rows are the top three candidate scenarios ranked by K2-Fuel's own success rate, then lower collision, road-departure and stability-violation rates; registered scenario order breaks ties. These are selected qualitative cases, not an unbiased summary of all scenarios. Columns identify methods; final times may differ and are labeled individually. Blue identifies Ego, orange the remaining platoon, gray background traffic, and red with a Collision label identifies crashes. Translucent vehicle silhouettes show history at 0.2-s intervals; only Ego's remaining current plan is drawn, fading toward its future endpoint. Scale bars are in meters. Scene content is raster; labels remain vector in PDF/SVG.",
+        "Native highway render snapshots at each method's final executed state, using the same seed and primary physical case. Rows follow the preselected scenario order, independent of planner performance. Columns identify methods; final times may differ and are labeled individually. Blue identifies Ego, orange the remaining platoon, gray background traffic, and red with a Collision label identifies crashes. Translucent vehicle silhouettes show history at 0.2-s intervals; only Ego's remaining current plan is drawn, fading toward its future endpoint. Scale bars are in meters. Scene content is raster; labels remain vector in PDF/SVG.",
         "## fuel_economy_distribution",
-        "Total platoon fuel and mean per-truck fuel consumption, using only paired tasks completed successfully by every method; scenarios are pooled within each payload case. n counts episodes per method.",
+        "Total platoon fuel and mean per-truck fuel consumption, using only common full-horizon, collision-free and road-departure-free episodes with valid fuel values across selected methods; scenarios are pooled within each payload case. n counts episodes per method.",
         "## chassis_stability_distribution",
         "Episode maxima of absolute LTR and absolute roll angle, using all episodes and pooling scenarios within payload cases.",
         "## safety_distribution",
-        "Minimum vehicle clearance and number of triggered event categories per episode (collision, road departure, stability violation; 0–3). Event counts use individual observations and medians, without box plots. All episodes are included.",
+        "Minimum rectangular footprint clearance and number of triggered event categories per episode (collision, road departure, stability violation; 0–3). Event counts use individual observations and medians, without box plots. All episodes are included.",
         "## efficiency_distribution",
-        "Mean executed speed uses all episodes; goal completion time uses successful episodes only. Scenarios are pooled within payload cases.",
+        "Mean executed speed and distance use all episodes. Scenarios are pooled within payload cases.",
         "## ride_comfort_distribution",
         "Episode RMS longitudinal and lateral jerk, using all episodes and pooling scenarios within payload cases.",
         "## expert_trajectory_deviation_distribution",

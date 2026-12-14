@@ -19,8 +19,8 @@ def test_four_methods_are_registered_with_runtime_artifacts():
     }
     assert (ROOT / config["methods"]["apollo_em"]["config"]).is_file()
     assert (ROOT / config["methods"]["transfuser_ar"]["config"]).is_file()
-    smoke_checkpoint = ROOT / config["methods"]["transfuser_ar"]["checkpoint"]
-    assert smoke_checkpoint.is_file()
+    training = yaml.safe_load((ROOT / config["methods"]["transfuser_ar"]["config"]).read_text(encoding="utf-8"))
+    assert config["methods"]["transfuser_ar"]["checkpoint"] == training["control"]["training"]["output_dir"] + "/best.pt"
 
 
 def test_shared_tracking_config_is_valid():
@@ -35,6 +35,5 @@ def test_shared_tracking_config_is_valid():
 def test_smoke_checkpoint_is_restricted_to_single_episode_pipeline_runs():
     specs = {"transfuser_ar": {"metadata": {"is_smoke_checkpoint": True}}}
     _validate_smoke_checkpoint_usage(specs, 1)
-    _validate_smoke_checkpoint_usage(specs, 10, check_only=True)
     with pytest.raises(ValueError, match="two-epoch Smoke Train artifact"):
         _validate_smoke_checkpoint_usage(specs, 10)
