@@ -187,6 +187,7 @@ class JointTrajectoryProjector:
         history, accepted, stalled, iteration = [], 0, 0, 0
         status = 'nominal_already_feasible' if initial['projector_constraints_satisfied'] else 'maximum_iterations_reached'
         cache = None
+        qp_workspace = {}
         def clock():
             if controls.is_cuda:
                 torch.cuda.synchronize(controls.device)
@@ -195,19 +196,19 @@ class JointTrajectoryProjector:
             if isinstance(self.rollout_fn, KoopmanExecutionAdapter):
                 cache = K2StaticCache(self.rollout_fn, context, self.control_interpolation)
             lower, upper = self._bounds(controls)
+            threshold = torch.full_like(current.groups['stability'], cfg['constraint_tolerance'])
+            mask = torch.zeros_like(threshold, dtype=torch.bool).reshape(2, self.horizon, 4)
+            mask[:, int(cfg['constraint_sampling_stride'])-1::int(cfg['constraint_sampling_stride'])] = True
+            mask[:, -1] = True
             for iteration in range(1, int(cfg['max_iterations']) + 1):
                 values = current.groups['stability']
-                threshold = torch.full_like(values, cfg['constraint_tolerance'])
-                mask = torch.zeros_like(values, dtype=torch.bool).reshape(2, self.horizon, 4)
-                mask[:, int(cfg['constraint_sampling_stride'])-1::int(cfg['constraint_sampling_stride'])] = True
-                mask[:, -1] = True
                 selected = torch.nonzero(mask.reshape(-1) | (values > threshold)).reshape(-1)
                 tick = clock()
                 with torch.enable_grad():
                     rows = shared_linearization(self, controls, context, current, selected, cache)
                 linear_ms = (clock() - tick) * 1000
                 delta, info = solve_qp(controls, values, selected, rows, threshold, cfg, lower, upper,
-                                       self.cfg['optimization']['control_weights'])
+                                       self.cfg['optimization']['control_weights'], qp_workspace)
                 record = dict(iteration=iteration, linearization_ms=linear_ms, **info,
                               accepted=False, line_search_trials=[])
                 history.append(record)

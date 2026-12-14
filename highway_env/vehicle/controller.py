@@ -1734,6 +1734,7 @@ class FOLLOWVehicle(ControlledVehicle):
             jtp_control_enabled = bool(
                 diffusion_config.get("jtp_control_execution_enabled", False)
             )
+            nominal_control_enabled = bool(diffusion_config.get("nominal_control_execution_enabled", False))
             jtp_controls = getattr(self, "latest_diffusion_control_sequence", None)
             trajectory_tracking_config = dict(
                 planner.get("TrajectoryTracking", {}) or {}
@@ -1814,7 +1815,7 @@ class FOLLOWVehicle(ControlledVehicle):
             # returned by JTP, regardless of projector-internal feasibility.
             # Projection exceptions propagate; no nominal/Polynomial fallback
             # is selected after a JTP call has been attempted.
-            elif jtp_control_enabled and jtp_controls is not None:
+            elif (jtp_control_enabled or nominal_control_enabled) and jtp_controls is not None:
                 jtp_controls = np.asarray(jtp_controls, dtype=np.float32)
                 if jtp_controls.ndim != 2 or jtp_controls.shape[0] < 1 or jtp_controls.shape[1] != 2:
                     raise RuntimeError(
@@ -1825,7 +1826,8 @@ class FOLLOWVehicle(ControlledVehicle):
                     "steering": float(jtp_controls[0, 1]),
                 }
                 path = {
-                    "source": "Diffusion-Joint-Trajectory-Projection-Control",
+                    "source": ("Diffusion-Joint-Trajectory-Projection-Control" if jtp_control_enabled
+                               else "Diffusion-Nominal-Control"),
                     "jtp_status": getattr(self, "latest_diffusion_jtp_status", "unknown"),
                     "projector_constraints_satisfied": bool(getattr(
                         self, "latest_diffusion_jtp_projector_constraints_satisfied", False)),

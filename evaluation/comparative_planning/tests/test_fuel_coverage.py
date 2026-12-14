@@ -69,7 +69,7 @@ def test_warning_is_shared_by_terminal_table_and_report(tmp_path, monkeypatch, c
                         lambda summary, labels, scenes, seed, path: write_paper_table(summary, labels, path))
     runner._write_outputs(rows, output_dir=tmp_path, methods=METHODS, scenarios=SCENARIOS,
                           physical_cases=CASES, primary_case=CASES[1], representative_scenarios=SCENARIOS,
-                          figure_seed=0, method_labels=LABELS, manifest={}, expert_open_loop_dirs={})
+                          figure_seed=0, method_labels=LABELS, manifest={'jtp_enabled': True}, expert_open_loop_dirs={})
     summary = json.loads((tmp_path / 'paper_results/comparison_summary.json').read_text())
     terminal = capsys.readouterr().out
     report = (tmp_path / 'paper_results/report.md').read_text()

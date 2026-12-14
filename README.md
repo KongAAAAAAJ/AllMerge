@@ -454,7 +454,6 @@ python -m evaluation.comparative_planning.runner ^
   --methods trace_k2_fuel,trace_k2_vt_cpfm ^
   --checkpoint-k2-fuel G:/all_merge/outputs/compare/k2_fuel/best.pt ^
   --checkpoint-k2-vt-cpfm G:/all_merge/outputs/compare/k2_vt_cpfm/best.pt ^
-  --save-video ^
   --output-dir G:/all_merge/outputs/compare/evaluation
 
 #### baseline 2: Transfuser训练命令

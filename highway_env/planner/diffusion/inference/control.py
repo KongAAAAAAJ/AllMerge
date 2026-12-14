@@ -239,6 +239,15 @@ class ControlDiffusionRuntime:
             float(final_metrics.get('max_violation', np.nan)), dtype=np.float32)
         result['jtp_control_delta_norm'] = np.asarray(jtp_control_delta_norm, dtype=np.float32)
         result['jtp_latency_ms'] = np.asarray(self.last_jtp_latency_ms, dtype=np.float32)
+        iterations = [step for vehicle in jtp_diagnostics.get('per_vehicle', [])
+                      for step in vehicle['projection']]
+        for name, field, scale in (
+            ('linearization', 'linearization_ms', 1),
+            ('qp_build', 'qp_build_ms', 1), ('qp_setup', 'qp_setup_ms', 1),
+            ('qp_solve', 'solver_solve_time_s', 1000),
+            ('validation', 'nonlinear_validation_ms', 1),
+        ):
+            result['jtp_' + name + '_ms'] = sum(step.get(field, 0.0) for step in iterations) * scale
         result['diffusion_latency_ms'] = np.asarray(self.last_diffusion_latency_ms, dtype=np.float32)
         result['latency_ms'] = np.asarray(self.last_latency_ms, dtype=np.float32)
         result['trajectory_time_s'] = np.arange(1, 9, dtype=np.float32) * .5

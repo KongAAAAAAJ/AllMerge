@@ -864,6 +864,7 @@ class MultiAgentAction(ActionType):
         if (
             diffusion_runtime_config.get("diffusion_execution_enabled", False)
             or diffusion_runtime_config.get("jtp_control_execution_enabled", False)
+            or diffusion_runtime_config.get("nominal_control_execution_enabled", False)
         ):
             raise RuntimeError(
                 "ExpertTrajectory export cannot run while Diffusion/JTP controls execute"

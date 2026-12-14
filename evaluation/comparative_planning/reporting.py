@@ -97,7 +97,7 @@ def write_paper_table(summary, method_labels, output_dir):
         "CER: collision event rate; RDR: road departure rate; CSVR: chassis stability violation rate; "
         "FC: fuel consumption. Metrics are equal-weight scenario macro averages. "
         "PGCT uses successful episodes; fuel uses tasks completed by all methods and averages available scenarios equally. "
-        "P95 latency is the macro average of scenario P95 values. "
+        "P95 latency is the macro average of scenario P95 pure-planner compute times, excluding IPC, feature construction and control execution. "
         r"$\uparrow$/$\downarrow$: higher/lower is better. --: unavailable.",
         *[_latex(message) for message in fuel_coverage_warnings(summary, method_labels)],
         r"\end{minipage}", r"\end{table*}"])
@@ -306,7 +306,7 @@ def plot_planning_latency_distribution(summary, method_labels, output_dir):
                   [_short_method_label(method_labels[m]) for m in summary["methods"]])
     ax.tick_params(axis="x", labelsize=7, pad=2)
     ax.set_xlim(-0.6, len(summary["methods"]) - 0.4)
-    finish_axis(ax, "Planning-call latency (ms)", "Planning latency")
+    finish_axis(ax, "Pure planner compute time (ms)", "Planning latency")
     ax.set_ylim(0, max(ax.get_ylim()[1] * 1.2, 1))
     _save_figure(fig, output_dir, "planning_latency_distribution")
 
@@ -413,7 +413,7 @@ def write_figure_notes(summary, output_dir):
         "ADE and FDE use the saved paired open-loop expert-deviation records, not closed-loop executed paths. n counts saved open-loop records. A no-data panel is produced when this source is unavailable.",
         "Expert source: " + summary.get("expert_deviation_distribution", {}).get("note", "Not supplied."),
         "## planning_latency_distribution",
-        "Distribution of all saved post-warmup planning-call latencies at the primary physical case, pooled across episodes and scenarios. n counts calls (not independent episodes). Dashed marks show the pooled-call P95; table P95 values remain equal-weight scenario macro averages. All finite calls enter the box plot, including outliers; dense raw points are not overlaid.",
+        "Distribution of post-warmup pure-planner compute times, excluding IPC, feature construction and control execution, at the primary physical case. n counts calls, not independent episodes. Dashed marks show pooled-call P95; the table averages scenario P95 values equally. These times are not directly comparable to the earlier full-call measurements.",
     ]
     (output_dir / "figure_captions.md").write_text("\n\n".join(notes) + "\n", encoding="utf-8")
     audits = {p.stem.removesuffix(".qa"): json.loads(p.read_text(encoding="utf-8"))

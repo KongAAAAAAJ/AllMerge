@@ -146,23 +146,16 @@ def test_cli_rejects_aggregate_recording_before_loading_models(monkeypatch):
 
 
 @pytest.mark.parametrize('enabled', [False, True])
-def test_worker_receives_flag_and_optional_dependencies(monkeypatch, enabled):
+def test_cli_preserves_video_and_jtp_flags(monkeypatch, enabled):
     from evaluation.comparative_planning import runner, video
-    check, worker = Mock(), Mock()
+    check, parent = Mock(), Mock(return_value=0)
     monkeypatch.setattr(video, 'check_video_dependencies', check)
-    monkeypatch.setattr(runner, '_episode_worker', worker)
+    monkeypatch.setattr(runner, 'load_evaluation_config', lambda path: ({}, {}))
+    monkeypatch.setattr(runner, '_method_specs', lambda *args: {})
+    monkeypatch.setattr(runner, '_parent_run', parent)
     monkeypatch.setattr(runner.os, 'chdir', lambda path: None)
-    runner.main(['--_worker'] + (['--save-video'] if enabled else []))
-    assert worker.call_args.kwargs['save_video'] is enabled
+    runner.main(['--methods', 'trace_k2_fuel'] + (['--save-video'] if enabled else ['--no-jtp']))
+    args = parent.call_args.args[0]
+    assert args.save_video is enabled
+    assert args.jtp is enabled
     assert check.call_count == int(enabled)
-
-
-def test_worker_scene_capture_does_not_require_video_dependencies(monkeypatch):
-    from evaluation.comparative_planning import runner, video
-    worker = Mock()
-    monkeypatch.setattr(video, 'check_video_dependencies', lambda: pytest.fail('PNG must not load encoder'))
-    monkeypatch.setattr(runner, '_episode_worker', worker)
-    monkeypatch.setattr(runner.os, 'chdir', lambda path: None)
-    runner.main(['--_worker', '--_save-scene'])
-    assert worker.call_args.kwargs['save_scene'] is True
-    assert worker.call_args.kwargs['save_video'] is False

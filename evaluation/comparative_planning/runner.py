@@ -7,8 +7,8 @@ import itertools
 import json
 import math
 import os
-import subprocess
-import sys
+import multiprocessing as mp
+from contextlib import nullcontext
 import time
 from copy import deepcopy
 from pathlib import Path
@@ -100,7 +100,7 @@ def _platoon_spawn_config(defaults, platoon_size):
 def _build_environment_config(scenario, config, checkpoint, jtp_config,
                               physical_cfg, physical_case, *, method="trace_k2_fuel",
                               trajectory_tracking_config=None, platoon_size,
-                              duration_s, warmup_steps, copy_dlls):
+                              duration_s, warmup_steps, copy_dlls, jtp_enabled=True):
     from data_pipeline.expert_collection.trucksim import scenario_trucksim_config
 
     env_cls = scenario_class(scenario)
@@ -122,9 +122,10 @@ def _build_environment_config(scenario, config, checkpoint, jtp_config,
             "checkpoint": str(checkpoint),
             "shadow_enabled": True,
             "output_space": "control",
-            "jtp_enabled": True,
+            "jtp_enabled": jtp_enabled,
             "jtp_config": str(jtp_config),
-            "jtp_control_execution_enabled": True,
+            "jtp_control_execution_enabled": jtp_enabled,
+            "nominal_control_execution_enabled": not jtp_enabled,
             "diffusion_execution_enabled": False,
             "diffusion_spline_enabled": False,
         }
@@ -387,7 +388,8 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
                     checkpoint_path, koopman_config, jtp_config, output_dir,
                     platoon_size, duration_s, warmup_steps, group_action,
                     fuel_density_kg_per_l, copy_dlls,
-                    trajectory_tracking_config=None, save_video=False, save_scene=False):
+                    trajectory_tracking_config=None, save_video=False, save_scene=False,
+                    jtp_enabled=True, runtime_connection=None, runtime_metadata=None):
     from data_pipeline.expert_collection.trucksim import (
         load_collection_config, physical_cases,
     )
@@ -421,16 +423,7 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
         # before the simulation loop, not halfway through an episode.
         apollo_runtime = ApolloEMRuntime({"config_yaml": str(config_path)})
     elif method == "transfuser_ar":
-        from highway_env.planner.transfuser_ar.runtime import TransFuserARRuntime
-        if checkpoint_path is None or not checkpoint_path.is_file():
-            raise FileNotFoundError(f"TransFuser-AR checkpoint is missing: {checkpoint_path}")
-        transfuser_runtime = TransFuserARRuntime(checkpoint_path, device="auto")
-        ar_cfg = transfuser_runtime.model.ar_config
-        if (int(ar_cfg.prediction_steps) != 8
-                or not math.isclose(float(ar_cfg.sparse_dt), 0.5, abs_tol=1e-8)
-                or not math.isclose(float(ar_cfg.horizon_s), 4.0, abs_tol=1e-8)
-                or not math.isclose(float(ar_cfg.dense_dt), 0.1, abs_tol=1e-8)):
-            raise ValueError("TransFuser-AR checkpoint must produce 4-s / 40-step trajectories at 10 Hz")
+        pass  # Neural runtime is owned by the group process.
     else:
         raise ValueError(f"Unknown comparative planning method: {method}")
 
@@ -439,7 +432,7 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
         physical_cfg, physical_case, method=method,
         trajectory_tracking_config=trajectory_tracking_config,
         platoon_size=platoon_size, duration_s=duration_s,
-        warmup_steps=warmup_steps, copy_dlls=copy_dlls,
+        warmup_steps=warmup_steps, copy_dlls=copy_dlls, jtp_enabled=jtp_enabled,
     )
     seeded_env_cls = _seeded_one_shot(env_cls, seed)
     env = None
@@ -457,24 +450,11 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
         if not all(hasattr(vehicle, "trucksim_model") for vehicle in vehicles):
             raise RuntimeError("Every controlled truck must be backed by a native TruckSim model")
 
-        # Load each runtime before timing starts. Every method receives the same
+        # Attach the group's inference proxy before timing starts. Every method receives the same
         # four-cycle Polynomial warmup so the paired TruckSim states are identical.
         if is_trace:
-            from highway_env.planner.diffusion.config.experiment import runtime_settings
-            from highway_env.planner.diffusion.inference.runtime import DiffusionPlannerRuntime
-
-            runtime_config = runtime_settings(mode_cfg)
-            runtime_config.update({
-                "checkpoint": str(checkpoint_path),
-                "output_space": "control",
-                "shadow_enabled": True,
-                "jtp_enabled": True,
-                "jtp_config": str(jtp_config),
-                "jtp_control_execution_enabled": True,
-                "diffusion_execution_enabled": False,
-                "diffusion_spline_enabled": False,
-            })
-            env.diffusion_planner_runtime = DiffusionPlannerRuntime(runtime_config)
+            from .inference_worker import RuntimeProxy
+            env.diffusion_planner_runtime = RuntimeProxy(runtime_connection, runtime_metadata)
             runtime_model = env.diffusion_planner_runtime.model
             if runtime_model.vehicle_model.kind != "koopman_k2":
                 raise ValueError(f"{checkpoint_path} does not contain a K2 execution model")
@@ -486,7 +466,8 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
         elif method == "apollo_em":
             env.apollo_em_runtime = apollo_runtime
         elif method == "transfuser_ar":
-            env.transfuser_ar_runtime = transfuser_runtime
+            from .inference_worker import RuntimeProxy
+            env.transfuser_ar_runtime = RuntimeProxy(runtime_connection, runtime_metadata)
 
         planner_runtime_config = env.config["Planner"]
         if method == "apollo_em":
@@ -496,6 +477,18 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
             planner_runtime_config["TransFuserAR"]["enabled"] = False
             planner_runtime_config["TrajectoryTracking"]["enabled"] = False
 
+        if method == "apollo_em":
+            original_plan = apollo_runtime.plan_batch
+            def timed_plan(*args, **kwargs):
+                start = time.perf_counter()
+                result = original_plan(*args, **kwargs)
+                apollo_runtime.last_latency_ms = (time.perf_counter() - start) * 1000
+                return result
+            apollo_runtime.plan_batch = timed_plan
+        call_wall_latency = []
+        timing = {key: [] for key in (
+            "diffusion_latency_ms", "jtp_latency_ms", "jtp_linearization_ms",
+            "jtp_qp_build_ms", "jtp_qp_setup_ms", "jtp_qp_solve_ms", "jtp_validation_ms")}
         original_act = env.action_type.act
         capture_plan = False
         episode_start_time = 0.0
@@ -508,18 +501,24 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
                 return original_act(action)
             origins = np.asarray([vehicle.position for vehicle in vehicles], dtype=np.float64)
             headings_at_plan = np.asarray([vehicle.heading for vehicle in vehicles], dtype=np.float64)
-            if method in ("trace_k2_fuel", "trace_k2_vt_cpfm", "transfuser_ar") and torch.cuda.is_available():
-                torch.cuda.synchronize()
             start = time.perf_counter()
             result = original_act(action)
-            if method in ("trace_k2_fuel", "trace_k2_vt_cpfm", "transfuser_ar") and torch.cuda.is_available():
-                torch.cuda.synchronize()
-            planning_latency.append((time.perf_counter() - start) * 1000.0)
+            call_wall_latency.append((time.perf_counter() - start) * 1000)
+            if is_trace:
+                output = env.latest_diffusion_output
+                planning_latency.append(float(output["planning_latency_ms"]))
+                for key in timing:
+                    timing[key].append(float(output[key]))
+            else:
+                runtime = env.apollo_em_runtime if method == "apollo_em" else env.transfuser_ar_runtime
+                planning_latency.append(float(runtime.last_latency_ms))
+                for key in timing:
+                    timing[key].append(0.0)
 
             source = [getattr(vehicle, "latest_control_source", None) for vehicle in vehicles]
             expected_prefix = {
-                "trace_k2_fuel": "Diffusion-Joint-Trajectory-Projection-Control",
-                "trace_k2_vt_cpfm": "Diffusion-Joint-Trajectory-Projection-Control",
+                "trace_k2_fuel": "Diffusion-Joint-Trajectory-Projection-Control" if jtp_enabled else "Diffusion-Nominal-Control",
+                "trace_k2_vt_cpfm": "Diffusion-Joint-Trajectory-Projection-Control" if jtp_enabled else "Diffusion-Nominal-Control",
                 "apollo_em": "Apollo-EM",
                 "transfuser_ar": "TransFuser-AR",
             }[method]
@@ -759,6 +758,8 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
                                     if target_points else np.empty((0, int(platoon_size), 2), dtype=np.float32)),
             "plan_time_s": np.asarray(plan_times, dtype=np.float32),
             "planning_latency_ms": np.asarray(planning_latency, dtype=np.float32),
+            "planning_call_wall_ms": np.asarray(call_wall_latency, dtype=np.float64),
+            **{key: np.asarray(values, dtype=np.float64) for key, values in timing.items()},
             "plan_sources": np.asarray(json.dumps(plan_sources, ensure_ascii=False)),
             "plan_diagnostics_json": np.asarray(plan_diagnostics_json),
             "jtp_status": np.asarray(jtp_statuses, dtype="U64"),
@@ -809,6 +810,10 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
             "max_abs_longitudinal_accel_mps2": max_abs_longitudinal_accel_mps2,
             "max_abs_lateral_accel_mps2": max_abs_lateral_accel_mps2,
             "planning_latency_ms": [float(value) for value in planning_latency],
+            "planning_call_wall_ms": call_wall_latency,
+            **timing,
+            "jtp_enabled": bool(is_trace and jtp_enabled),
+            "latency_definition": "planner_compute_excluding_ipc_features_and_execution",
             "planning_latency_p95_ms": (float(np.percentile(planning_latency, 95))
                                          if planning_latency else None),
             "planning_calls": len(planning_latency),
@@ -819,7 +824,7 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
                 status: int(jtp_statuses.count(status)) for status in sorted(set(jtp_statuses))
             },
             "jtp_constraints_satisfied_fraction": (float(np.mean(jtp_constraint_flags))
-                                                   if jtp_constraint_flags else None),
+                                                   if is_trace and jtp_enabled and jtp_constraint_flags else None),
             "warmup_steps": int(warmup_steps),
             "warmup_steps_completed": int(warmup_steps_completed),
             "warmup_duration_s": warmup_duration_s,
@@ -1122,7 +1127,9 @@ def _write_outputs(rows, *, output_dir, methods, scenarios, physical_cases,
         f"Primary physical case: `{primary_case}`.",
         f"Registered scenarios: {', '.join(scenarios)}.",
         f"Payload cases: {', '.join(physical_cases)}.",
+        f"TRACE JTP enabled: {manifest['jtp_enabled']}.",
         "",
+        "Latency measures pure planner compute, excluding IPC, feature construction and control execution; it is not directly comparable to the earlier full-call latency.",
         "## Overall results",
         "",
         "| Method | NGCR (%) | PGCT (s) | CER (%) | RDR (%) | CSVR (%) | Total fuel (L) | Per-truck FC (L/100 km) | P95 latency (ms) |",
@@ -1252,6 +1259,7 @@ def _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs):
         raise ValueError("trajectory_tracking.speed_preview_s must be nonnegative")
 
     if args.check_only:
+        print(f"[CHECK] TRACE JTP enabled: {args.jtp}", flush=True)
         check_cfg = dict(eval_cfg, episodes_per_scenario=episodes,
                          duration_s=duration_s, warmup_steps=warmup_steps)
         _run_check(
@@ -1268,42 +1276,40 @@ def _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs):
     if args.aggregate_only:
         rows = _load_rows(output_dir, methods, physical_cases, scenarios, seeds)
     else:
-        for case, scenario, seed, method in itertools.product(
-            physical_cases, scenarios, seeds, methods
-        ):
+        from .inference_worker import inference_group, run_episode
+        ctx = mp.get_context("spawn")
+        for method, case in itertools.product(methods, physical_cases):
             spec = method_specs[method]
-            episode_dir = output_dir / "episodes" / method / case / scenario
-            command = [
-                sys.executable, "-m", "evaluation.comparative_planning.runner",
-                "--_worker", "--method", method, "--scenario", scenario,
-                "--seed", str(seed), "--physical-case", case,
-                "--config", str(spec["config"]),
-                "--koopman-config", eval_cfg["koopman_config"],
-                "--jtp-config", eval_cfg["jtp_config"],
-                "--output-dir", str(episode_dir),
-                "--platoon-size", str(eval_cfg["platoon_size"]),
-                "--trajectory-tracking-json",
-                json.dumps(eval_cfg.get("trajectory_tracking", {}), separators=(",", ":")),
-                "--duration", str(args.duration if args.duration is not None else eval_cfg["duration_s"]),
-                "--warmup-steps", str(args.warmup_steps if args.warmup_steps is not None else eval_cfg["warmup_steps"]),
-                "--group-action", str(args.group_action if args.group_action is not None else eval_cfg["group_action"]),
-                "--fuel-density", str(eval_cfg["fuel_density_kg_per_l"]),
-            ]
-            if args.save_video:
-                command.append("--save-video")
-            if case == primary_case and seed == figure_seed:
-                command.append("--_save-scene")
-            if spec["checkpoint"] is not None:
-                command.extend(["--checkpoint", str(spec["checkpoint"])])
-            if bool(eval_cfg.get("copy_dlls", True)):
-                command.append("--copy-dlls")
-            print("[RUN]", " ".join(command), flush=True)
-            subprocess.run(command, cwd=str(ROOT), check=True)
+            group = (nullcontext((None, None)) if method == "apollo_em" else
+                     inference_group(method, str(spec["config"]), str(spec["checkpoint"]),
+                                     str(resolve_path(eval_cfg["jtp_config"])), args.jtp))
+            with group as (connection, metadata):
+                for scenario, seed in itertools.product(scenarios, seeds):
+                    print(f"[RUN] {method} {case} {scenario} seed={seed} jtp={args.jtp}", flush=True)
+                    run_episode(ctx, dict(
+                        method=method, scenario=scenario, seed=seed, physical_case_id=case,
+                        config_path=str(spec["config"]), checkpoint_path=spec["checkpoint"],
+                        koopman_config=eval_cfg["koopman_config"], jtp_config=eval_cfg["jtp_config"],
+                        output_dir=output_dir / "episodes" / method / case / scenario,
+                        platoon_size=int(eval_cfg["platoon_size"]), duration_s=duration_s,
+                        warmup_steps=warmup_steps,
+                        group_action=int(args.group_action if args.group_action is not None else eval_cfg["group_action"]),
+                        fuel_density_kg_per_l=float(eval_cfg["fuel_density_kg_per_l"]),
+                        copy_dlls=bool(eval_cfg.get("copy_dlls", True)),
+                        trajectory_tracking_config=tracking_cfg, save_video=args.save_video,
+                        save_scene=case == primary_case and seed == figure_seed, jtp_enabled=args.jtp,
+                    ), connection, metadata)
         rows = _load_rows(output_dir, methods, physical_cases, scenarios, seeds)
 
     _validate_paired_rows(rows, methods, physical_cases, scenarios, seeds)
+    if any(row.get("latency_definition") != "planner_compute_excluding_ipc_features_and_execution" for row in rows):
+        raise ValueError("Saved episodes use the old full-call latency format; rerun evaluation before generating pure-planner latency results")
+    if any(row["jtp_enabled"] != args.jtp for row in rows if row["method"].startswith("trace_")):
+        raise ValueError("Saved TRACE episodes have a different JTP setting; use the matching --jtp/--no-jtp option")
     manifest = {
         "evaluation": "comparative_platoon_motion_planning",
+        "jtp_enabled": args.jtp,
+        "latency_definition": "planner_compute_excluding_ipc_features_and_execution",
         "methods": {
             method: {
                 "label": method_specs[method]["label"],
@@ -1402,6 +1408,7 @@ def main(argv=None):
     parser.add_argument("--scenarios")
     parser.add_argument("--physical-cases")
     parser.add_argument("--episodes", type=int, help="Episodes per method / physical case / scenario")
+    parser.add_argument("--jtp", action=argparse.BooleanOptionalAction, default=True, help="Enable TRACE projection; --no-jtp executes nominal diffusion controls")
     parser.add_argument("--save-video", action="store_true", help="Save a native top-down platoon MP4 for every episode")
     parser.add_argument("--seed-start", type=int)
     parser.add_argument("--duration", type=float)
@@ -1412,20 +1419,6 @@ def main(argv=None):
     parser.add_argument("--output-dir")
     parser.add_argument("--check-only", action="store_true")
     parser.add_argument("--aggregate-only", action="store_true")
-    parser.add_argument("--_worker", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--_save-scene", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--method", choices=METHODS, help=argparse.SUPPRESS)
-    parser.add_argument("--scenario", choices=SCENARIOS, help=argparse.SUPPRESS)
-    parser.add_argument("--seed", type=int, help=argparse.SUPPRESS)
-    parser.add_argument("--physical-case", help=argparse.SUPPRESS)
-    parser.add_argument("--config", help=argparse.SUPPRESS)
-    parser.add_argument("--checkpoint", help=argparse.SUPPRESS)
-    parser.add_argument("--koopman-config", help=argparse.SUPPRESS)
-    parser.add_argument("--jtp-config", help=argparse.SUPPRESS)
-    parser.add_argument("--fuel-density", type=float, help=argparse.SUPPRESS)
-    parser.add_argument("--platoon-size", type=int, help=argparse.SUPPRESS)
-    parser.add_argument("--copy-dlls", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--trajectory-tracking-json", default="{}", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.save_video and args.aggregate_only:
         parser.error("--aggregate-only cannot be combined with --save-video; native video requires a new rollout")
@@ -1433,21 +1426,6 @@ def main(argv=None):
         from .video import check_video_dependencies
         check_video_dependencies()
     os.chdir(ROOT)
-
-    if args._worker:
-        _episode_worker(
-            method=args.method, scenario=args.scenario, seed=args.seed,
-            physical_case_id=args.physical_case, config_path=args.config,
-            checkpoint_path=args.checkpoint, koopman_config=args.koopman_config,
-            jtp_config=args.jtp_config, output_dir=args.output_dir,
-            platoon_size=args.platoon_size, duration_s=args.duration,
-            warmup_steps=args.warmup_steps, group_action=args.group_action,
-            fuel_density_kg_per_l=args.fuel_density, copy_dlls=args.copy_dlls,
-            trajectory_tracking_config=json.loads(args.trajectory_tracking_json),
-            save_video=args.save_video,
-            save_scene=args._save_scene,
-        )
-        return 0
 
     _, eval_cfg = load_evaluation_config(args.eval_config)
     checkpoint_overrides = {
