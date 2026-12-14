@@ -38,7 +38,7 @@ def render_case(output, result, details, road_arrays):
     fig,axs=plt.subplots(3,4,figsize=(15,9),layout='constrained')
     for i,d in enumerate(details):
         p,dp,qp=d['plan'],d['dp'],d['qp'];c=colors[i];t=p['time_s']
-        a=axs[i,0];a.plot(dp['time_s'],dp['s_m'],'--',color='0.4',label='DP');a.plot(qp['time_s'],qp['s_m'],color=c,label='QP/final');a.plot(t,d['st_upper'],':',color='red',label='ST upper')
+        a=axs[i,0];a.plot(dp['time_s'],dp['s_m'],'--',color='0.4',label='DP');a.plot(qp['time_s'],qp['s_m'],color=c,label='QP');a.plot(t,p['path_u'],color=c,lw=2,label='Final');a.plot(t,d['st_upper'],':',color='red',label='ST corridor');a.plot(t,d['st_lower'],':',color='red')
         for b in dp['st_boundaries']:
             a.fill_between(b['time_s'],b['lower_s'],b['upper_s'],color='red',alpha=.13)
         a.set(ylabel=f'Truck {i+1}: s (m)',xlabel='Time (s)');a.legend(fontsize=7)

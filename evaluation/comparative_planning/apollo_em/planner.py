@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import numpy as np
 
-from .geometry import cumulative_distance
+from .geometry import lane_positions, project_points
+from .obstacle import st_corridor
 from .path_dp import ApolloDpPathPlanner
 from .speed_dp import ApolloDpSpeedPlanner
 from .speed_qp import ApolloSplineQpSpeedPlanner
@@ -17,12 +18,13 @@ class ApolloEMPlanner:
         self.horizon_s = float(config.get("planning_horizon_s", 4.0))
         self.output_dt_s = float(config.get("output_dt_s", 0.1))
         self.path_planner = ApolloDpPathPlanner(config.get("path", {}))
-        self.speed_dp = ApolloDpSpeedPlanner(config.get("speed_dp", {}))
+        self.pid = {"min_gap_m":5., "time_gap_s":0.1, "kp":0.6, "ki":0.05, "kd":0.8, **config.get("platoon_pid", {})}
+        self.speed_dp = ApolloDpSpeedPlanner({**config.get("speed_dp", {}), "planned_predecessor_gap_m":self.pid["min_gap_m"]})
         self.speed_qp = ApolloSplineQpSpeedPlanner(config.get("speed_qp", {}))
         if self.horizon_s <= 0 or self.output_dt_s <= 0:
             raise ValueError("Apollo EM horizon and output dt must be positive")
 
-    def plan(self, *, env, ego, lane, target_lane_index, obstacles) -> dict:
+    def plan(self, *, env, ego, lane, target_lane_index, obstacles, lead=None) -> dict:
         path = self.path_planner.plan(
             env=env,
             ego=ego,
@@ -48,54 +50,83 @@ class ApolloEMPlanner:
             boundaries=dp_speed["st_boundaries"],
         )
 
-        time_grid = np.arange(
-            self.output_dt_s,
-            self.horizon_s + 0.5 * self.output_dt_s,
-            self.output_dt_s,
-            dtype=np.float64,
-        )
-        if time_grid.size != int(round(self.horizon_s / self.output_dt_s)):
-            raise RuntimeError("Apollo EM output grid must be an integer number of samples")
-        relative_s = np.interp(time_grid, qp_speed["time_s"], qp_speed["s_m"])
-        speed = np.interp(time_grid, qp_speed["time_s"], qp_speed["speed_mps"])
-        accel = np.interp(time_grid, qp_speed["time_s"], qp_speed["accel_mps2"])
-        path_s = np.interp(relative_s, path["path_u"], path["path_s"])
-        path_l = np.interp(relative_s, path["path_u"], path["path_l"])
-        path_dl = np.interp(relative_s, path["path_u"], path["path_dl"])
-        path_heading = np.interp(
-            relative_s, path["path_u"], np.unwrap(np.asarray(path["heading"], dtype=np.float64))
-        )
-        path_heading = np.arctan2(np.sin(path_heading), np.cos(path_heading))
-        xy = np.stack([
-            np.asarray(lane.position(float(s), float(l)), dtype=np.float64).reshape(2)
-            for s, l in zip(path_s, path_l)
-        ], axis=0)
-        # Recompute heading from the DP path reference; this is preferable to
-        # finite-differencing the resampled XY points at very low speed.
-        heading = path_heading.astype(np.float64, copy=True)
-        if not np.isfinite(xy).all() or not np.isfinite(speed).all():
-            raise RuntimeError("Apollo EM planner produced non-finite trajectory values")
+        time_grid = qp_speed['time_s']
+        relative_s = qp_speed['s_m'].copy()
+        speed = qp_speed['speed_mps'].copy()
+        accel = qp_speed['accel_mps2'].copy()
+        pid_steps = 0
+        min_gap = None
+        if lead is not None:
+            relative_s, speed, accel, pid_steps, min_gap = self._coordinate_speed(
+                ego, lane, path, qp_speed, lead)
+        lo,hi = st_corridor(dp_speed['st_boundaries'],time_grid,dp_speed['time_s'],dp_speed['s_m'],path['path_length_m'])
+        if np.max(np.maximum(lo-relative_s,relative_s-hi)) > 0.05:
+            raise RuntimeError('Apollo final speed violates the DP-selected ST corridor')
+        relative_s,speed,accel,time_grid = relative_s[1:],speed[1:],accel[1:],time_grid[1:]
+        path_s = np.interp(relative_s,path['path_u'],path['path_s'])
+        path_l = np.interp(relative_s,path['path_u'],path['path_l'])
+        heading = np.interp(relative_s,path['path_u'],np.unwrap(path['heading']))
+        heading = np.arctan2(np.sin(heading),np.cos(heading))
         return {
-            "time_s": time_grid,
-            "xy": xy,
-            "heading": heading,
-            "speed_mps": np.maximum(speed, 0.0),
-            "accel_mps2": accel,
-            "path_s": path_s,
-            "path_l": path_l,
-            "path_u": relative_s,
-            "source": "Apollo-EM-DP-Path-DP-ST-QP-Spline-ST",
-            "diagnostics": {
-                "path_dp": path["dp_path_cost"],
-                "path_layers": path["sample_layers"],
-                "path_nodes": path["sample_nodes"],
-                "speed_dp_status": dp_speed["dp_status"],
-                "speed_dp_fallback": bool(dp_speed["dp_fallback"]),
-                "speed_dp_cost": dp_speed["dp_cost"],
-                "speed_qp_solved": bool(qp_speed["qp_solved"]),
-                "speed_qp_solver": qp_speed["qp_solver"],
-                "speed_qp_fallback": qp_speed["qp_fallback"],
-                "target_lane_change": bool(path["is_change_lane"]),
-                "path_length_m": float(path["path_length_m"]),
+            'time_s':time_grid, 'xy':lane_positions(lane,path_s,path_l), 'heading':heading,
+            'speed_mps':speed, 'accel_mps2':accel, 'path_s':path_s, 'path_l':path_l, 'path_u':relative_s,
+            'source':'Apollo-EM-DP-Path-DP-ST-QP-Spline-ST',
+            'diagnostics':{
+                'path_dp':path['dp_path_cost'], 'path_layers':path['sample_layers'], 'path_nodes':path['sample_nodes'],
+                'speed_dp_status':dp_speed['dp_status'], 'speed_dp_cost':dp_speed['dp_cost'],
+                'speed_dp_reachable_nodes':dp_speed['reachable_nodes'],
+                'speed_qp_solved':qp_speed['qp_solved'], 'speed_qp_solver':qp_speed['qp_solver'],
+                'target_lane_change':path['is_change_lane'], 'path_length_m':path['path_length_m'],
+                'pid_limited_steps':pid_steps, 'pid_min_gap_m':min_gap,
+                'pid_accel_upper_mps2':float(accel[0]) if lead is not None else None,
             },
         }
+
+    def _coordinate_speed(self, ego, lane, path, qp, lead):
+        """Lead-first PID on net bumper gap, capped by Apollo's nominal acceleration.
+
+        Reintegrate longitudinal distance and resample the unchanged DP path.
+        The derivative term is relative speed; the integral is per horizon.
+        """
+        cfg = self.pid
+        times=qp['time_s']; nominal_v=qp['speed_mps']; nominal_s=qp['s_m']
+        lead_sl=project_points(lane,lead['xy'])
+        lead_u=np.interp(lead_sl[:,0],path['path_s'],path['path_u'])
+        lead_u += np.minimum(lead_sl[:,0]-path['path_s'][0],0.)+np.maximum(lead_sl[:,0]-path['path_s'][-1],0.)
+        lead_ref_l=np.interp(lead_sl[:,0],path['path_s'],path['path_l'])
+        overlap=np.abs(lead_sl[:,1]-lead_ref_l)<=(float(ego.WIDTH)+lead['width'])/2+0.4
+        half_lengths=(float(ego.LENGTH)+lead['length'])/2
+        s=np.zeros_like(times); v=np.zeros_like(times); a=np.zeros_like(times)
+        v[0]=nominal_v[0]; a[0]=qp['accel_mps2'][0]; integral=0.; limited=0; gaps=[]
+        amin=self.speed_qp.config['min_deceleration_mps2']
+        for k,dt in enumerate(np.diff(times)):
+            nominal_a=(nominal_v[k+1]-nominal_v[k])/dt
+            command=nominal_a
+            gap=lead_u[k]-s[k]-half_lengths
+            # Apply only for a predecessor ahead on the relevant path. The ST
+            # optimizer separately handles other lateral/longitudinal conflicts.
+            if overlap[k] and lead_u[k]>=s[k]:
+                gaps.append(float(gap))
+                error=gap-(cfg['min_gap_m']+cfg['time_gap_s']*v[k])
+                relative_v=lead['speed'][k]-v[k]-cfg['time_gap_s']*a[k]
+                feedforward=(lead['speed'][k+1]-lead['speed'][k])/dt
+                candidate_integral=integral+error*dt
+                pid=feedforward+cfg['kp']*error+cfg['ki']*candidate_integral+cfg['kd']*relative_v
+                command=min(nominal_a,pid)
+                if amin < pid < nominal_a:
+                    integral=candidate_integral
+            else:
+                integral=0.
+            # Respect physical deceleration and nonnegative speed.
+            command=max(amin,-v[k]/dt,command)
+            v[k+1]=v[k]+command*dt
+            # Preserve exact nominal spline displacement whenever no limiting
+            # occurs; integrate the speed correction with trapezoidal rule.
+            s[k+1]=s[k]+max(0.,nominal_s[k+1]-nominal_s[k]+0.5*dt*(v[k]-nominal_v[k]+v[k+1]-nominal_v[k+1]))
+            a[k+1]=command
+            limited+=int(command<nominal_a-1e-7)
+        gaps.extend((lead_u[-1:]-s[-1:]-half_lengths)[overlap[-1:] & (lead_u[-1:]>=s[-1:])].tolist())
+        min_gap=min(gaps) if gaps else None
+        if min_gap is not None and min_gap<cfg["min_gap_m"]-0.05:
+            raise RuntimeError(f"Apollo PID minimum following gap violated: {min_gap:.3f} m")
+        return s,v,a,limited,min_gap

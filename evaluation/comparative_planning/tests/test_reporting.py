@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import numpy as np
+from PIL import Image
 
 from evaluation.comparative_planning.metrics import summarize_comparison
 from evaluation.comparative_planning.reporting import generate_paper_outputs
@@ -27,30 +27,9 @@ class ComparativeReportingTests(unittest.TestCase):
                         for method_index, method in enumerate(METHODS):
                             episode_dir = root / "episodes" / method / case / scenario
                             episode_dir.mkdir(parents=True, exist_ok=True)
-                            npz_path = episode_dir / f"seed_{seed:03d}.npz"
-                            road_meta = [{
-                                "center_key": "road_lane_0_center",
-                                "left_key": "road_lane_0_left",
-                                "right_key": "road_lane_0_right",
-                            }]
-                            xy = np.stack([np.linspace(0, 50, 40), np.zeros(40)], axis=-1).astype(np.float32)
-                            positions = np.zeros((3, 3, 2), dtype=np.float32)
-                            positions[:, :, 0] = np.arange(3)[:, None] * 5.0
-                            positions[:, :, 1] = np.arange(3)[None, :] * 4.0
-                            planned = np.tile(xy[None, None], (1, 3, 1, 1))
-                            targets = np.asarray([[[50, 0], [50, 4], [50, 8]]], dtype=np.float32)
-                            np.savez_compressed(
-                                npz_path,
-                                road_lane_meta=np.asarray(json.dumps(road_meta)),
-                                road_lane_0_center=np.asarray([[0, 0], [50, 0]], dtype=np.float32),
-                                road_lane_0_left=np.asarray([[0, 2], [50, 2]], dtype=np.float32),
-                                road_lane_0_right=np.asarray([[0, -2], [50, -2]], dtype=np.float32),
-                                background_positions=np.zeros((3, 2, 2), dtype=np.float32),
-                                position_m=positions,
-                                planned_xy_world=planned,
-                                target_points_world=targets,
-                            )
                             row = {
+                                "scene_image_path": str(episode_dir / f"seed_{seed:03d}.png"),
+                                "evaluation_duration_s": 3.0 + seed,
                                 "method": method, "scenario": scenario, "seed": seed,
                                 "physical_case": case,
                                 "payload_kg": 0.0 if case.startswith("L0") else 4000.0,
@@ -62,7 +41,6 @@ class ComparativeReportingTests(unittest.TestCase):
                                 "per_truck_fc_l_per_100km": 30.0 + method_index,
                                 "planning_latency_ms": [5.0 + method_index, 6.0 + method_index],
                                 "initial_state_signature": f"{case}-{scenario}-{seed}",
-                                "episode_npz": str(npz_path.resolve()),
                                 "min_clearance_m": 4.0 - 0.1 * method_index,
                                 "min_platoon_spacing_m": 9.5,
                                 "mean_speed_mps": 18.0 + method_index,
@@ -72,6 +50,7 @@ class ComparativeReportingTests(unittest.TestCase):
                                 "max_abs_lateral_accel_mps2": 1.5 + 0.1 * method_index,
                             }
                             rows.append(row)
+                            Image.new("RGB", (1280, 300), "white").save(row["scene_image_path"])
                             (episode_dir / f"seed_{seed:03d}.json").write_text(
                                 json.dumps(row), encoding="utf-8"
                             )
@@ -106,7 +85,8 @@ class ComparativeReportingTests(unittest.TestCase):
 
             expected = [
                 paper_dir / "planning_comparison_table.tex",
-                paper_dir / "figures" / "planning_comparison.pdf",
+                paper_dir / "figures" / "planning_comparison_trace.pdf",
+                paper_dir / "figures" / "planning_comparison_baselines.pdf",
                 paper_dir / "figures" / "fuel_economy_distribution.pdf",
                 paper_dir / "figures" / "chassis_stability_distribution.pdf",
                 paper_dir / "figures" / "safety_distribution.pdf",

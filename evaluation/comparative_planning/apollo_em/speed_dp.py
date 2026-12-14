@@ -6,11 +6,9 @@ DpStCost.  ST boundaries are generated directly from AllMerge vehicle states.
 """
 from __future__ import annotations
 
-import math
-
 import numpy as np
 
-from .obstacle import build_st_boundaries, st_bounds_at
+from .obstacle import build_st_boundaries, st_intervals_at, st_corridor
 
 
 class ApolloDpSpeedPlanner:
@@ -21,13 +19,11 @@ class ApolloDpSpeedPlanner:
         "max_speed_mps": 33.0,
         "max_acceleration_mps2": 3.0,
         "max_deceleration_mps2": -4.0,
-        "speed_weight": 0.0,
         "accel_weight": 10.0,
         "jerk_weight": 10.0,
         "obstacle_weight": 1.0,
         "default_obstacle_cost": 1.0e3,
         "default_speed_cost": 1.0e3,
-        "exceed_speed_penalty": 10.0,
         "low_speed_penalty": 10.0,
         "accel_penalty": 1.0,
         "decel_penalty": 1.0,
@@ -36,6 +32,7 @@ class ApolloDpSpeedPlanner:
         "obstacle_follow_time_s": 3.0,
         "obstacle_follow_buffer_m": 20.0,
         "st_boundary_buffer_m": 2.0,
+        "planned_predecessor_gap_m": 5.0,
     }
 
     def __init__(self, config: dict | None = None):
@@ -43,200 +40,108 @@ class ApolloDpSpeedPlanner:
         if config:
             self.config.update(config)
 
-    def _accel_cost(self, accel: float, dt: float) -> float:
-        cfg = self.config
-        accel_sq = float(accel) ** 2
-        if accel > 0.0:
-            cost = float(cfg["accel_penalty"]) * accel_sq
-        else:
-            cost = float(cfg["decel_penalty"]) * accel_sq
-        max_acc = float(cfg["max_acceleration_mps2"])
-        max_dec = float(cfg["max_deceleration_mps2"])
-        cost += accel_sq * float(cfg["decel_penalty"]) ** 2 / (
-            1.0 + math.exp(float(np.clip(accel - max_dec, -40.0, 40.0)))
-        )
-        cost += accel_sq * float(cfg["accel_penalty"]) ** 2 / (
-            1.0 + math.exp(float(np.clip(-(accel - max_acc), -40.0, 40.0)))
-        )
-        return cost * dt * float(cfg["accel_weight"])
-
-    def _jerk_cost(self, jerk: float, dt: float) -> float:
-        coeff = float(
-            self.config["positive_jerk_coeff"] if jerk > 0.0
-            else self.config["negative_jerk_coeff"]
-        )
-        return coeff * float(jerk) ** 2 * dt * float(self.config["jerk_weight"])
-
-    def _speed_cost(self, speed: float, speed_limit: float, dt: float) -> float:
-        speed_limit = max(float(speed_limit), 0.1)
-        det_speed = (float(speed) - speed_limit) / speed_limit
-        if det_speed > 0.0:
-            return (
-                float(self.config["exceed_speed_penalty"])
-                * float(self.config["default_speed_cost"])
-                * abs(float(speed) ** 2) * dt
-            )
-        if det_speed < 0.0:
-            return (
-                float(self.config["low_speed_penalty"])
-                * float(self.config["default_speed_cost"])
-                * -det_speed * dt
-            )
-        return 0.0
-
-    def _obstacle_cost(self, s: float, speed: float, t: float, boundaries, path_length: float, dt: float) -> float:
-        lower, upper = st_bounds_at(boundaries, t, path_length)
-        if s < lower - 1e-6 or s > upper + 1e-6:
-            return float("inf")
-        # Apollo's DP ST cost penalizes states that approach an obstacle from
-        # behind and states that pass too close after its boundary.
-        follow_len = max(0.0, speed) * float(self.config["obstacle_follow_time_s"])
-        cost = 0.0
-        if s + follow_len >= upper:
-            cost += float(self.config["obstacle_weight"]) * float(self.config["default_obstacle_cost"]) * (
-                s + follow_len - upper
-            ) ** 2
-        return cost * dt
-
     def plan(self, *, env, ego, lane, path: dict, obstacles) -> dict:
         cfg = self.config
         horizon = float(cfg["total_time_s"])
         n_t = max(3, int(cfg["matrix_dimension_t"]))
-        n_s = max(20, int(cfg["matrix_dimension_s"]))
         times = np.linspace(0.0, horizon, n_t, dtype=np.float64)
         dt = float(times[1] - times[0])
         path_s = np.asarray(path["path_s"], dtype=np.float64)
         path_l = np.asarray(path["path_l"], dtype=np.float64)
         path_u = np.asarray(path["path_u"], dtype=np.float64)
-        s0 = float(path_s[0])
         path_length = float(path_u[-1])
         initial_speed = max(0.0, float(getattr(ego, "speed", 0.0)))
         initial_accel = float(np.asarray(getattr(ego, "measured_acceleration", [0.0, 0.0]))[0])
         s_max = min(path_length, max(initial_speed * horizon + 0.5 * float(cfg["max_acceleration_mps2"]) * horizon**2, 10.0))
-        s_max = max(min(s_max, path_length), min(path_length, max(10.0, initial_speed * horizon * 0.55)))
-        s_grid = np.linspace(0.0, s_max, n_s, dtype=np.float64)
-        ds = float(s_grid[1] - s_grid[0])
+        # Align the lattice to a coasting first step, with fine enough spacing
+        # to represent the permitted acceleration range.
+        grid_step = min(0.125, s_max / max(20, int(cfg["matrix_dimension_s"])-1))
+        ds = initial_speed*dt/max(1,round(initial_speed*dt/grid_step)) if initial_speed>0.1 else 0.125
+        s_grid = np.arange(int(np.floor(s_max/ds))+1,dtype=float)*ds
+        n_s = len(s_grid)
         boundaries = build_st_boundaries(
             lane=lane,
             path_s=path_s,
             path_l=path_l,
             path_u=path_u,
-            s0=s0,
             ego_length=float(getattr(ego, "LENGTH", 12.0)),
             ego_width=float(getattr(ego, "WIDTH", 2.5)),
             obstacles=list(obstacles),
-            times=np.linspace(0.0, horizon, max(2, int(round(horizon / 0.25)) + 1)),
+            times=np.unique(np.round(np.r_[np.linspace(0., horizon, int(round(horizon/0.1))+1), times],10)),
             buffer_m=float(cfg["st_boundary_buffer_m"]),
+            predecessor_gap_m=float(cfg["planned_predecessor_gap_m"]),
         )
 
-        costs = np.full((n_t, n_s), np.inf, dtype=np.float64)
-        predecessor = np.full((n_t, n_s), -1, dtype=np.int32)
-        costs[0, 0] = 0.0
-        max_acc = float(cfg["max_acceleration_mps2"])
-        min_acc = float(cfg["max_deceleration_mps2"])
-        max_speed = float(cfg["max_speed_mps"])
-
-        for ti in range(1, n_t):
-            t = float(times[ti])
-            for ri, s_curr in enumerate(s_grid):
-                obs_cost = self._obstacle_cost(float(s_curr), initial_speed, t, boundaries, path_length, dt)
-                if not np.isfinite(obs_cost):
+        costs = np.full((n_t,n_s),np.inf)
+        velocity = np.zeros((n_t,n_s)); acceleration = np.zeros((n_t,n_s))
+        predecessor = np.full((n_t,n_s),-1,dtype=int)
+        costs[0,0]=0.; velocity[0,0]=initial_speed; acceleration[0,0]=initial_accel
+        max_acc,min_acc,max_speed = (float(cfg[k]) for k in ('max_acceleration_mps2','max_deceleration_mps2','max_speed_mps'))
+        counts=[1]
+        for ti in range(1,n_t):
+            # Enumerate only dynamically reachable successors of finite-cost
+            # predecessors. This is the same lattice transition search, without
+            # evaluating a dense N_s x N_s matrix of impossible transitions.
+            active = np.flatnonzero(np.isfinite(costs[ti-1]))
+            v0 = velocity[ti-1,active]
+            s0_grid = s_grid[active]
+            vmin = np.maximum(0.,v0+min_acc*dt)
+            vmax = np.minimum(max_speed,v0+max_acc*dt)
+            first = np.maximum(active,np.ceil((s0_grid+0.5*(v0+vmin)*dt)/ds-1e-9).astype(int))
+            last = np.minimum(n_s-1,np.floor((s0_grid+0.5*(v0+vmax)*dt)/ds+1e-9).astype(int))
+            offsets = np.arange(max(0,int(np.max(last-first+1))))
+            candidate_rows = first[:,None]+offsets
+            mask = candidate_rows<=last[:,None]
+            rp = np.broadcast_to(active[:,None],candidate_rows.shape)[mask]
+            ri = candidate_rows[mask]
+            prev_s,next_s = s_grid[rp],s_grid[ri]
+            prev_v = velocity[ti-1,rp]
+            v = 2*(next_s-prev_s)/dt-prev_v
+            a = (v-prev_v)/dt
+            jerk = (a-acceleration[ti-1,rp])/dt
+            valid = (v>=-1e-8)&(v<=max_speed+1e-8)&(a>=min_acc-1e-8)&(a<=max_acc+1e-8)
+            t0,t1=times[ti-1:ti+1]
+            # A transition must stay on one side of each contiguous ST band.
+            # Check both the linear DP chord and kinematic constant-accel edge
+            # at every occupancy knot and both overlap endpoints.
+            for band in boundaries:
+                bt=band['time_s']; begin=max(t0,bt[0]); end=min(t1,bt[-1])
+                if begin>end+1e-8:
                     continue
-                # Restrict predecessor candidates by the reachable speed range.
-                max_delta_s = max_speed * dt * 1.20
-                r_min = max(0, int(math.floor((s_curr - max_delta_s) / ds)))
-                r_max = min(n_s - 1, ri)
-                best_cost = np.inf
-                best_prev = -1
-                for rp in range(r_min, r_max + 1):
-                    prev_cost = costs[ti - 1, rp]
-                    if not np.isfinite(prev_cost):
-                        continue
-                    s_prev = float(s_grid[rp])
-                    speed = (float(s_curr) - s_prev) / dt
-                    if speed < -1e-8 or speed > max_speed * 1.2:
-                        continue
-                    if ti == 1:
-                        accel = (speed - initial_speed) / dt
-                        if accel < min_acc or accel > max_acc:
-                            continue
-                        jerk = (accel - initial_accel) / dt
-                    else:
-                        rpp = int(predecessor[ti - 1, rp])
-                        if rpp < 0:
-                            continue
-                        s_prevprev = float(s_grid[rpp])
-                        accel = (float(s_curr) - 2.0 * s_prev + s_prevprev) / (dt * dt)
-                        if accel < min_acc or accel > max_acc:
-                            continue
-                        if ti == 2:
-                            speed_prev = (s_prev - s_prevprev) / dt
-                            accel_prev = (speed_prev - initial_speed) / dt
-                            jerk = (accel - accel_prev) / dt
-                        else:
-                            rppp = int(predecessor[ti - 2, rpp])
-                            if rppp < 0:
-                                continue
-                            s_prevprevprev = float(s_grid[rppp])
-                            jerk = (
-                                float(s_curr) - 3.0 * s_prev + 3.0 * s_prevprev - s_prevprevprev
-                            ) / (dt**3)
-                    edge_cost = (
-                        self._speed_cost(speed, max_speed, dt)
-                        + self._accel_cost(accel, dt)
-                        + self._jerk_cost(jerk, dt)
-                        + obs_cost
-                    )
-                    candidate = float(prev_cost) + float(edge_cost)
-                    if candidate < best_cost:
-                        best_cost = candidate
-                        best_prev = rp
-                if best_prev >= 0:
-                    costs[ti, ri] = best_cost
-                    predecessor[ti, ri] = best_prev
-
-        valid_final = np.flatnonzero(np.isfinite(costs[-1]))
-        selected_t = n_t - 1
-        if valid_final.size == 0:
-            # Apollo's optimizer has explicit fallback paths.  For this minimal
-            # port, use a bounded emergency-deceleration profile if the coarse
-            # DP lattice cannot connect to the final time column.
-            t_out = np.arange(0.0, horizon + 1e-9, 0.1)
-            a = min(0.0, min_acc)
-            v_out = np.maximum(0.0, initial_speed + a * t_out)
-            s_out = initial_speed * t_out + 0.5 * a * t_out**2
-            s_out = np.maximum.accumulate(np.clip(s_out, 0.0, path_length))
-            return {
-                "time_s": t_out,
-                "s_m": s_out,
-                "speed_mps": v_out,
-                "accel_mps2": np.gradient(v_out, t_out) if len(t_out) > 1 else np.zeros_like(v_out),
-                "st_boundaries": boundaries,
-                "dp_cost": None,
-                "dp_fallback": True,
-                "dp_status": "no_feasible_terminal_node_emergency_deceleration",
-            }
-
-        best_row = int(valid_final[np.argmin(costs[-1, valid_final])])
-        rows = [best_row]
-        for ti in range(selected_t, 0, -1):
-            best_row = int(predecessor[ti, best_row])
-            if best_row < 0:
-                break
-            rows.append(best_row)
-        rows.reverse()
-        if len(rows) != n_t:
-            raise RuntimeError("Apollo DP ST predecessor chain is incomplete")
-        coarse_s = s_grid[np.asarray(rows, dtype=np.int64)]
-        coarse_speed = np.gradient(coarse_s, times, edge_order=1)
-        coarse_accel = np.gradient(coarse_speed, times, edge_order=1)
-        return {
-            "time_s": times,
-            "s_m": coarse_s,
-            "speed_mps": np.maximum(coarse_speed, 0.0),
-            "accel_mps2": coarse_accel,
-            "st_boundaries": boundaries,
-            "dp_cost": float(costs[-1, rows[-1]]),
-            "dp_fallback": False,
-            "dp_status": "solved",
-        }
+                ts=np.unique(np.round(np.r_[begin,end,bt[(bt>begin)&(bt<end)]],10))
+                h=ts[:,None]-t0
+                pos=prev_s+prev_v*h+0.5*a*h*h
+                chord=prev_s+(next_s-prev_s)*h/dt
+                lo=np.interp(ts,bt,band['lower_s'])[:,None]
+                hi=np.interp(ts,bt,band['upper_s'])[:,None]
+                valid &= np.all((pos<=lo+1e-8)&(chord<=lo+1e-8),axis=0)|np.all((pos>=hi-1e-8)&(chord>=hi-1e-8),axis=0)
+            obs_cost=np.zeros_like(a)
+            for lo,hi,source in st_intervals_at(boundaries,t1):
+                if source != 'controlled':
+                    gap=np.where(next_s<=lo,np.maximum(v,0)*cfg['obstacle_follow_time_s']-(lo-next_s),cfg['obstacle_follow_buffer_m']-(next_s-hi))
+                    obs_cost += cfg['obstacle_weight']*cfg['default_obstacle_cost']*np.maximum(gap,0)**2*dt
+            accel_sq=a*a
+            accel_cost=(np.where(a>0,cfg['accel_penalty'],cfg['decel_penalty'])*accel_sq + accel_sq*cfg['decel_penalty']**2/(1+np.exp(np.clip(a-min_acc,-40,40))) + accel_sq*cfg['accel_penalty']**2/(1+np.exp(np.clip(max_acc-a,-40,40))))*dt*cfg['accel_weight']
+            jerk_cost=np.where(jerk>0,cfg['positive_jerk_coeff'],cfg['negative_jerk_coeff'])*jerk**2*dt*cfg['jerk_weight']
+            speed_cost=cfg['low_speed_penalty']*cfg['default_speed_cost']*np.maximum(0,1-v/max_speed)*dt
+            total=costs[ti-1,rp]+obs_cost+accel_cost+jerk_cost+speed_cost
+            # For each successor retain the least-cost predecessor. Lexsort's
+            # last key is primary; ties retain the lower predecessor index.
+            candidates=np.flatnonzero(valid)
+            ranked=candidates[np.lexsort((rp[candidates],total[candidates],ri[candidates]))]
+            _,first_rank=np.unique(ri[ranked],return_index=True)
+            best=ranked[first_rank]; cols=ri[best]
+            costs[ti,cols]=total[best]; predecessor[ti,cols]=rp[best]
+            velocity[ti,cols]=v[best]; acceleration[ti,cols]=a[best]
+            counts.append(int(len(cols)))
+            if not len(cols):
+                raise RuntimeError(f'Apollo DP ST infeasible at t={t1:.2f}s; reachable nodes={counts}')
+        row=int(np.argmin(costs[-1])); rows=[row]
+        for ti in range(n_t-1,0,-1):
+            row=int(predecessor[ti,row]); rows.append(row)
+        rows=np.asarray(rows[::-1]); coarse_s=s_grid[rows]
+        # Ensure the DP-selected convex corridor is consistent before QP.
+        st_corridor(boundaries,np.unique(np.r_[times,*[b['time_s'] for b in boundaries]]),times,coarse_s,path_length)
+        return dict(time_s=times,s_m=coarse_s,speed_mps=velocity[np.arange(n_t),rows],
+                    accel_mps2=acceleration[np.arange(n_t),rows],st_boundaries=boundaries,
+                    dp_cost=float(costs[-1,rows[-1]]),dp_status='solved',reachable_nodes=counts)

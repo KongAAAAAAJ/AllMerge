@@ -2,7 +2,7 @@ import unittest
 
 import numpy as np
 
-from evaluation.comparative_planning.runner import _footprint_on_drivable_road, _target_points_world
+from evaluation.comparative_planning.runner import _footprint_on_drivable_road, _target_points_world, _seeded_one_shot
 
 
 class StraightLane:
@@ -31,6 +31,8 @@ class Environment:
 class Vehicle:
     position = np.asarray([50.0, 0.0])
     heading = 0.0
+    LENGTH = 8.0
+    WIDTH = 2.6
 
 
 class ComparativeGeometryTests(unittest.TestCase):
@@ -41,15 +43,27 @@ class ComparativeGeometryTests(unittest.TestCase):
         world = _target_points_world(features, origins, headings)
         np.testing.assert_allclose(world, [[10.0, 25.0], [0.0, 3.0]], atol=1e-7)
 
-    def test_road_departure_uses_jtp_truck_footprint_circles(self):
-        config = {"geometry": {"footprint": {
-            "circle_offsets_m": [-3.0, -1.5, 0.0, 1.5, 3.0],
-            "circle_radius_m": 1.45,
-        }}}
+    def test_road_departure_uses_configured_rectangular_footprint(self):
         vehicle = Vehicle()
-        self.assertTrue(_footprint_on_drivable_road(Environment(), vehicle, config))
-        vehicle.position = np.asarray([50.0, 0.7])
-        self.assertFalse(_footprint_on_drivable_road(Environment(), vehicle, config))
+        self.assertTrue(_footprint_on_drivable_road(Environment(), vehicle))
+        vehicle.position = np.asarray([50.0, 0.69])
+        self.assertTrue(_footprint_on_drivable_road(Environment(), vehicle))
+        vehicle.position = np.asarray([50.0, 0.71])
+        self.assertFalse(_footprint_on_drivable_road(Environment(), vehicle))
+        vehicle.position = np.asarray([3.9, 0.0])
+        self.assertFalse(_footprint_on_drivable_road(Environment(), vehicle))
+
+    def test_compare_sets_truck_dimensions_and_collision_diagonal_before_attachment(self):
+        class Scene:
+            def _create_controlled_platoon(self):
+                self.controlled_vehicles = [Vehicle() for _ in range(3)]
+                for vehicle in self.controlled_vehicles:
+                    vehicle.LENGTH, vehicle.WIDTH, vehicle.diagonal = 5.0, 2.0, np.hypot(5.0, 2.0)
+        env = _seeded_one_shot(Scene, 0)()
+        env._create_controlled_platoon()
+        for vehicle in env.controlled_vehicles:
+            self.assertEqual((vehicle.LENGTH, vehicle.WIDTH, vehicle.WHEELBASE), (8.0, 2.6, 5.5))
+            self.assertAlmostEqual(vehicle.diagonal, np.hypot(8.0, 2.6))
 
 
 if __name__ == "__main__":

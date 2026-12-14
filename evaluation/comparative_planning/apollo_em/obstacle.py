@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .geometry import project_to_lane
+from .geometry import project_points
 
 
 @dataclass(frozen=True)
@@ -21,9 +21,23 @@ class ObstacleState:
     width: float
     source: str = "background"
 
-    def position_at(self, time_s: float) -> np.ndarray:
-        return self.position + self.velocity * float(time_s)
+    trajectory_time: np.ndarray | None = None
+    trajectory_xy: np.ndarray | None = None
+    trajectory_heading: np.ndarray | None = None
 
+    def positions_at(self, times):
+        times = np.asarray(times, dtype=float)
+        if self.trajectory_time is None:
+            return self.position + times[..., None] * self.velocity
+        return np.stack([np.interp(times, self.trajectory_time, self.trajectory_xy[:,i]) for i in range(2)], axis=-1)
+
+    def position_at(self, time_s):
+        return self.positions_at(time_s)
+
+    def headings_at(self, times):
+        if self.trajectory_time is None:
+            return np.full_like(times, self.heading, dtype=float)
+        return np.interp(times, self.trajectory_time, np.unwrap(self.trajectory_heading))
 
 def _vehicle_velocity(vehicle) -> np.ndarray:
     speed = float(getattr(vehicle, "speed", 0.0))
@@ -48,8 +62,6 @@ def snapshot_obstacles(env, ego) -> list[ObstacleState]:
         if other is ego:
             continue
         position = np.asarray(getattr(other, "position", [np.nan, np.nan]), dtype=np.float64).reshape(2)
-        if not np.isfinite(position).all():
-            continue
         obstacles.append(
             ObstacleState(
                 position=position.copy(),
@@ -57,121 +69,63 @@ def snapshot_obstacles(env, ego) -> list[ObstacleState]:
                 heading=float(getattr(other, "heading", 0.0)),
                 length=float(getattr(other, "LENGTH", 12.0)),
                 width=float(getattr(other, "WIDTH", 2.5)),
-                source="controlled" if other in getattr(env, "controlled_vehicles", ()) else "background",
+                source="controlled" if any(other is v for v in env.controlled_vehicles) else "background",
             )
         )
     return obstacles
 
 
-def project_obstacles(obstacles, lane, time_s: float = 0.0):
-    projected = []
-    for obstacle in obstacles:
-        position = obstacle.position_at(time_s)
-        try:
-            s, l = project_to_lane(lane, position)
-        except Exception:
-            continue
-        projected.append((obstacle, float(s), float(l)))
-    return projected
+def projected_obstacle_arrays(obstacles, lane, times):
+    return np.stack([project_points(lane, o.positions_at(times)) for o in obstacles], axis=1) if obstacles else np.empty((len(times),0,2))
 
 
-def path_obstacle_cost(
-    *,
-    lane,
-    s: float,
-    l: float,
-    ego_length: float,
-    ego_width: float,
-    obstacles: list[ObstacleState],
-    time_s: float,
-    collision_buffer: float = 0.5,
-    risk_distance: float = 2.0,
-) -> tuple[bool, float]:
-    """Return (collision, soft risk cost) in the target reference-line frame."""
-    collision = False
-    risk_cost = 0.0
-    for obstacle, obs_s, obs_l in project_obstacles(obstacles, lane, time_s):
-        half_s = 0.5 * (float(ego_length) + obstacle.length) + collision_buffer
-        half_l = 0.5 * (float(ego_width) + obstacle.width) + 0.25
-        delta_s = abs(float(s) - obs_s)
-        delta_l = abs(float(l) - obs_l)
-        longitudinal_clearance = delta_s - half_s
-        lateral_clearance = delta_l - half_l
-        if longitudinal_clearance <= 0.0 and lateral_clearance <= 0.0:
-            collision = True
-            risk_cost += 1.0e8
-            continue
-        dx = max(0.0, longitudinal_clearance)
-        dy = max(0.0, lateral_clearance)
-        clearance = float(np.hypot(dx, dy))
-        if clearance < risk_distance:
-            z = np.clip((risk_distance - clearance) * 2.0, -40.0, 40.0)
-            risk_cost += 20.0 / (1.0 + np.exp(-z))
-    return collision, risk_cost
+def build_st_boundaries(*, lane, path_s, path_l, path_u, ego_length,
+                        ego_width, obstacles, times, buffer_m=2.0, predecessor_gap_m=5.0):
+    """Signed occupied ST intervals, including actors initially behind ego.
 
-
-def build_st_boundaries(
-    *,
-    lane,
-    path_s: np.ndarray,
-    path_l: np.ndarray,
-    path_u: np.ndarray,
-    s0: float,
-    ego_length: float,
-    ego_width: float,
-    obstacles: list[ObstacleState],
-    times: np.ndarray,
-    buffer_m: float = 2.0,
-) -> list[dict]:
-    """Build conservative Apollo-style ST occupancy bands for path-overlapping actors."""
-    if len(path_s) < 2:
-        return []
+    Split disjoint lateral-overlap periods instead of interpolating across gaps.
+    """
     boundaries = []
     for obstacle in obstacles:
-        lower, upper, active = [], [], []
-        for t in times:
-            try:
-                obs_s, obs_l = project_to_lane(lane, obstacle.position_at(float(t)))
-            except Exception:
-                continue
-            if obs_s < s0 - 0.5 * (ego_length + obstacle.length):
-                continue
-            if obs_s < path_s[0] or obs_s > path_s[-1]:
-                continue
-            path_l_at_obs = float(np.interp(obs_s, path_s, path_l))
-            lateral_gap = abs(path_l_at_obs - obs_l)
-            lateral_overlap = lateral_gap <= 0.5 * (ego_width + obstacle.width) + 0.4
-            if not lateral_overlap:
-                continue
-            center_u = float(np.interp(obs_s, path_s, path_u))
-            half_gap = 0.5 * (ego_length + obstacle.length) + float(buffer_m)
-            lower.append(max(0.0, center_u - half_gap))
-            upper.append(max(0.0, center_u + half_gap))
-            active.append(float(t))
-        if active:
-            boundaries.append({
-                "time_s": np.asarray(active, dtype=np.float64),
-                "lower_s": np.asarray(lower, dtype=np.float64),
-                "upper_s": np.asarray(upper, dtype=np.float64),
-                "source": obstacle.source,
-            })
+        obs_s, obs_l = project_points(lane, obstacle.positions_at(times)).T
+        ref_l = np.interp(obs_s, path_s, path_l)
+        center_u = np.interp(obs_s, path_s, path_u)
+        center_u += np.minimum(obs_s-path_s[0], 0.) + np.maximum(obs_s-path_s[-1], 0.)
+        ref_heading = np.asarray([lane.heading_at(float(x)) for x in obs_s])
+        angle = obstacle.headings_at(times)-ref_heading
+        obs_half_s = (obstacle.length*np.abs(np.cos(angle)) + obstacle.width*np.abs(np.sin(angle)))/2
+        obs_half_l = (obstacle.width*np.abs(np.cos(angle)) + obstacle.length*np.abs(np.sin(angle)))/2
+        gap_buffer = max(buffer_m,predecessor_gap_m) if obstacle.source=="controlled" and obstacle.trajectory_time is not None else buffer_m
+        half_gap = ego_length/2 + obs_half_s + gap_buffer
+        lo, hi = center_u-half_gap, center_u+half_gap
+        active = (np.abs(ref_l-obs_l) <= ego_width/2+obs_half_l+0.4) & (hi >= 0.) & (lo <= path_u[-1])
+        indices = np.flatnonzero(active)
+        for run in np.split(indices, np.flatnonzero(np.diff(indices)>1)+1):
+            if run.size:
+                boundaries.append(dict(time_s=times[run], lower_s=lo[run], upper_s=hi[run], source=obstacle.source))
     return boundaries
 
 
-def st_bounds_at(boundaries: list[dict], time_s: float, path_length: float):
-    """Return the most restrictive lower/upper longitudinal bounds at time t."""
-    lower = 0.0
-    upper = float(path_length)
-    for boundary in boundaries:
-        times = boundary["time_s"]
-        if time_s < times[0] - 1e-8 or time_s > times[-1] + 1e-8:
-            continue
-        lo = float(np.interp(time_s, times, boundary["lower_s"]))
-        hi = float(np.interp(time_s, times, boundary["upper_s"]))
-        # A conservative FOLLOW/STOP interpretation: do not enter the occupied
-        # interval. Overtake is only possible when the lateral path is disjoint.
-        upper = min(upper, lo)
-        lower = max(lower, 0.0)
-        if hi <= 0.0:
-            upper = 0.0
-    return lower, max(lower, upper)
+def st_intervals_at(boundaries, time_s):
+    return [(float(np.interp(time_s,b['time_s'],b['lower_s'])),
+             float(np.interp(time_s,b['time_s'],b['upper_s'])), b['source'])
+            for b in boundaries if b['time_s'][0]-1e-8 <= time_s <= b['time_s'][-1]+1e-8]
+
+
+def st_corridor(boundaries, times, dp_time, dp_s, path_length):
+    """One convex corridor from the DP-selected side of each occupied band."""
+    lower = np.zeros(len(times)); upper = np.full(len(times), path_length, dtype=float)
+    for b in boundaries:
+        bt = b['time_s']; reference = np.interp(bt,dp_time,dp_s)
+        below = np.all(reference <= b['lower_s']+1e-7)
+        above = np.all(reference >= b['upper_s']-1e-7)
+        if not (below or above):
+            raise RuntimeError('DP crosses an ST occupancy band')
+        mask = (times >= bt[0]-1e-8) & (times <= bt[-1]+1e-8)
+        if below:
+            upper[mask] = np.minimum(upper[mask],np.interp(times[mask],bt,b['lower_s']))
+        else:
+            lower[mask] = np.maximum(lower[mask],np.interp(times[mask],bt,b['upper_s']))
+    if np.any(lower > upper):
+        raise RuntimeError('Empty DP-selected ST corridor')
+    return lower, upper

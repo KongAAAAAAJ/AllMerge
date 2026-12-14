@@ -11,9 +11,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.lines import Line2D
-from matplotlib.ticker import MaxNLocator
 from .paper_style import (paper_style, save_figure as _save_figure, draw_group,
-                          finish_axis, method_legend, COLORS, MARKERS)
+                          finish_axis, method_legend, COLORS)
 
 
 SCENARIO_LABELS = {
@@ -312,111 +311,64 @@ def plot_planning_latency_distribution(summary, method_labels, output_dir):
     _save_figure(fig, output_dir, "planning_latency_distribution")
 
 
+def select_representative_scenarios(summary, candidates):
+    scenes = summary["scenario_metrics"]["trace_k2_fuel"]
+    order = ("straight", "curved", "merge_in", "merge_out")
+    return sorted(candidates, key=lambda s: (
+        -scenes[s]["ngcr_pct"], scenes[s]["cer_pct"], scenes[s]["rdr_pct"],
+        scenes[s]["csvr_pct"], order.index(s),
+    ))[:3]
+
+
 @paper_style
 def plot_planning_comparison(summary, method_labels, representative_scenarios,
                              figure_seed, output_dir, *, episode_root=None):
-    methods = summary["methods"]
-    primary_case = summary["primary_physical_case"]
+    from matplotlib.patches import Patch
+    groups = (("trace_k2_fuel", "trace_k2_vt_cpfm", "trace"),
+              ("apollo_em", "transfuser_ar", "baselines"))
     root = Path(episode_root) if episode_root is not None else Path(output_dir).parents[1]
-    fig, axes = plt.subplots(
-        len(representative_scenarios), len(methods),
-        figsize=(7.16, 1.9 * len(representative_scenarios) + 0.8),
-        squeeze=False,
-    )
-    legend_handles = {}
-    for row_index, scenario in enumerate(representative_scenarios):
-        foreground = []
-        for col_index, method in enumerate(methods):
-            ax = axes[row_index, col_index]
-            episode_json = root / "episodes" / method / primary_case / scenario / f"seed_{figure_seed:03d}.json"
-            if not episode_json.is_file():
-                plt.close(fig)
-                raise FileNotFoundError(f"Representative episode is missing: {episode_json}")
-            episode = json.loads(episode_json.read_text(encoding="utf-8"))
-            npz_path = Path(episode["episode_npz"])
-            if not npz_path.is_file():
-                npz_path = episode_json.with_suffix(".npz")
-            if not npz_path.is_file():
-                plt.close(fig)
-                raise FileNotFoundError(f"Representative archive is missing: {npz_path}")
-            archive = np.load(npz_path, allow_pickle=False)
-            lane_meta = json.loads(str(archive["road_lane_meta"].item()))
-            for lane in lane_meta:
-                center = archive[lane["center_key"]]
-                left = archive[lane["left_key"]]
-                right = archive[lane["right_key"]]
-                ax.plot(center[:, 0], center[:, 1], linestyle="--", linewidth=0.7,
-                        color="0.72")
-                ax.plot(left[:, 0], left[:, 1], linewidth=1.0, color="0.35")
-                ax.plot(right[:, 0], right[:, 1], linewidth=1.0, color="0.35")
-
-            background = archive["background_positions"][0]
-            if background.size:
-                ax.scatter(background[:, 0], background[:, 1], s=16,
-                           marker="s", color="0.68", label="Background vehicles")
-
-            executed = archive["position_m"]
-            planned = archive["planned_xy_world"]
-            goals = (archive["target_points_world"][0]
-                     if archive["target_points_world"].shape[0]
-                     else np.empty((0, 2), dtype=np.float32))
-            foreground.extend([executed.reshape(-1, 2), goals.reshape(-1, 2)])
-            if planned.shape[0]:
-                foreground.append(planned[0].reshape(-1, 2))
-            for vehicle_index in range(executed.shape[1]):
-                line, = ax.plot(
-                    executed[:, vehicle_index, 0], executed[:, vehicle_index, 1],
-                    linewidth=1.0, color=COLORS[vehicle_index % 4],
-                    marker=MARKERS[vehicle_index % 4], markevery=max(1, len(executed) // 8),
-                    markersize=2, label=f"Truck {vehicle_index + 1}",
-                )
-                if planned.shape[0]:
-                    ax.plot(planned[0, vehicle_index, :, 0],
-                            planned[0, vehicle_index, :, 1],
-                            linestyle="--", linewidth=1.2, color=line.get_color(),
-                            label="Planned")
-                ax.scatter(*executed[0, vehicle_index], marker="o", s=25,
-                           color=line.get_color())
-                ax.scatter(*executed[-1, vehicle_index], marker="*", s=55,
-                           color=line.get_color())
-            ax.scatter(goals[:, 0], goals[:, 1], marker="x", s=35,
-                       color="black", label="Planner target point")
-            panel = chr(ord("a") + row_index * len(methods) + col_index)
-            ax.set_title(f"({panel}) {method_labels[method]}\n{SCENARIO_LABELS.get(scenario, scenario)}")
-            ax.set_ylabel("Y (m)")
-            ax.set_xlabel("X (m)")
-            ax.set_aspect("equal", adjustable="box")
-            ax.grid(alpha=0.15)
-            if col_index != 0:
-                ax.set_ylabel("Y (m)")
-            for handle, label in zip(*ax.get_legend_handles_labels()):
-                legend_handles.setdefault(label, handle)
-            archive.close()
-        row_axes = axes[row_index]
-        points = np.concatenate(foreground)
-        points = points[np.isfinite(points).all(axis=1)]
-        if not len(points):
-            plt.close(fig)
-            raise ValueError(f"Representative scenario has no finite trajectory coordinates: {scenario}")
-        xlow, ylow = points.min(axis=0)
-        xhigh, yhigh = points.max(axis=0)
-        xpad = max((xhigh - xlow) * 0.04, 1.0)
-        ypad = max((yhigh - ylow) * 0.15, 2.0)
-        # Reserve enough physical height for readable axes without distorting
-        # the world coordinates of these long, narrow road segments.
-        yspan = max(yhigh - ylow + 2 * ypad, (xhigh - xlow + 2 * xpad) * 0.33)
-        ycenter = (yhigh + ylow) / 2
-        for ax in row_axes:
-            ax.set_xlim(xlow - xpad, xhigh + xpad)
-            ax.set_ylim(ycenter - yspan / 2, ycenter + yspan / 2)
-            ax.yaxis.set_major_locator(MaxNLocator(3))
-            ax.xaxis.set_major_locator(MaxNLocator(4))
-    legend_handles["Executed"] = Line2D([], [], color="black")
-    legend_handles["Start"] = Line2D([], [], marker="o", color="black", linestyle="none")
-    legend_handles["End"] = Line2D([], [], marker="*", color="black", linestyle="none")
-    fig.legend(legend_handles.values(), legend_handles.keys(), loc="upper center",
-               ncol=4, frameon=False)
-    _save_figure(fig, output_dir, "planning_comparison")
+    for left, right, suffix in groups:
+        methods = [m for m in (left, right) if m in summary["methods"]]
+        if not methods:
+            continue
+        panels = []
+        for scenario in representative_scenarios:
+            row_panels = []
+            for method in methods:
+                episode_path = root / "episodes" / method / summary["primary_physical_case"] / scenario / f"seed_{figure_seed:03d}.json"
+                episode = json.loads(episode_path.read_text(encoding="utf-8"))
+                row_panels.append((episode, plt.imread(episode_path.with_suffix(".png"))))
+            panels.append(row_panels)
+        heights = [3.3 * max(image.shape[0] / image.shape[1] for _, image in row) + 0.4
+                   for row in panels]
+        fig, axes = plt.subplots(len(representative_scenarios), 2, squeeze=False,
+                                 figsize=(7.16, sum(heights) + 0.6),
+                                 gridspec_kw={"height_ratios": heights})
+        for row, scenario in enumerate(representative_scenarios):
+            for col, method in enumerate(methods):
+                ax = axes[row, col]
+                episode, image = panels[row][col]
+                ax.imshow(image, interpolation="none")
+                ax.set_xticks([])
+                ax.set_yticks([])
+                ax.set_axis_off()
+                status = ("Success" if episode["success"] else
+                          "Collision" if episode["collision"] else
+                          "Road departure" if episode["road_departure"] else "Timeout")
+                label = method_labels[method] + (" (Ours)" if method == "trace_k2_fuel" else "")
+                ax.set_title(f"({chr(97 + 2 * row + col)}) {label}\n"
+                             f"{SCENARIO_LABELS[scenario]} | t={episode['evaluation_duration_s']:.1f} s | {status}",
+                             fontsize=8)
+            for col in range(len(methods), 2):
+                axes[row, col].set_xticks([])
+                axes[row, col].set_yticks([])
+                axes[row, col].set_axis_off()
+        fig.legend(handles=[Patch(color="#0072B2", label="Ego"),
+                            Patch(color="#D55E00", label="Platoon"),
+                            Patch(color="0.57", label="Traffic"),
+                            Line2D([], [], color="#0072B2", linewidth=3, alpha=.5, label="Ego plan")],
+                   loc="upper center", ncol=4, frameon=False, fontsize=8)
+        _save_figure(fig, output_dir, "planning_comparison_" + suffix)
 
 
 def generate_paper_outputs(summary, method_labels, representative_scenarios,
@@ -445,8 +397,8 @@ def write_figure_notes(summary, output_dir):
         "# Figure captions and statistical definitions", "",
         "Box plots show medians, the 25th–75th percentiles, and whiskers extending to the most extreme observations within 1.5 IQR. Open symbols show individual observations; n denotes finite observations. Groups with n < 10 show observations and the median only. No significance tests are implied.",
         "Payload cases are categorical model identifiers, not interpolated payload masses. Methods have fixed colors and distinct markers. Deterministic jitter affects horizontal placement only. Nonfinite or missing values are omitted from plots and counted in the audit; saved statistics are unchanged.",
-        "## planning_comparison",
-        "Representative episodes at the selected seed and primary physical case. Rows identify scenarios and columns identify methods. Vehicle colors and symbols are consistent; solid lines are executed paths and dashed lines are the first post-warmup plans. Circles/stars mark starts/ends; crosses mark initial planner targets. Gray squares show initial background positions. Each row uses common limits and equal spatial scales.",
+        "## planning_comparison_trace / planning_comparison_baselines",
+        "Native highway render snapshots at each method's final executed state, using the same seed and primary physical case. Rows are the top three candidate scenarios ranked by K2-Fuel's own success rate, then lower collision, road-departure and stability-violation rates; registered scenario order breaks ties. These are selected qualitative cases, not an unbiased summary of all scenarios. Columns identify methods; final times may differ and are labeled individually. Blue identifies Ego, orange the remaining platoon, gray background traffic, and red with a Collision label identifies crashes. Translucent vehicle silhouettes show history at 0.2-s intervals; only Ego's remaining current plan is drawn, fading toward its future endpoint. Scale bars are in meters. Scene content is raster; labels remain vector in PDF/SVG.",
         "## fuel_economy_distribution",
         "Total platoon fuel and mean per-truck fuel consumption, using only paired tasks completed successfully by every method; scenarios are pooled within each payload case. n counts episodes per method.",
         "## chassis_stability_distribution",

@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import replace
+
+import numpy as np
 from pathlib import Path
 
 import yaml
@@ -52,7 +55,7 @@ def load_apollo_em_config(config=None):
 
 
 class ApolloEMRuntime:
-    """Cached planner runtime; planning itself remains stateless per vehicle."""
+    """Cached planner runtime with a front-to-rear batch planning dependency."""
 
     def __init__(self, config=None):
         self.config = load_apollo_em_config(config)
@@ -67,31 +70,28 @@ class ApolloEMRuntime:
                 f"controlled vehicle count {len(vehicles)}"
             )
         plans = []
-        for ego, requested_lane_index in zip(vehicles, target_lane_indices):
+        predictions = {}
+        # Controlled vehicles are spawned in front-to-rear order by AllMerge.
+        # Positions remain frozen; only predicted predecessor trajectories are
+        # passed forward through the batch.
+        for index,(ego, requested_lane_index) in enumerate(zip(vehicles,target_lane_indices)):
             lane_index = requested_lane_index or ego.lane_index
-            try:
-                lane = env.road.network.get_lane(lane_index)
-            except Exception:
-                lane_index = ego.lane_index
-                lane = env.road.network.get_lane(lane_index)
-            try:
-                reachable = bool(lane.is_reachable_from(ego.position))
-            except Exception:
-                reachable = True
-            if not reachable:
-                lane_index = ego.lane_index
-                lane = env.road.network.get_lane(lane_index)
-            obstacles = snapshot_obstacles(env, ego)
-            plan = self.planner.plan(
-                env=env,
-                ego=ego,
-                lane=lane,
-                target_lane_index=lane_index,
-                obstacles=obstacles,
-            )
-            plan["target_lane_index"] = tuple(lane_index)
-            plan["target_lane_fallback"] = bool(not reachable)
+            lane = env.road.network.get_lane(lane_index)
+            if not lane.is_reachable_from(ego.position):
+                raise RuntimeError(f'Apollo target lane {lane_index} is unreachable')
+            obstacles = snapshot_obstacles(env,ego)
+            others = [v for v in vehicles if v is not ego]
+            for j,other in enumerate(others):
+                if id(other) in predictions:
+                    pred=predictions[id(other)]
+                    obstacles[j]=replace(obstacles[j],trajectory_time=pred['time'],trajectory_xy=pred['xy'],trajectory_heading=pred['heading'])
+            lead=predictions[id(vehicles[index-1])] if index else None
+            plan = self.planner.plan(env=env,ego=ego,lane=lane,target_lane_index=lane_index,obstacles=obstacles,lead=lead)
+            plan['target_lane_index']=tuple(lane_index)
             plans.append(plan)
+            predictions[id(ego)]=dict(time=np.r_[0.,plan['time_s']],xy=np.vstack((ego.position,plan['xy'])),
+                                      heading=np.r_[ego.heading,plan['heading']],speed=np.r_[ego.speed,plan['speed_mps']],
+                                      length=float(ego.LENGTH),width=float(ego.WIDTH))
         return plans
 
 

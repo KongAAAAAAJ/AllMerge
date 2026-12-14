@@ -18,7 +18,7 @@ import torch
 import yaml
 
 from .metrics import stability_flags, summarize_comparison, load_expert_deviation_distribution
-from .reporting import generate_paper_outputs, write_csv, fuel_coverage_warnings
+from .reporting import generate_paper_outputs, write_csv, fuel_coverage_warnings, select_representative_scenarios
 
 ROOT = Path(__file__).resolve().parents[2]
 METHODS = ("trace_k2_fuel", "trace_k2_vt_cpfm", "apollo_em", "transfuser_ar")
@@ -61,7 +61,20 @@ def scenario_class(name):
 
 
 def _seeded_one_shot(env_cls, fixed_seed):
+    dimensions = yaml.safe_load(
+        (ROOT / "configs/data/expert_collection.yaml").read_text(encoding="utf-8")
+    )["vehicle_dimensions"]
+
     class SeededTruckSimEpisode(env_cls):
+        def _create_controlled_platoon(self):
+            super()._create_controlled_platoon()
+            # Apply before native TruckSim replacement, traffic and warmup.
+            for vehicle in self.controlled_vehicles:
+                vehicle.LENGTH = float(dimensions["length_m"])
+                vehicle.WIDTH = float(dimensions["width_m"])
+                vehicle.WHEELBASE = float(dimensions["wheelbase_m"])
+                vehicle.diagonal = math.hypot(vehicle.LENGTH, vehicle.WIDTH)
+
         def reset(self, *, seed=None, options=None):
             if getattr(self, "_comparative_native_initialized", False):
                 raise RuntimeError("A native TruckSim episode cannot reset twice")
@@ -250,18 +263,15 @@ def _road_geometry(env):
     return metadata, arrays
 
 
-def _footprint_on_drivable_road(env, vehicle, jtp_config):
+def _footprint_on_drivable_road(env, vehicle):
     lanes = list(env.road.network.lanes_dict().values())
-    footprint = jtp_config["geometry"]["footprint"]
-    offsets = np.asarray(footprint["circle_offsets_m"], dtype=np.float64)
-    radius = float(footprint["circle_radius_m"])
     heading = float(vehicle.heading)
     direction = np.asarray([np.cos(heading), np.sin(heading)], dtype=np.float64)
-    angles = np.arange(8, dtype=np.float64) * (2.0 * np.pi / 8.0)
-    circle = radius * np.stack((np.cos(angles), np.sin(angles)), axis=-1)
-    samples = np.concatenate([
-        vehicle.position + offset * direction + circle for offset in offsets
-    ], axis=0)
+    normal = np.asarray([-direction[1], direction[0]], dtype=np.float64)
+    # Same rectangular footprint sampling as Stage A for every method.
+    samples = [vehicle.position + a * direction + b * normal
+               for a in np.linspace(-vehicle.LENGTH / 2, vehicle.LENGTH / 2, 5)
+               for b in (-vehicle.WIDTH / 2, 0.0, vehicle.WIDTH / 2)]
     for point in samples:
         inside = False
         for lane in lanes:
@@ -377,7 +387,7 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
                     checkpoint_path, koopman_config, jtp_config, output_dir,
                     platoon_size, duration_s, warmup_steps, group_action,
                     fuel_density_kg_per_l, copy_dlls,
-                    trajectory_tracking_config=None, save_video=False):
+                    trajectory_tracking_config=None, save_video=False, save_scene=False):
     from data_pipeline.expert_collection.trucksim import (
         load_collection_config, physical_cases,
     )
@@ -434,11 +444,11 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
     seeded_env_cls = _seeded_one_shot(env_cls, seed)
     env = None
     video = None
-    if save_video:
+    if save_video or save_scene:
         overrides.update(offscreen_rendering=True, screen_width=1280, screen_height=720,
                          real_time_rendering=False)
     try:
-        env = seeded_env_cls(config=overrides, render_mode="rgb_array" if save_video else None)
+        env = seeded_env_cls(config=overrides, render_mode="rgb_array" if save_video or save_scene else None)
         vehicles = list(env.controlled_vehicles)
         if not math.isclose(float(env.config["policy_frequency"]), 10.0, abs_tol=1e-8):
             raise ValueError("Comparative evaluation requires a 10-Hz environment policy frequency")
@@ -530,15 +540,22 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
                 raise RuntimeError(f"{method} did not publish common planner scene features")
             goals_world = _target_points_world(features, origins, headings_at_plan)
             planned_xy.append(trajectory.copy())
+            if save_video or save_scene:
+                env.viewer.plan_time = float(env.time)
             target_points.append(goals_world.astype(np.float32))
             plan_times.append(max(
                 0.0,
                 float(env.time) - 1.0 / float(env.config["policy_frequency"]) - episode_start_time
             ))
             plan_sources.append(list(source))
-            plan_diagnostics.append(
-                getattr(env, "latest_comparative_plan_diagnostics", [])
-            )
+            diagnostics = getattr(env, "latest_comparative_plan_diagnostics", [])
+            if method == "apollo_em":
+                diagnostics = [
+                    {**diag, "tracking": dict(vehicle.path["tracking_diagnostics"]),
+                     "applied_accel_command_mps2": float(vehicle.action["acceleration"])}
+                    for vehicle, diag in zip(vehicles, diagnostics)
+                ]
+            plan_diagnostics.append(diagnostics)
             if is_trace:
                 jtp_statuses.append(str(getattr(env, "latest_diffusion_jtp_status", "unknown")))
                 jtp_constraint_flags.append(all(bool(getattr(
@@ -582,11 +599,14 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
         throttle_pct = []
         goal_completion_time_s = None
         collision = any(bool(vehicle.crashed) for vehicle in vehicles)
-        road_departure = any(not _footprint_on_drivable_road(env, vehicle, jtp_cfg) for vehicle in vehicles)
+        road_departure = any(not _footprint_on_drivable_road(env, vehicle) for vehicle in vehicles)
         final_info = {}
 
         # Common Polynomial warmup is part of the task episode and its fuel/safety
         # metrics, but its four controller calls are excluded from planning latency.
+        if save_video or save_scene:
+            from .video import make_platoon_viewer
+            env.viewer = make_platoon_viewer(env)
         if save_video:
             from .video import EpisodeVideo
             video = EpisodeVideo(env, Path(output_dir) / f"seed_{int(seed):03d}.mp4")
@@ -594,6 +614,8 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
         warmup_terminated = False
         for _ in range(int(warmup_steps)):
             _, _, terminated, truncated, info = env.step(int(group_action))
+            if save_video or save_scene:
+                env.viewer.record_state()
             if video is not None:
                 video.capture()
             pose, heading, state, ltr, accel = _snapshot(env)
@@ -608,7 +630,7 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
             throttle_pct.append(_throttle_snapshot(vehicles))
             collision = collision or any(bool(vehicle.crashed) for vehicle in vehicles)
             road_departure = road_departure or any(
-                not _footprint_on_drivable_road(env, vehicle, jtp_cfg) for vehicle in vehicles
+                not _footprint_on_drivable_road(env, vehicle) for vehicle in vehicles
             )
             final_info = info
             if goal_completion_time_s is None and bool(info.get("task_success", False)):
@@ -631,6 +653,8 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
         capture_plan = not warmup_terminated
         for _ in range(0 if warmup_terminated else max_total_steps - int(warmup_steps)):
             _, _, terminated, truncated, info = env.step(int(group_action))
+            if save_video or save_scene:
+                env.viewer.record_state()
             if video is not None:
                 video.capture()
             pose, heading, state, ltr, accel = _snapshot(env)
@@ -645,7 +669,7 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
             throttle_pct.append(_throttle_snapshot(vehicles))
             collision = collision or any(bool(vehicle.crashed) for vehicle in vehicles)
             road_departure = road_departure or any(
-                not _footprint_on_drivable_road(env, vehicle, jtp_cfg) for vehicle in vehicles
+                not _footprint_on_drivable_road(env, vehicle) for vehicle in vehicles
             )
             final_info = info
             if goal_completion_time_s is None and bool(info.get("task_success", False)):
@@ -757,6 +781,10 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
             "physical_case": physical_case_id,
             "payload_kg": float(physical_case["payload_kg"]),
             "road_mu": float(physical_case["road_mu"]),
+            "vehicle_dimensions": [
+                {"length_m": float(v.LENGTH), "width_m": float(v.WIDTH),
+                 "wheelbase_m": float(v.WHEELBASE)} for v in vehicles
+            ],
             "status": "complete",
             "success": success,
             "task_success_raw": bool(final_info.get("task_success", False)),
@@ -809,6 +837,16 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
             "episode_npz": str(episode_npz.resolve()),
         }
         episode_json = episode_dir / f"seed_{int(seed):03d}.json"
+        result["scene_image_path"] = None
+        if save_scene:
+            from PIL import Image
+            image_path = episode_json.with_suffix(".png")
+            try:
+                frame = env.render()
+                Image.fromarray(env.viewer.scene_image(frame)).save(image_path)
+            finally:
+                env.enable_auto_render = False
+            result["scene_image_path"] = str(image_path.resolve())
         result.update(video.finish() if video is not None else {
             "video_path": None, "video_fps": None, "video_frame_count": 0,
         })
@@ -1046,6 +1084,9 @@ def _write_outputs(rows, *, output_dir, methods, scenarios, physical_cases,
         rows, methods=methods, scenarios=scenarios,
         primary_case=primary_case, payload_cases=physical_cases,
     )
+    representative_scenarios = select_representative_scenarios(summary, representative_scenarios)
+    manifest.update(representative_scenarios=representative_scenarios,
+                    figure_selection="K2-Fuel success descending, collision/road-departure/stability rates ascending; registered scenario order breaks ties")
     fuel_warnings = fuel_coverage_warnings(summary, method_labels)
     for message in fuel_warnings:
         print(f"[WARNING] {message}", flush=True)
@@ -1111,7 +1152,10 @@ def _write_outputs(rows, *, output_dir, methods, scenarios, physical_cases,
         "## Generated artifacts",
         "",
         "- `planning_comparison_table.tex`",
-        "- `figures/planning_comparison.pdf`",
+        *[f"- `figures/planning_comparison_{suffix}.pdf`" for suffix, group in (
+            ("trace", ("trace_k2_fuel", "trace_k2_vt_cpfm")),
+            ("baselines", ("apollo_em", "transfuser_ar")),
+        ) if any(method in methods for method in group)],
         "- `figures/fuel_economy_distribution.pdf`",
         "- `figures/chassis_stability_distribution.pdf`",
         "- `figures/safety_distribution.pdf`",
@@ -1168,10 +1212,18 @@ def _run_check(eval_cfg, method_specs, scenarios, physical_cases, koopman_config
 def _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs):
     methods = tuple(method_specs)
     scenarios = [item.strip() for item in (args.scenarios or ",".join(eval_cfg["scenarios"])).split(",") if item.strip()]
+    representative_scenarios = [
+        item.strip() for item in (args.figure_scenarios or ",".join(scenarios)).split(",") if item.strip()
+    ]
+    if not set(representative_scenarios).issubset(set(scenarios)):
+        raise ValueError("Representative figure scenarios must be included in the evaluation scenarios")
     physical_cases = [item.strip() for item in (args.physical_cases or ",".join(eval_cfg["payload_physical_cases"])).split(",") if item.strip()]
     episodes = int(args.episodes if args.episodes is not None else eval_cfg["episodes_per_scenario"])
     seed_start = int(args.seed_start if args.seed_start is not None else eval_cfg["seed_start"])
     seeds = list(range(seed_start, seed_start + episodes))
+    figure_seed = int(args.figure_seed if args.figure_seed is not None else eval_cfg["figure_seed"])
+    if figure_seed not in seeds:
+        raise ValueError("figure_seed must be included in the evaluation seeds")
     output_dir = resolve_path(args.output_dir or eval_cfg["output_dir"])
     primary_case = eval_cfg["primary_physical_case"]
     if primary_case not in physical_cases:
@@ -1239,6 +1291,8 @@ def _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs):
             ]
             if args.save_video:
                 command.append("--save-video")
+            if case == primary_case and seed == figure_seed:
+                command.append("--_save-scene")
             if spec["checkpoint"] is not None:
                 command.extend(["--checkpoint", str(spec["checkpoint"])])
             if bool(eval_cfg.get("copy_dlls", True)):
@@ -1292,12 +1346,6 @@ def _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs):
         "table_aggregation": "equal-weight mean across registered scenario categories",
         "note": "The current project source registers four scenario classes; the manuscript draft specifies five high-risk categories.",
     }
-    representative_scenarios = [
-        item.strip() for item in (args.figure_scenarios or ",".join(eval_cfg["representative_scenarios"])).split(",") if item.strip()
-    ]
-    if not set(representative_scenarios).issubset(set(scenarios)):
-        raise ValueError("Representative figure scenarios must be included in the evaluation scenarios")
-    figure_seed = int(args.figure_seed if args.figure_seed is not None else eval_cfg["figure_seed"])
     from data_pipeline.expert_collection.trucksim import load_collection_config
     koopman_config_path = resolve_path(eval_cfg["koopman_config"])
     jtp_config_path = resolve_path(eval_cfg["jtp_config"])
@@ -1365,6 +1413,7 @@ def main(argv=None):
     parser.add_argument("--check-only", action="store_true")
     parser.add_argument("--aggregate-only", action="store_true")
     parser.add_argument("--_worker", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--_save-scene", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--method", choices=METHODS, help=argparse.SUPPRESS)
     parser.add_argument("--scenario", choices=SCENARIOS, help=argparse.SUPPRESS)
     parser.add_argument("--seed", type=int, help=argparse.SUPPRESS)
@@ -1396,6 +1445,7 @@ def main(argv=None):
             fuel_density_kg_per_l=args.fuel_density, copy_dlls=args.copy_dlls,
             trajectory_tracking_config=json.loads(args.trajectory_tracking_json),
             save_video=args.save_video,
+            save_scene=args._save_scene,
         )
         return 0
 

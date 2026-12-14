@@ -44,11 +44,17 @@ set.
 - NumPy
 - SciPy
 - PyYAML
-- OSQP is used when installed; SciPy SLSQP is the fallback QP backend.
+- OSQP (required; no alternative solver or emergency trajectory).
 
-For 10-Hz closed-loop evaluation, install the project's `jtp` extras so OSQP is
-available. The SLSQP fallback is intended for tests/development and is not
-expected to meet the real-time planning deadline.
+DP path search uses three lateral samples plus the target center, 40–60 m
+layer spacing, 3 m cost sampling and 1 m final path resolution. Signed ST
+occupancy bands allow passing on either side; the DP solution defines the
+convex QP corridor. Followers use the already planned predecessor trajectory
+and a 5 m minimum net-gap ST constraint plus a net-gap PID acceleration cap,
+then reintegrate distance and resample the
+path. Infeasible DP/QP/corridor results raise an error instead of publishing a
+fallback trajectory. Stage A uses the nominal truck geometry from
+`configs/data/expert_collection.yaml` (8.0 m × 2.6 m).
 
 No Apollo C++ build, ROS, Cyber RT, Protobuf runtime, HDMap or qpOASES install
 is required.

@@ -1,7 +1,8 @@
 # Apollo EM Stage A: four-scenario snapshot diagnosis
 
-Based on the uploaded AllMerge-main (1)(5).zip. Additive only; runner, controller,
-Apollo planner and Compare YAML are unchanged. Uses the same four registered
+Based on the uploaded AllMerge-main (1)(5).zip and Stage A V1 results.
+V2 replaces Apollo core files and diagnostics only; runner, shared controller
+and Compare YAML are unchanged. Uses the same four registered
 scenario classes, seeded scene generator, three-truck spawn settings, group
 action, Apollo YAML, batch planning entry (`MultiAgentAction._run_apollo_em`),
 and shared tracker as the current Compare implementation.
@@ -32,9 +33,10 @@ python -m evaluation.comparative_planning.apollo_em.diagnostics.run_four_scenari
 python -m evaluation.comparative_planning.apollo_em.diagnostics.run_four_scenario_probe --warmup-steps 4 --output-dir outputs/apollo_em_stage_a_warmup
 ```
 
-The output directory must not already exist, to prevent overwriting diagnostics.
+Default output: `outputs/apollo_em_stage_a_v2`. The output directory must not already exist, to prevent overwriting diagnostics.
 Use a fresh output path when rerunning. Seeded scene construction does not rely
-on a second reset. All three plans are produced from one stationary scene;
+on a second reset. All three plans are produced from one stationary scene in front-to-rear order;
+the followers use the already planned predecessor trajectory and PID speed cap.
 tracker outputs are evaluated after the batch but never applied in this probe.
 The feature builder is not run because Apollo uses its own scene adapter; the
 batch timing includes Apollo planning and publication, not upper-level decision,
@@ -61,13 +63,17 @@ path/DP/QP invocations; they do not re-plan. Timings are CPU/environment depende
 
 Safety checks are geometric estimates: sampled rectangular vehicle footprints
 against lane surfaces, pairwise planned truck rectangles, constant-velocity
-background rectangles, and the optimizer's ST upper bound. These checks use the
-actual scene vehicle dimensions and only 40 prediction samples, not continuous
+background rectangles, and both sides of the DP-selected ST corridor. The controlled vehicle
+length and width are loaded from `configs/data/expert_collection.yaml` (8.0 m
+by 2.6 m in the supplied snapshot), before optional warmup. These checks use the
+configured nominal geometry and only 40 prediction samples, not continuous
 collision detection, measured chassis stability or TruckSim ground truth.
-`quality_ok` is deliberately strict: no fallback, primary OSQP solved, no path
+`quality_ok` is deliberately strict: DP and OSQP solved without replacement trajectories, no path
 collision/boundary flags, correct requested lane, targetward progress when lane
 change is requested, no sampled violations, ST excess <= 0.05 m and acceleration/
-speed within configured QP limits (+0.05 tolerance). A full lane change within
+speed within configured QP limits (+0.05 tolerance), and the predicted
+bumper gap when following must be at least the configured PID minimum gap
+(5 m by default, with 0.05 m tolerance). A full lane change within
 4 s is not required; the end lateral error is reported. Also inspect whether
 the scenario-intent probe actually requested a change, and compare the Rule
 intent against the scenario goal; a keep-lane result is not evidence of lane
@@ -76,5 +82,5 @@ rather than pass/fail thresholds. A non-zero exit code of 2 means quality/timing
 review needed, while 1 means a case raised an exception. A small-sample P95 is
 not a closed-loop real-time certification. A batch over 100 ms requires review.
 
-The installer does not overwrite existing files. If needed, remove only this
-`diagnostics` folder after verifying it contains no user additions.
+The V2 installer replaces only its listed Apollo files; no legacy algorithm
+branch or alternative solver is installed. It refuses unexpected source hashes.

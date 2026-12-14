@@ -65,6 +65,29 @@ def test_apollo_and_transfuser_share_identical_tracking_commands():
     assert vehicle.last_target_speed == pytest.approx(11.0)
 
 
+@pytest.mark.parametrize("raw_target, cap, expected", [(11.0, -0.36, -0.36), (9.0, -0.36, -0.5)])
+def test_apollo_pid_cap_is_only_an_upper_bound(raw_target, cap, expected):
+    vehicle = FakeVehicle()
+    plan = _plan("Apollo-EM-DP-Path-DP-ST-QP-Spline-ST")
+    plan["speed_mps"][1] = raw_target
+    plan["diagnostics"] = {"pid_accel_upper_mps2": cap}
+    command, _, diag = track_world_trajectory(vehicle, plan)
+    assert command["acceleration"] == pytest.approx(expected)
+    assert diag["raw_tracker_accel_mps2"] == pytest.approx(0.5 * (raw_target - 10.0))
+    assert diag["pid_accel_upper_mps2"] == cap
+    assert diag["command_accel_mps2"] == pytest.approx(expected)
+
+
+def test_pid_cap_does_not_change_leader_or_transfuser():
+    vehicle = FakeVehicle()
+    leader = _plan("Apollo-EM-DP-Path-DP-ST-QP-Spline-ST")
+    leader["diagnostics"] = {"pid_accel_upper_mps2": None}
+    ar = _plan("TransFuser-AR-GRU-Waypoint")
+    ar["diagnostics"] = {"pid_accel_upper_mps2": -0.36}
+    assert track_world_trajectory(vehicle, leader)[0]["acceleration"] == pytest.approx(0.5)
+    assert track_world_trajectory(vehicle, ar)[0]["acceleration"] == pytest.approx(0.5)
+
+
 def test_tracker_rejects_nonmonotonic_time_axis():
     vehicle = FakeVehicle()
     plan = _plan("Apollo-EM")

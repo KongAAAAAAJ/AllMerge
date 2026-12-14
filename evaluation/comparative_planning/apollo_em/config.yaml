@@ -5,13 +5,14 @@ apollo_em:
 
   # Apollo r3.0 DP Poly Path parameters, adapted to the 4 s AllMerge horizon.
   path:
-    sample_points_num_each_level: 7
-    step_length_min: 20.0
-    step_length_max: 40.0
+    sample_points_num_each_level: 3
+    step_length_min: 40.0
+    step_length_max: 60.0
     sample_look_forward_time: 4.0
     path_horizon_s: 4.0
     path_min_length_m: 40.0
     path_resolution_m: 1.0
+    cost_resolution_m: 3.0
     path_l_cost: 6.5
     path_dl_cost: 8000.0
     path_ddl_cost: 50.0
@@ -23,7 +24,6 @@ apollo_em:
     obstacle_risk_distance_m: 2.0
     obstacle_collision_cost: 100000000.0
     boundary_buffer_m: 0.2
-    lateral_ignore_buffer_m: 0.3
     sample_lateral_span_min_m: 1.2
     sample_lateral_span_max_m: 3.5
 
@@ -35,13 +35,11 @@ apollo_em:
     max_speed_mps: 33.0
     max_acceleration_mps2: 3.0
     max_deceleration_mps2: -4.0
-    speed_weight: 0.0
     accel_weight: 10.0
     jerk_weight: 10.0
     obstacle_weight: 1.0
     default_obstacle_cost: 1000.0
     default_speed_cost: 1000.0
-    exceed_speed_penalty: 10.0
     low_speed_penalty: 10.0
     accel_penalty: 1.0
     decel_penalty: 1.0
@@ -62,14 +60,19 @@ apollo_em:
     regularization_weight: 0.1
     init_accel_weight: 50000.0
     max_speed_mps: 33.0
-    preferred_max_acceleration_mps2: 2.5
-    preferred_min_deceleration_mps2: -3.3
     max_acceleration_mps2: 3.0
     min_deceleration_mps2: -4.0
     output_dt_s: 0.1
     solver_eps_abs: 0.0001
     solver_eps_rel: 0.0001
     solver_max_iter: 10000
+
+  platoon_pid:
+    min_gap_m: 5.0
+    time_gap_s: 0.1
+    kp: 0.6
+    ki: 0.05
+    kd: 0.8
 
   tracking:
     lookahead_distance_m: 12.0

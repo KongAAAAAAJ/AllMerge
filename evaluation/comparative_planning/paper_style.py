@@ -90,7 +90,7 @@ def save_figure(fig, output_dir, stem):
     import matplotlib.pyplot as plt
     output_dir = Path(output_dir)
     fig.tight_layout(rect=(0, 0, 1, 0.88 if fig.legends else 1), pad=0.8,
-                     h_pad=2.2 if stem == "planning_comparison" else 0.8)
+                     h_pad=0.8)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         fig.canvas.draw()

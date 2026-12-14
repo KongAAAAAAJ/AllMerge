@@ -16,7 +16,7 @@ def scene(monkeypatch):
     network = RoadNetwork.straight_road_network(lanes=3, length=500)
     road = Road(network=network)
     vehicles = [Vehicle(road, [100 - 35 * i, 4], heading=0, speed=10) for i in range(3)]
-    road.vehicles = vehicles
+    road.vehicles = list(vehicles)
     config = AbstractEnv.default_config()
     config.update(offscreen_rendering=True, screen_width=1280, screen_height=720,
                   real_time_rendering=False)
@@ -155,3 +155,14 @@ def test_worker_receives_flag_and_optional_dependencies(monkeypatch, enabled):
     runner.main(['--_worker'] + (['--save-video'] if enabled else []))
     assert worker.call_args.kwargs['save_video'] is enabled
     assert check.call_count == int(enabled)
+
+
+def test_worker_scene_capture_does_not_require_video_dependencies(monkeypatch):
+    from evaluation.comparative_planning import runner, video
+    worker = Mock()
+    monkeypatch.setattr(video, 'check_video_dependencies', lambda: pytest.fail('PNG must not load encoder'))
+    monkeypatch.setattr(runner, '_episode_worker', worker)
+    monkeypatch.setattr(runner.os, 'chdir', lambda path: None)
+    runner.main(['--_worker', '--_save-scene'])
+    assert worker.call_args.kwargs['save_scene'] is True
+    assert worker.call_args.kwargs['save_video'] is False

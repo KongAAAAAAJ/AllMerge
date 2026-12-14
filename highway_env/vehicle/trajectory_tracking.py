@@ -85,9 +85,13 @@ def track_world_trajectory(vehicle, trajectory: Mapping, config=None):
     steering = float(vehicle.trajectory_steering_control(
         reference_position, reference_heading
     ))
-    acceleration = float(vehicle.speed_control(target_speed))
-
+    raw_acceleration = float(vehicle.speed_control(target_speed))
     source = str(trajectory.get("source", "trajectory-space-planner"))
+    # The Apollo follower plan already contains the minimum of nominal and PID
+    # acceleration at the first control interval. Keep this cap at execution.
+    pid_cap = (trajectory.get("diagnostics", {}).get("pid_accel_upper_mps2")
+               if source.startswith("Apollo-EM") else None)
+    acceleration = min(raw_acceleration, float(pid_cap)) if pid_cap is not None else raw_acceleration
     path = {
         "x": xy[:, 0].tolist(),
         "y": xy[:, 1].tolist(),
@@ -106,5 +110,8 @@ def track_world_trajectory(vehicle, trajectory: Mapping, config=None):
         "reference_speed_mps": target_speed,
         "reference_position_world": reference_position.tolist(),
         "reference_heading_rad": reference_heading,
+        "raw_tracker_accel_mps2": raw_acceleration,
+        "pid_accel_upper_mps2": pid_cap,
+        "command_accel_mps2": acceleration,
     }
     return {"steering": steering, "acceleration": acceleration}, path, diagnostics

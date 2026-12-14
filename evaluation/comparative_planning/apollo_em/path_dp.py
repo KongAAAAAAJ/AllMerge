@@ -22,13 +22,14 @@ from .geometry import (
     evaluate_polynomial,
     frenet_heading,
     frenet_to_world,
-    is_point_on_drivable_road,
+    points_on_drivable_road,
+    lane_positions,
     lane_curvature,
     project_to_lane,
     quintic_coefficients,
     wrap_angle,
 )
-from .obstacle import ObstacleState, path_obstacle_cost
+from .obstacle import ObstacleState, projected_obstacle_arrays
 
 
 @dataclass
@@ -45,13 +46,14 @@ class _PathNode:
 
 class ApolloDpPathPlanner:
     DEFAULTS = {
-        "sample_points_num_each_level": 7,
-        "step_length_min": 20.0,
-        "step_length_max": 40.0,
+        "sample_points_num_each_level": 3,
+        "step_length_min": 40.0,
+        "step_length_max": 60.0,
         "sample_look_forward_time": 4.0,
         "path_horizon_s": 4.0,
         "path_min_length_m": 40.0,
         "path_resolution_m": 1.0,
+        "cost_resolution_m": 3.0,
         "path_l_cost": 6.5,
         "path_dl_cost": 8.0e3,
         "path_ddl_cost": 50.0,
@@ -63,7 +65,6 @@ class ApolloDpPathPlanner:
         "obstacle_risk_distance_m": 2.0,
         "obstacle_collision_cost": 1.0e8,
         "boundary_buffer_m": 0.2,
-        "lateral_ignore_buffer_m": 0.3,
         "sample_lateral_span_min_m": 1.2,
         "sample_lateral_span_max_m": 3.5,
     }
@@ -151,74 +152,45 @@ class ApolloDpPathPlanner:
         speed: float,
         is_change_lane: bool,
         is_final: bool,
+        cache: dict,
     ) -> tuple[int, int, float]:
         cfg = self.config
         length = end_s - start_s
-        resolution = float(cfg["path_resolution_m"])
-        sample_x = np.arange(0.0, max(0.0, length), resolution, dtype=np.float64)
-        if sample_x.size == 0 or sample_x[-1] < length:
-            sample_x = np.append(sample_x, length)
-        smooth_cost = 0.0
-        safety_cost = 0.0
-        collision_flag = 0
-        boundary_flag = 0
-        ego_length = float(getattr(ego, "LENGTH", 12.0))
-        ego_width = float(getattr(ego, "WIDTH", 2.5))
-        for x in sample_x:
-            s = start_s + float(x)
-            l = float(evaluate_polynomial(coefficients, x, 0))
-            dl = float(evaluate_polynomial(coefficients, x, 1))
-            ddl = float(evaluate_polynomial(coefficients, x, 2))
-            l_abs = abs(l)
-            l0 = float(cfg["path_l_cost_param_l0"])
-            b = float(cfg["path_l_cost_param_b"])
-            k = float(cfg["path_l_cost_param_k"])
-            exp_value = math.exp(float(np.clip(-k * (l_abs - l0), -40.0, 40.0)))
-            quasi_softmax = (b + exp_value) / (1.0 + exp_value)
-            smooth_cost += (
-                l * l * float(cfg["path_l_cost"]) * quasi_softmax
-                + dl * dl * float(cfg["path_dl_cost"])
-                + ddl * ddl * float(cfg["path_ddl_cost"])
-            ) * resolution
-
-            half_width = float(lane.width_at(s)) * 0.5
-            if not is_change_lane and (
-                l + ego_width * 0.5 + float(cfg["boundary_buffer_m"]) > half_width
-                or l - ego_width * 0.5 - float(cfg["boundary_buffer_m"]) < -half_width
-            ):
-                boundary_flag = 1
-            world = frenet_to_world(lane, s, l)
-            heading = frenet_heading(lane, s, l, dl)
-            direction = np.asarray([math.cos(heading), math.sin(heading)], dtype=np.float64)
-            normal = np.asarray([-direction[1], direction[0]], dtype=np.float64)
-            half_length = ego_length * 0.5
-            half_width = ego_width * 0.5
-            footprint = [
-                world + sign_x * half_length * direction + sign_y * half_width * normal
-                for sign_x in (-1.0, 1.0) for sign_y in (-1.0, 1.0)
-            ]
-            if any(not is_point_on_drivable_road(env, corner, margin=0.0) for corner in footprint):
-                boundary_flag = 1
-
-            t = max(0.0, (s - s0) / max(speed, 1.0))
-            collision, risk = path_obstacle_cost(
-                lane=lane,
-                s=s,
-                l=l,
-                ego_length=ego_length,
-                ego_width=ego_width,
-                obstacles=obstacles,
-                time_s=t,
-                collision_buffer=float(cfg["obstacle_collision_distance_m"]),
-                risk_distance=float(cfg["obstacle_risk_distance_m"]),
-            )
-            collision_flag = max(collision_flag, int(collision))
-            safety_cost += float(risk)
-
+        resolution = float(cfg["cost_resolution_m"])
+        key = (start_s, end_s)
+        if key not in cache:
+            x = np.linspace(0., length, int(math.ceil(length/resolution))+1)
+            s = start_s + x
+            t = (s-s0)/max(speed,1.)
+            cache[key] = (x,s,np.asarray([lane.heading_at(float(z)) for z in s]),
+                          np.asarray([lane_curvature(lane,float(z)) for z in s]),
+                          np.asarray([lane.width_at(float(z)) for z in s]),
+                          projected_obstacle_arrays(obstacles,lane,t))
+        x,s,ref_heading,kappa,widths,obs = cache[key]
+        l,dl,ddl = (evaluate_polynomial(coefficients,x,k) for k in range(3))
+        exp_value = np.exp(np.clip(-cfg['path_l_cost_param_k']*(np.abs(l)-cfg['path_l_cost_param_l0']),-40,40))
+        smooth = np.sum((l*l*cfg['path_l_cost']*(cfg['path_l_cost_param_b']+exp_value)/(1+exp_value)
+                         + dl*dl*cfg['path_dl_cost'] + ddl*ddl*cfg['path_ddl_cost'])*(length/(len(x)-1)))
+        ego_length,ego_width = float(ego.LENGTH),float(ego.WIDTH)
+        heading = ref_heading + np.arctan2(dl,1-kappa*l)
+        direction = np.stack((np.cos(heading),np.sin(heading)),axis=1)
+        normal = np.stack((-direction[:,1],direction[:,0]),axis=1)
+        world = lane_positions(lane,s,l)
+        signs = np.array([[-1,-1],[-1,1],[1,-1],[1,1]])
+        corners = world[:,None,:]+signs[None,:,0,None]*ego_length/2*direction[:,None,:]+signs[None,:,1,None]*ego_width/2*normal[:,None,:]
+        boundary = not points_on_drivable_road(env,corners).all()
+        if not is_change_lane:
+            boundary |= bool(np.any(np.abs(l)+ego_width/2+cfg['boundary_buffer_m']>widths/2))
+        half_s = (ego_length+np.asarray([o.length for o in obstacles]))/2+cfg['obstacle_collision_distance_m']
+        half_l = (ego_width+np.asarray([o.width for o in obstacles]))/2+0.25
+        dx = np.abs(s[:,None]-obs[:,:,0])-half_s
+        dy = np.abs(l[:,None]-obs[:,:,1])-half_l
+        collision = (dx<=0)&(dy<=0)
+        clearance = np.hypot(np.maximum(dx,0),np.maximum(dy,0))
+        risk = np.where(collision,cfg['obstacle_collision_cost'],np.where(clearance<cfg['obstacle_risk_distance_m'],20/(1+np.exp(-np.clip((cfg['obstacle_risk_distance_m']-clearance)*2,-40,40))),0))
         if is_final:
-            end_l = float(evaluate_polynomial(coefficients, length, 0))
-            smooth_cost += abs(end_l) * float(cfg["path_end_l_cost"])
-        return collision_flag, boundary_flag, safety_cost + smooth_cost
+            smooth += abs(l[-1])*cfg['path_end_l_cost']
+        return int(collision.any()), int(boundary), float(smooth+np.sum(risk))
 
     @staticmethod
     def _combine_cost(previous, edge):
@@ -239,7 +211,7 @@ class ApolloDpPathPlanner:
         )
         initial = _PathNode(s0, l0, dl0, ddl0, (0, 0, 0.0), None, None, s0)
         previous_nodes = [initial]
-        all_nodes = []
+        cache = {}
         for layer_index, points in enumerate(layers):
             current_nodes = []
             for node_s, node_l in points:
@@ -258,7 +230,7 @@ class ApolloDpPathPlanner:
                         lane=lane, env=env, ego=ego, obstacles=obstacles,
                         coefficients=curve, start_s=previous.s, end_s=node_s,
                         s0=s0, speed=speed, is_change_lane=is_change_lane,
-                        is_final=(layer_index == len(layers) - 1),
+                        is_final=(layer_index == len(layers) - 1), cache=cache,
                     )
                     total = self._combine_cost(previous.cost, edge)
                     if best is None or total < best[0]:
@@ -273,7 +245,7 @@ class ApolloDpPathPlanner:
                             lane=lane, env=env, ego=ego, obstacles=obstacles,
                             coefficients=curve, start_s=s0, end_s=node_s,
                             s0=s0, speed=speed, is_change_lane=is_change_lane,
-                            is_final=(layer_index == len(layers) - 1),
+                            is_final=(layer_index == len(layers) - 1), cache=cache,
                         )
                         total = self._combine_cost(initial.cost, edge)
                         if best is None or total < best[0]:
@@ -284,7 +256,6 @@ class ApolloDpPathPlanner:
                     )
             if not current_nodes:
                 raise RuntimeError(f"Apollo DP path graph has no feasible node at layer {layer_index}")
-            all_nodes.append(current_nodes)
             previous_nodes = current_nodes
 
         best_end = min(previous_nodes, key=lambda item: item.cost)

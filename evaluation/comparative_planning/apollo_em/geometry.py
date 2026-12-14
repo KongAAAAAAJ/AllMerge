@@ -97,25 +97,56 @@ def frenet_heading(lane, s: float, l: float, dl: float) -> float:
     return wrap_angle(float(lane.heading_at(float(s))) + math.atan2(float(dl), denominator))
 
 
-def is_point_on_drivable_road(env, point, margin: float = 0.0) -> bool:
-    """Check a point against the union of AllMerge lane surfaces."""
-    p = np.asarray(point, dtype=np.float64).reshape(2)
-    try:
-        lanes = env.road.network.lanes_dict().values()
-    except Exception:
-        return True
-    for lane in lanes:
-        try:
-            s, l = lane.local_coordinates(p)
-            s, l = float(s), float(l)
-            if 0.0 <= s <= float(lane.length):
-                half = float(lane.width_at(s)) * 0.5
-                if abs(l) <= max(0.0, half - float(margin)):
-                    return True
-        except Exception:
-            continue
-    return False
+def project_points(lane, points):
+    """Vectorized versions of AllMerge Straight/Sine/Circular local_coordinates."""
+    points = np.asarray(points, dtype=float)
+    kind = type(lane).__name__
+    if kind == "CircularLane":
+        delta = points - lane.center
+        angle = np.arctan2(delta[..., 1], delta[..., 0]) - lane.start_phase
+        angle = (angle + np.pi) % (2 * np.pi) - np.pi
+        return np.stack((lane.direction * angle * lane.radius,
+                         lane.direction * (lane.radius - np.linalg.norm(delta, axis=-1))), axis=-1)
+    if kind in ("StraightLane", "SineLane"):
+        delta = points - lane.start
+        s = delta @ lane.direction
+        l = delta @ lane.direction_lateral
+        if kind == "SineLane":
+            l = l - lane.amplitude * np.sin(lane.pulsation * s + lane.phase)
+        return np.stack((s, l), axis=-1)
+    return np.asarray([lane.local_coordinates(p) for p in points.reshape(-1, 2)]).reshape(points.shape)
 
+
+def points_on_drivable_road(env, points, margin=0.0):
+    points = np.asarray(points, dtype=float).reshape(-1, 2)
+    inside = np.zeros(len(points), dtype=bool)
+    for lane in env.road.network.lanes_dict().values():
+        s, l = project_points(lane, points).T
+        if type(lane).__name__ in ("StraightLane", "SineLane", "CircularLane"):
+            half = lane.width / 2
+        else:
+            half = np.asarray([lane.width_at(x) for x in s]) / 2
+        inside |= (s >= 0) & (s <= lane.length) & (np.abs(l) <= np.maximum(0, half-margin))
+        if inside.all():
+            break
+    return inside
+
+
+def is_point_on_drivable_road(env, point, margin=0.0):
+    return bool(points_on_drivable_road(env, [point], margin)[0])
+
+
+def lane_positions(lane, s, l):
+    s, l = np.broadcast_arrays(s, l)
+    kind = type(lane).__name__
+    if kind == "CircularLane":
+        phi = lane.direction * s / lane.radius + lane.start_phase
+        return lane.center + (lane.radius - l * lane.direction)[..., None] * np.stack((np.cos(phi), np.sin(phi)), axis=-1)
+    if kind in ("StraightLane", "SineLane"):
+        if kind == "SineLane":
+            l = l + lane.amplitude * np.sin(lane.pulsation * s + lane.phase)
+        return lane.start + s[..., None] * lane.direction + l[..., None] * lane.direction_lateral
+    return np.asarray([lane.position(float(a), float(b)) for a,b in zip(s.flat,l.flat)]).reshape(s.shape+(2,))
 
 def cumulative_distance(xy: Iterable) -> np.ndarray:
     points = np.asarray(xy, dtype=np.float64).reshape(-1, 2)

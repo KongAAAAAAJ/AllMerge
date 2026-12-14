@@ -63,6 +63,12 @@ def create_env(scenario, seed, eval_cfg, apollo_cfg, warmup):
     try:
         if (env.config['simulation_frequency'], env.config['policy_frequency']) != (10, 10):
             raise RuntimeError('Expected 10 Hz policy and simulation frequency')
+        dims = yaml.safe_load((ROOT/"configs/data/expert_collection.yaml").read_text(encoding="utf-8"))["vehicle_dimensions"]
+        for vehicle in env.controlled_vehicles:
+            vehicle.LENGTH = float(dims["length_m"])
+            vehicle.WIDTH = float(dims["width_m"])
+            vehicle.WHEELBASE = float(dims["wheelbase_m"])
+            vehicle.diagonal = float(np.hypot(vehicle.LENGTH, vehicle.WIDTH))
         for _ in range(warmup):
             _, _, term, trunc, _ = env.step(int(eval_cfg['group_action']))
             if term or trunc:
@@ -152,9 +158,9 @@ def audit_plans(env, plans, stages, requested, scenario_goals, tracking_cfg, apo
                     other = rectangles[j][k]
                     pair_min[k] = min(pair_min[k],box.distance(other)); pair_hit[k] |= box.intersects(other)
         # Verify the final trajectory against the actual ST bounds used by the optimizer.
-        from ..obstacle import st_bounds_at
-        st_upper = np.asarray([st_bounds_at(dp['st_boundaries'],t,path['path_length_m'])[1] for t in TIME])
-        st_excess = np.maximum(p['path_u']-st_upper,0.)
+        from ..obstacle import st_corridor
+        st_lower, st_upper = st_corridor(dp["st_boundaries"],TIME,dp["time_s"],dp["s_m"],path["path_length_m"])
+        st_excess = np.maximum(0.,np.maximum(st_lower-p["path_u"],p["path_u"]-st_upper))
         origin = np.asarray(v.position,dtype=float)
         xy = np.vstack([origin,p['xy']]); ds = np.linalg.norm(np.diff(xy,axis=0),axis=1)
         vprev = np.r_[float(v.speed),p['speed_mps'][:-1]]
@@ -167,7 +173,7 @@ def audit_plans(env, plans, stages, requested, scenario_goals, tracking_cfg, apo
         goal_progress = abs(l0)-abs(lend)
         lane_requested_change = tuple(goal) != tuple(v.lane_index)
         route_correct = tuple(actual)==tuple(goal)
-        dp_ok = not bool(diag['speed_dp_fallback']); qp_ok = bool(diag['speed_qp_solved']) and not diag['speed_qp_fallback']
+        dp_ok = diag['speed_dp_status']=='solved'; qp_ok = bool(diag['speed_qp_solved'])
         solver = str(diag['speed_qp_solver']); osqp_ok = solver.startswith('osqp_solved') and ';' not in solver
         accel_min,accel_max = float(np.min(p['accel_mps2'])),float(np.max(p['accel_mps2']))
         cfg_qp = apollo_cfg['speed_qp']; max_speed = float(cfg_qp['max_speed_mps'])
@@ -176,14 +182,15 @@ def audit_plans(env, plans, stages, requested, scenario_goals, tracking_cfg, apo
                      float(np.max(p['speed_mps'])) <= max_speed+0.05)
         row = dict(vehicle=i, lane_current=list(v.lane_index), lane_requested=list(goal), lane_used=list(actual),
                    scenario_goal=goal_lane, lane_requested_change=lane_requested_change,
-                   target_lane_fallback=bool(p.get('target_lane_fallback')) or not route_correct,
+                   target_lane_correct=route_correct, length_m=float(v.LENGTH), width_m=float(v.WIDTH),
                    initial_lateral_error_m=l0, end_lateral_error_m=lend, scenario_end_lateral_error_m=scenario_end,
                    lateral_progress_m=goal_progress, goal_direction_ok=(not lane_requested_change or goal_progress>0.05),
                    path_collision_flag=bool(diag['path_dp']['collision']), path_boundary_flag=bool(diag['path_dp']['out_of_boundary']),
                    path_cost=diag['path_dp']['total'], path_layers=diag['path_layers'], path_nodes=diag['path_nodes'],
                    path_length_m=diag['path_length_m'], path_ms=path_ms, speed_dp_ms=dp_ms, speed_qp_ms=qp_ms,
-                   speed_dp_status=diag['speed_dp_status'], speed_dp_fallback=not dp_ok, speed_dp_cost=diag['speed_dp_cost'],
-                   speed_qp_solved=bool(diag['speed_qp_solved']), speed_qp_solver=solver, speed_qp_fallback=diag['speed_qp_fallback'],
+                   speed_dp_status=diag['speed_dp_status'], speed_dp_cost=diag['speed_dp_cost'],
+                   dp_reachable_nodes=diag['speed_dp_reachable_nodes'], pid_limited_steps=diag['pid_limited_steps'], pid_min_gap_m=diag['pid_min_gap_m'],
+                   speed_qp_solved=bool(diag['speed_qp_solved']), speed_qp_solver=solver,
                    osqp_primary_ok=osqp_ok, st_boundary_count=len(dp['st_boundaries']), st_max_excess_m=float(st_excess.max()),
                    offroad_points=int(offroad.sum()), predicted_bg_collision_points=int(bg_hit.sum()),
                    predicted_pair_collision_points=int(pair_hit.sum()), min_bg_clearance_m=float(bg_min.min()),
@@ -191,13 +198,19 @@ def audit_plans(env, plans, stages, requested, scenario_goals, tracking_cfg, apo
                    min_speed_mps=float(np.min(p['speed_mps'])), max_speed_mps=float(np.max(p['speed_mps'])),
                    accel_min_mps2=accel_min, accel_max_mps2=accel_max, max_abs_jerk_mps3=float(np.max(np.abs(jerk))),
                    xy_speed_consistency_max_mps=float(consistency.max()), planned_distance_m=float(ds.sum()),
-                   tracker_accel_mps2=float(control['acceleration']), tracker_steer_rad=float(control['steering']), limits_ok=bool(limits_ok))
-        row['quality_ok'] = bool(dp_ok and qp_ok and osqp_ok and route_correct and not row['path_collision_flag'] and
-                                 not row['path_boundary_flag'] and row['goal_direction_ok'] and not offroad.any() and
-                                 not bg_hit.any() and not pair_hit.any() and st_excess.max()<=0.05 and limits_ok)
+                   planned_first_accel_mps2=float(p['accel_mps2'][0]), tracker_accel_mps2=float(control['acceleration']),
+                   raw_tracker_accel_mps2=tracking['raw_tracker_accel_mps2'],
+                   pid_accel_upper_mps2=tracking['pid_accel_upper_mps2'],
+                   accel_cap_ok=bool(tracking['pid_accel_upper_mps2'] is None or
+                                     control['acceleration'] <= tracking['pid_accel_upper_mps2'] + 1e-8),
+                   tracker_minus_planned_first_accel_mps2=float(control['acceleration']-p['accel_mps2'][0]),
+                   tracker_steer_rad=float(control['steering']), limits_ok=bool(limits_ok))
+        row['quality_ok'] = bool(dp_ok and qp_ok and osqp_ok and route_correct and not row['path_collision_flag'] and not row['path_boundary_flag'] and row['goal_direction_ok'] and not offroad.any() and
+                                 not bg_hit.any() and not pair_hit.any() and st_excess.max()<=0.05 and limits_ok and row['accel_cap_ok'] and
+                                 (row['pid_min_gap_m'] is None or row['pid_min_gap_m'] >= apollo_cfg['platoon_pid']['min_gap_m']-0.05))
         rows.append(row)
         details.append(dict(path=path, dp=dp, qp=qp, plan=p, tracking=tracking, offroad=offroad,
-                            bg_hit=bg_hit,pair_hit=pair_hit,bg_min=bg_min,pair_min=pair_min,st_upper=st_upper,
+                            bg_hit=bg_hit,pair_hit=pair_hit,bg_min=bg_min,pair_min=pair_min,st_lower=st_lower,st_upper=st_upper,
                             initial_position=origin, initial_heading=float(v.heading), length=float(v.LENGTH),width=float(v.WIDTH)))
     return rows,details
 
@@ -256,7 +269,7 @@ def main(argv=None):
     p.add_argument('--seeds',type=int,default=1,help='number of consecutive scene seeds')
     p.add_argument('--intent',choices=('both','rule','scenario'),default='both')
     p.add_argument('--warmup-steps',type=int,choices=(0,4),default=0)
-    p.add_argument('--output-dir',type=Path,default=ROOT/'outputs/apollo_em_stage_a')
+    p.add_argument('--output-dir',type=Path,default=ROOT/'outputs/apollo_em_stage_a_v2')
     args=p.parse_args(argv)
     if args.seeds<1: p.error('--seeds must be positive')
     import osqp  # Stage A intentionally fails early if the primary solver is unavailable.
@@ -268,11 +281,12 @@ def main(argv=None):
     write_json(out/'manifest.json',dict(scenarios=args.scenarios,seeds=list(range(args.seed_start,args.seed_start+args.seeds)),
         intents=intents,warmup_steps=args.warmup_steps,plant='kinematics snapshot (no TruckSim)',
         physical_case_reference=eval_cfg['primary_physical_case'],physical_payload_friction_active=False,
+        controlled_vehicle_dimensions=yaml.safe_load((ROOT/'configs/data/expert_collection.yaml').read_text(encoding='utf-8'))['vehicle_dimensions'],
         platform=platform.platform(),python=platform.python_version(),osqp=osqp.__version__,
         evaluation_config=eval_cfg,apollo_config=apollo_cfg,
         source_sha256={str(f.relative_to(ROOT)):hashlib.sha256(f.read_bytes()).hexdigest() for f in [
             ROOT/'evaluation/comparative_planning/runner.py',*sorted((ROOT/'evaluation/comparative_planning/apollo_em').glob('*.py')),
-            ROOT/'highway_env/envs/common/action.py']}))
+            ROOT/'highway_env/envs/common/action.py', ROOT/'highway_env/vehicle/trajectory_tracking.py', Path(__file__)]}))
     results=[]; failures=[]; rows=[]
     for sc in args.scenarios:
         for seed in range(args.seed_start,args.seed_start+args.seeds):
