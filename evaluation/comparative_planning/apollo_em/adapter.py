@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import replace
+import time
 
 import numpy as np
 from pathlib import Path
@@ -54,14 +55,51 @@ def load_apollo_em_config(config=None):
     return _merge_mapping(base, override)
 
 
+def _continued_straight_reference(network, lane_index, lane):
+    """Join unambiguous collinear road segments without changing the road."""
+    from highway_env.road.lane import StraightLane
+
+    if type(lane) is not StraightLane or not hasattr(network, "graph"):
+        return lane
+    reference = lane
+    edge_end = lane_index[1]
+    visited = {lane_index[0], edge_end}
+    while True:
+        candidates = []
+        for next_end, lanes in network.graph.get(edge_end, {}).items():
+            if next_end in visited:
+                continue
+            for candidate in lanes:
+                if (type(candidate) is StraightLane
+                        and np.allclose(candidate.start, reference.end, atol=1e-6, rtol=0)
+                        and np.allclose(candidate.direction, reference.direction, atol=1e-6, rtol=0)
+                        and np.isclose(candidate.width, reference.width)):
+                    candidates.append((next_end, candidate))
+        if len(candidates) != 1:
+            return reference
+        edge_end, successor = candidates[0]
+        reference = deepcopy(reference)
+        reference.end = successor.end.copy()
+        reference.length = float(np.linalg.norm(reference.end - reference.start))
+        visited.add(edge_end)
+
+
 class ApolloEMRuntime:
     """Cached planner runtime with a front-to-rear batch planning dependency."""
 
     def __init__(self, config=None):
         self.config = load_apollo_em_config(config)
         self.planner = ApolloEMPlanner(self.config)
+        self.last_latency_ms = None
 
     def plan_batch(self, env, vehicle_actions):
+        self.last_latency_ms = None
+        start = time.perf_counter()
+        plans = self._plan_batch(env, vehicle_actions)
+        self.last_latency_ms = (time.perf_counter() - start) * 1000.0
+        return plans
+
+    def _plan_batch(self, env, vehicle_actions):
         vehicles = list(env.controlled_vehicles)
         target_lane_indices = list(vehicle_actions.get("lane index", []))
         if len(target_lane_indices) != len(vehicles):
@@ -79,6 +117,7 @@ class ApolloEMRuntime:
             lane = env.road.network.get_lane(lane_index)
             if not lane.is_reachable_from(ego.position):
                 raise RuntimeError(f'Apollo target lane {lane_index} is unreachable')
+            lane = _continued_straight_reference(env.road.network, lane_index, lane)
             obstacles = snapshot_obstacles(env,ego)
             others = [v for v in vehicles if v is not ego]
             for j,other in enumerate(others):

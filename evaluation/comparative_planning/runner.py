@@ -478,14 +478,6 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
             planner_runtime_config["TransFuserAR"]["enabled"] = False
             planner_runtime_config["TrajectoryTracking"]["enabled"] = False
 
-        if method == "apollo_em":
-            original_plan = apollo_runtime.plan_batch
-            def timed_plan(*args, **kwargs):
-                start = time.perf_counter()
-                result = original_plan(*args, **kwargs)
-                apollo_runtime.last_latency_ms = (time.perf_counter() - start) * 1000
-                return result
-            apollo_runtime.plan_batch = timed_plan
         call_wall_latency = []
         timing = {key: [] for key in (
             "diffusion_latency_ms", "jtp_latency_ms", "jtp_linearization_ms",

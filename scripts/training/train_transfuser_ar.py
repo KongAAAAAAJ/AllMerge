@@ -341,6 +341,7 @@ def train(args, cfg=None) -> Path:
         atomic_torch_save(checkpoint, output_dir / "last.pt")
         if improved:
             atomic_torch_save(checkpoint, output_dir / "best.pt")
+        shutil.copy2(output_dir / "best.pt", output_dir / f"best_through_epoch_{epoch:04d}.pt")
         _write_history(output_dir / "loss.csv", history)
         print(
             f"[TransFuser-AR] epoch={epoch}/{max_epochs} "

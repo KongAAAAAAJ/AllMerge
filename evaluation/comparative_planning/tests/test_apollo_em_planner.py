@@ -157,3 +157,62 @@ def test_allmerge_adapter_publishes_plan_on_vehicle_and_environment():
     assert env.controlled_vehicles[0].latest_apollo_em_plan is plans[0]
     assert plans[0]["xy"].shape == (40, 2)
     assert env.apollo_em_config["tracking"]["lookahead_distance_m"] == 12.0
+
+
+def test_apollo_runtime_records_latency_after_config_replacement(monkeypatch):
+    from evaluation.comparative_planning.apollo_em import adapter
+
+    env = FakeEnv()
+    env.apollo_em_runtime = adapter.ApolloEMRuntime()
+    previous = env.apollo_em_runtime
+    assert previous.last_latency_ms is None
+    ticks = iter([10.0, 10.125, 20.0, 20.250])
+    monkeypatch.setattr(adapter.time, "perf_counter", lambda: next(ticks))
+    actions = {"lane index": [("road", "lane", 1)]}
+    plans = adapter.run_apollo_em_batch(env, actions, {"enabled": True})
+    assert env.apollo_em_runtime is not previous
+    assert len(plans) == 1
+    assert env.apollo_em_runtime.last_latency_ms == 125.0
+    assert np.all(np.isfinite(plans[0]["xy"]))
+    runtime = env.apollo_em_runtime
+    adapter.run_apollo_em_batch(env, actions, {"enabled": True})
+    assert env.apollo_em_runtime is runtime
+    assert runtime.last_latency_ms == 250.0
+
+
+def test_apollo_reference_continues_across_mainline_segment_end():
+    from highway_env.road.lane import StraightLane
+    from highway_env.road.road import RoadNetwork
+    from evaluation.comparative_planning.apollo_em.adapter import _continued_straight_reference
+
+    network = RoadNetwork()
+    first = StraightLane([0, 8], [320, 8], width=4)
+    network.add_lane("b", "c", first)
+    network.add_lane("c", "d", StraightLane([320, 8], [700, 8], width=4))
+    lane = _continued_straight_reference(network, ("b", "c", 0), first)
+    assert lane.length == 700
+    assert first.length == 320
+    assert np.allclose(lane.position(340, 0), [340, 8])
+    env = FakeEnv()
+    env.road.network = network
+    ego = env.controlled_vehicles[0]
+    ego.position = np.array([235.74302789, 8.01013875])
+    ego.lane_index = ("b", "c", 0)
+    ego.speed = 24.30274316224058
+    path = ApolloEMPlanner().path_planner.plan(
+        env=env, ego=ego, lane=lane, target_lane_index=ego.lane_index, obstacles=[])
+    assert path["path_s"][-1] > 320
+    assert path["path_length_m"] > 84.62318297
+
+
+def test_apollo_reference_does_not_extend_into_turn_or_missing_road():
+    from highway_env.road.lane import StraightLane
+    from highway_env.road.road import RoadNetwork
+    from evaluation.comparative_planning.apollo_em.adapter import _continued_straight_reference
+
+    network = RoadNetwork()
+    first = StraightLane([0, 0], [100, 0])
+    network.add_lane("a", "b", first)
+    assert _continued_straight_reference(network, ("a", "b", 0), first) is first
+    network.add_lane("b", "c", StraightLane([100, 0], [150, 50]))
+    assert _continued_straight_reference(network, ("a", "b", 0), first) is first
