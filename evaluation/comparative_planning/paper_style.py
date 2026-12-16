@@ -86,11 +86,12 @@ def method_legend(fig, methods, labels):
                ncol=min(2, len(methods)), frameon=False)
 
 
-def save_figure(fig, output_dir, stem):
+def save_figure(fig, output_dir, stem, *, tight_layout=True):
     import matplotlib.pyplot as plt
     output_dir = Path(output_dir)
-    fig.tight_layout(rect=(0, 0, 1, 0.88 if fig.legends else 1), pad=0.8,
-                     h_pad=0.8)
+    if tight_layout:
+        fig.tight_layout(rect=(0, 0, 1, 0.88 if fig.legends else 1), pad=0.8,
+                         h_pad=0.8)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         fig.canvas.draw()

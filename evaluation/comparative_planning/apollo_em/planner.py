@@ -8,6 +8,7 @@ from .obstacle import st_corridor
 from .path_dp import ApolloDpPathPlanner
 from .speed_dp import ApolloDpSpeedPlanner
 from .speed_qp import ApolloSplineQpSpeedPlanner
+from .errors import SpeedPlanningError
 
 
 class ApolloEMPlanner:
@@ -32,6 +33,12 @@ class ApolloEMPlanner:
             target_lane_index=target_lane_index,
             obstacles=obstacles,
         )
+        try:
+            return self._plan_speed(env, ego, lane, path, obstacles, lead)
+        except SpeedPlanningError as error:
+            return self._emergency_brake(env, ego, error)
+
+    def _plan_speed(self, env, ego, lane, path, obstacles, lead):
         dp_speed = self.speed_dp.plan(
             env=env,
             ego=ego,
@@ -61,7 +68,7 @@ class ApolloEMPlanner:
                 ego, lane, path, qp_speed, lead)
         lo,hi = st_corridor(dp_speed['st_boundaries'],time_grid,dp_speed['time_s'],dp_speed['s_m'],path['path_length_m'])
         if np.max(np.maximum(lo-relative_s,relative_s-hi)) > 0.05:
-            raise RuntimeError('Apollo final speed violates the DP-selected ST corridor')
+            raise SpeedPlanningError('final_speed', 'Apollo final speed violates the DP-selected ST corridor')
         relative_s,speed,accel,time_grid = relative_s[1:],speed[1:],accel[1:],time_grid[1:]
         path_s = np.interp(relative_s,path['path_u'],path['path_s'])
         path_l = np.interp(relative_s,path['path_u'],path['path_l'])
@@ -72,6 +79,7 @@ class ApolloEMPlanner:
             'speed_mps':speed, 'accel_mps2':accel, 'path_s':path_s, 'path_l':path_l, 'path_u':relative_s,
             'source':'Apollo-EM-DP-Path-DP-ST-QP-Spline-ST',
             'diagnostics':{
+                'fallback_used':False,
                 'path_dp':path['dp_path_cost'], 'path_layers':path['sample_layers'], 'path_nodes':path['sample_nodes'],
                 'speed_dp_status':dp_speed['dp_status'], 'speed_dp_cost':dp_speed['dp_cost'],
                 'speed_dp_reachable_nodes':dp_speed['reachable_nodes'],
@@ -81,6 +89,43 @@ class ApolloEMPlanner:
                 'pid_accel_upper_mps2':float(accel[0]) if lead is not None else None,
             },
         }
+
+    def _emergency_brake(self, env, ego, error):
+        """Return a dynamically bounded stop even when collision is unavoidable."""
+        times = np.arange(1, int(round(self.horizon_s/self.output_dt_s))+1)*self.output_dt_s
+        decel = float(self.speed_qp.config['min_deceleration_mps2'])
+        initial_speed = max(0., float(ego.speed))
+        moving_time = np.minimum(times, initial_speed / -decel)
+        distance = initial_speed*moving_time + .5*decel*moving_time**2
+        speed = np.maximum(0., initial_speed + decel*times)
+        accel = np.where(speed > 0., decel, 0.)
+        lane = env.road.network.get_lane(ego.lane_index)
+        s0, l0 = lane.local_coordinates(ego.position)
+        path_s = s0 + distance
+        path_l = np.full_like(times, l0)
+        heading = np.array([lane.heading_at(float(s)) for s in path_s])
+        return dict(time_s=times, xy=lane_positions(lane,path_s,path_l), heading=heading,
+                    speed_mps=speed, accel_mps2=accel, path_s=path_s,
+                    path_l=path_l, path_u=distance, source='Apollo-EM-Emergency-Brake',
+                    diagnostics=dict(fallback_used=True, fallback_stage=error.stage,
+                        fallback_reason=str(error), fallback_deceleration_mps2=decel,
+                        speed_dp_status=('failed' if error.stage=='speed_dp' else 'not_completed'),
+                        speed_qp_solved=False, speed_qp_solver=None,
+                        target_lane_change=False,
+                        pid_accel_upper_mps2=decel if initial_speed>0. else 0.))
+
+    def _following_command(self, gap, speed, accel, lead_speed, lead_next_speed,
+                           dt, integral, nominal_a):
+        cfg = self.pid
+        error = gap - (cfg['min_gap_m'] + cfg['time_gap_s'] * speed)
+        relative_v = lead_speed - speed - cfg['time_gap_s'] * accel
+        feedforward = (lead_next_speed - lead_speed) / dt
+        candidate_integral = integral + error * dt
+        pid = (feedforward + cfg['kp'] * error + cfg['ki'] * candidate_integral
+               + cfg['kd'] * relative_v)
+        if self.speed_qp.config['min_deceleration_mps2'] < pid < nominal_a:
+            integral = candidate_integral
+        return min(nominal_a, pid), integral
 
     def _coordinate_speed(self, ego, lane, path, qp, lead):
         """Lead-first PID on net bumper gap, capped by Apollo's nominal acceleration.
@@ -107,14 +152,9 @@ class ApolloEMPlanner:
             # optimizer separately handles other lateral/longitudinal conflicts.
             if overlap[k] and lead_u[k]>=s[k]:
                 gaps.append(float(gap))
-                error=gap-(cfg['min_gap_m']+cfg['time_gap_s']*v[k])
-                relative_v=lead['speed'][k]-v[k]-cfg['time_gap_s']*a[k]
-                feedforward=(lead['speed'][k+1]-lead['speed'][k])/dt
-                candidate_integral=integral+error*dt
-                pid=feedforward+cfg['kp']*error+cfg['ki']*candidate_integral+cfg['kd']*relative_v
-                command=min(nominal_a,pid)
-                if amin < pid < nominal_a:
-                    integral=candidate_integral
+                command, integral = self._following_command(
+                    gap, v[k], a[k], lead['speed'][k], lead['speed'][k+1],
+                    dt, integral, nominal_a)
             else:
                 integral=0.
             # Respect physical deceleration and nonnegative speed.
@@ -128,5 +168,5 @@ class ApolloEMPlanner:
         gaps.extend((lead_u[-1:]-s[-1:]-half_lengths)[overlap[-1:] & (lead_u[-1:]>=s[-1:])].tolist())
         min_gap=min(gaps) if gaps else None
         if min_gap is not None and min_gap<cfg["min_gap_m"]-0.05:
-            raise RuntimeError(f"Apollo PID minimum following gap violated: {min_gap:.3f} m")
+            raise SpeedPlanningError('following_gap', f"Apollo PID minimum following gap violated: {min_gap:.3f} m")
         return s,v,a,limited,min_gap

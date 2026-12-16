@@ -448,6 +448,20 @@ python -m evaluation.comparative_planning.runner ^
   --output-dir G:/all_merge/outputs/compare/evaluation
 ```
 
+#### 4模型smoke评估
+python -m evaluation.comparative_planning.runner ^
+  --eval-config evaluation/comparative_planning/config.yaml ^
+  --checkpoint-k2-fuel G:/all_merge/outputs/compare/k2_fuel/best.pt ^
+  --checkpoint-k2-vt-cpfm G:/all_merge/outputs/compare/k2_vt_cpfm/best.pt ^
+  --checkpoint-transfuser-ar G:/all_merge/outputs/compare/transfuser_ar/best.pt ^
+  --scenarios straight,curved,merge_in,merge_out ^
+  --physical-cases L4_MU08-Fuel ^
+  --episodes 1 ^
+  --seed-start 0 ^
+  --figure-seed 0 ^
+  --duration 5 ^
+  --output-dir G:/all_merge/outputs/compare/evaluation_smoke
+
 #### 只评估两个模型
 python -m evaluation.comparative_planning.runner ^
   --eval-config evaluation/comparative_planning/config.yaml ^

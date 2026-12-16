@@ -92,14 +92,15 @@ def test_pid_replans_speed_and_position_when_lead_brakes():
     assert np.allclose(np.diff(sf)/.1,(v[:-1]+v[1:])/2) and sf[-1]<s[-1]
 
 
-def test_qp_failure_is_not_replaced_with_another_trajectory(monkeypatch):
+def test_qp_reports_solver_failure_to_planner(monkeypatch):
     import pytest
     from .. import speed_qp
+    from ..errors import SpeedPlanningError
     class FailedSolver:
         def setup(self,**kwargs): pass
         def solve(self): return SimpleNamespace(x=None,info=SimpleNamespace(status='primal infeasible'))
     monkeypatch.setattr(speed_qp.osqp,'OSQP',FailedSolver)
-    with pytest.raises(RuntimeError,match='QP failed'):
+    with pytest.raises(SpeedPlanningError,match='QP failed'):
         speed_qp.ApolloSplineQpSpeedPlanner()._solve_osqp(np.eye(2),np.zeros(2),np.eye(2),np.zeros(2),np.ones(2))
 
 

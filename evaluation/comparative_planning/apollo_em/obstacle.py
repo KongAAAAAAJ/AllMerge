@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .geometry import project_points
+from .errors import SpeedPlanningError
 
 
 @dataclass(frozen=True)
@@ -24,6 +25,7 @@ class ObstacleState:
     trajectory_time: np.ndarray | None = None
     trajectory_xy: np.ndarray | None = None
     trajectory_heading: np.ndarray | None = None
+    planned_predecessor: bool = False
 
     def positions_at(self, times):
         times = np.asarray(times, dtype=float)
@@ -95,7 +97,7 @@ def build_st_boundaries(*, lane, path_s, path_l, path_u, ego_length,
         angle = obstacle.headings_at(times)-ref_heading
         obs_half_s = (obstacle.length*np.abs(np.cos(angle)) + obstacle.width*np.abs(np.sin(angle)))/2
         obs_half_l = (obstacle.width*np.abs(np.cos(angle)) + obstacle.length*np.abs(np.sin(angle)))/2
-        gap_buffer = max(buffer_m,predecessor_gap_m) if obstacle.source=="controlled" and obstacle.trajectory_time is not None else buffer_m
+        gap_buffer = max(buffer_m,predecessor_gap_m) if obstacle.planned_predecessor else buffer_m
         half_gap = ego_length/2 + obs_half_s + gap_buffer
         lo, hi = center_u-half_gap, center_u+half_gap
         active = (np.abs(ref_l-obs_l) <= ego_width/2+obs_half_l+0.4) & (hi >= 0.) & (lo <= path_u[-1])
@@ -120,12 +122,12 @@ def st_corridor(boundaries, times, dp_time, dp_s, path_length):
         below = np.all(reference <= b['lower_s']+1e-7)
         above = np.all(reference >= b['upper_s']-1e-7)
         if not (below or above):
-            raise RuntimeError('DP crosses an ST occupancy band')
+            raise SpeedPlanningError('st_corridor', 'DP crosses an ST occupancy band')
         mask = (times >= bt[0]-1e-8) & (times <= bt[-1]+1e-8)
         if below:
             upper[mask] = np.minimum(upper[mask],np.interp(times[mask],bt,b['lower_s']))
         else:
             lower[mask] = np.maximum(lower[mask],np.interp(times[mask],bt,b['upper_s']))
     if np.any(lower > upper):
-        raise RuntimeError('Empty DP-selected ST corridor')
+        raise SpeedPlanningError('st_corridor', 'Empty DP-selected ST corridor')
     return lower, upper

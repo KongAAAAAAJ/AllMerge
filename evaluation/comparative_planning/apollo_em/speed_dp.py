@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from .errors import SpeedPlanningError
+
 from .obstacle import build_st_boundaries, st_intervals_at, st_corridor
 
 
@@ -135,7 +137,7 @@ class ApolloDpSpeedPlanner:
             velocity[ti,cols]=v[best]; acceleration[ti,cols]=a[best]
             counts.append(int(len(cols)))
             if not len(cols):
-                raise RuntimeError(f'Apollo DP ST infeasible at t={t1:.2f}s; reachable nodes={counts}')
+                raise SpeedPlanningError('speed_dp', f'Apollo DP ST infeasible at t={t1:.2f}s; reachable nodes={counts}')
         row=int(np.argmin(costs[-1])); rows=[row]
         for ti in range(n_t-1,0,-1):
             row=int(predecessor[ti,row]); rows.append(row)

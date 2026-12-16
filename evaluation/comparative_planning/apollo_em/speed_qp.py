@@ -12,6 +12,7 @@ from scipy import sparse
 import osqp
 
 from .obstacle import st_corridor
+from .errors import SpeedPlanningError
 
 
 class ApolloSplineQpSpeedPlanner:
@@ -157,7 +158,7 @@ class ApolloSplineQpSpeedPlanner:
         result = solver.solve()
         status = str(result.info.status).lower()
         if result.x is None or status != 'solved':
-            raise RuntimeError(f'Apollo ST QP failed: {status}')
+            raise SpeedPlanningError('speed_qp', f'Apollo ST QP failed: {status}')
         return np.asarray(result.x), f'osqp_{status}'
 
     def plan(self, *, dp_speed: dict, path_length: float, initial_speed: float,
@@ -201,7 +202,7 @@ class ApolloSplineQpSpeedPlanner:
         upper = np.concatenate((upper, [0.0, float(initial_speed)]))
         solution, solver_status = self._solve_osqp(P,q,A,lower,upper)
         if np.max(np.maximum(lower-A@solution,A@solution-upper)) > 0.05:
-            raise RuntimeError('Apollo ST QP constraint residual exceeds 0.05')
+            raise SpeedPlanningError('speed_qp', 'Apollo ST QP constraint residual exceeds 0.05')
 
         output_s = self._basis(output_times,knots,order,0) @ solution
         output_v = self._basis(output_times,knots,order,1) @ solution

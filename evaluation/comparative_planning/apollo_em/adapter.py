@@ -10,7 +10,7 @@ from pathlib import Path
 
 import yaml
 
-from .obstacle import snapshot_obstacles
+from .obstacle import snapshot_obstacles, _vehicle_velocity
 from .planner import ApolloEMPlanner
 
 
@@ -91,6 +91,61 @@ class ApolloEMRuntime:
         self.config = load_apollo_em_config(config)
         self.planner = ApolloEMPlanner(self.config)
         self.last_latency_ms = None
+        self._intent_vehicles = ()
+        self._intents = []
+        self._intent_time = 0.0
+
+    def _predict_intents(self, vehicles, now):
+        """Reintegrate communicated acceleration from the measured batch state."""
+        if (len(vehicles) != len(self._intent_vehicles)
+                or any(v is not old for v, old in zip(vehicles, self._intent_vehicles))):
+            self._intents = []
+            self._intent_vehicles = tuple(vehicles)
+        elapsed = now - self._intent_time
+        horizon, step = self.planner.horizon_s, self.planner.output_dt_s
+        times = np.linspace(0., horizon, int(round(horizon / step)) + 1)
+        if self._intents:
+            remaining = self._intents[0]['time'][-1] - elapsed
+            if 0. < remaining < horizon:
+                times = np.unique(np.round(np.r_[times, remaining], 10))
+        cfg = self.planner.speed_qp.config
+        amin, amax = cfg['min_deceleration_mps2'], cfg['max_acceleration_mps2']
+        predictions = {}
+        lead = None
+        for index, vehicle in enumerate(vehicles):
+            motion = _vehicle_velocity(vehicle)
+            angle = np.arctan2(motion[1], motion[0]) if vehicle.speed > 0. else vehicle.heading
+            direction = np.array([np.cos(angle), np.sin(angle)])
+            xy = np.empty((len(times), 2)); xy[0] = vehicle.position
+            speed = np.zeros(len(times)); speed[0] = vehicle.speed
+            accel = np.zeros(len(times)); accel[0] = vehicle.measured_acceleration[0]
+            integral = 0.
+            history = self._intents[index] if self._intents else None
+            for k, dt in enumerate(np.diff(times)):
+                following = np.clip(accel[0], amin, amax)
+                if lead is not None:
+                    delta = lead['xy'][k] - xy[k]
+                    lateral = direction[0]*delta[1] - direction[1]*delta[0]
+                    overlap = abs(lateral) <= (vehicle.WIDTH + lead['width'])/2 + .4
+                    if overlap and np.dot(delta, direction) >= 0.:
+                        gap = np.dot(delta, direction) - (vehicle.LENGTH + lead['length'])/2
+                        following, integral = self.planner._following_command(
+                            gap, speed[k], accel[k], lead['speed'][k], lead['speed'][k+1],
+                            dt, integral, amax)
+                    else:
+                        integral = 0.
+                sample_time = elapsed + (times[k] + times[k+1])/2
+                command = (np.interp(sample_time, history['time'], history['accel'])
+                           if history is not None and sample_time <= history['time'][-1]
+                           else following)
+                command = max(amin, -speed[k]/dt, min(amax, command))
+                speed[k+1] = np.clip(speed[k] + command*dt, 0., cfg['max_speed_mps'])
+                accel[k+1] = (speed[k+1] - speed[k])/dt
+                xy[k+1] = xy[k] + direction * .5*(speed[k] + speed[k+1])*dt
+            lead = dict(time=times, xy=xy, heading=np.full(len(times), vehicle.heading),
+                        speed=speed, length=float(vehicle.LENGTH), width=float(vehicle.WIDTH))
+            predictions[id(vehicle)] = lead
+        return predictions
 
     def plan_batch(self, env, vehicle_actions):
         self.last_latency_ms = None
@@ -108,10 +163,10 @@ class ApolloEMRuntime:
                 f"controlled vehicle count {len(vehicles)}"
             )
         plans = []
-        predictions = {}
+        now = float(env.time)
+        predictions = self._predict_intents(vehicles, now)
         # Controlled vehicles are spawned in front-to-rear order by AllMerge.
-        # Positions remain frozen; only predicted predecessor trajectories are
-        # passed forward through the batch.
+        # Current predecessor plans supersede the frozen previous-batch intents.
         for index,(ego, requested_lane_index) in enumerate(zip(vehicles,target_lane_indices)):
             lane_index = requested_lane_index or ego.lane_index
             lane = env.road.network.get_lane(lane_index)
@@ -121,16 +176,21 @@ class ApolloEMRuntime:
             obstacles = snapshot_obstacles(env,ego)
             others = [v for v in vehicles if v is not ego]
             for j,other in enumerate(others):
-                if id(other) in predictions:
-                    pred=predictions[id(other)]
-                    obstacles[j]=replace(obstacles[j],trajectory_time=pred['time'],trajectory_xy=pred['xy'],trajectory_heading=pred['heading'])
+                pred=predictions[id(other)]
+                obstacles[j]=replace(obstacles[j],trajectory_time=pred['time'],trajectory_xy=pred['xy'],
+                                     trajectory_heading=pred['heading'],
+                                     planned_predecessor=any(other is v for v in vehicles[:index]))
             lead=predictions[id(vehicles[index-1])] if index else None
             plan = self.planner.plan(env=env,ego=ego,lane=lane,target_lane_index=lane_index,obstacles=obstacles,lead=lead)
-            plan['target_lane_index']=tuple(lane_index)
+            plan['target_lane_index']=tuple(ego.lane_index if plan['diagnostics']['fallback_used'] else lane_index)
             plans.append(plan)
             predictions[id(ego)]=dict(time=np.r_[0.,plan['time_s']],xy=np.vstack((ego.position,plan['xy'])),
                                       heading=np.r_[ego.heading,plan['heading']],speed=np.r_[ego.speed,plan['speed_mps']],
                                       length=float(ego.LENGTH),width=float(ego.WIDTH))
+        self._intents = [dict(time=np.r_[0., p['time_s']],
+                              accel=np.r_[v.measured_acceleration[0], p['accel_mps2']])
+                         for v, p in zip(vehicles, plans)]
+        self._intent_time = now
         return plans
 
 

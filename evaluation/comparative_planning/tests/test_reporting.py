@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from PIL import Image
+import numpy as np
 
 from evaluation.comparative_planning.metrics import summarize_comparison
 from evaluation.comparative_planning.reporting import generate_paper_outputs
@@ -28,7 +28,7 @@ class ComparativeReportingTests(unittest.TestCase):
                             episode_dir = root / "episodes" / method / case / scenario
                             episode_dir.mkdir(parents=True, exist_ok=True)
                             row = {
-                                "scene_image_path": str(episode_dir / f"seed_{seed:03d}.png"),
+                                "vehicle_dimensions": [{"length_m": 8., "width_m": 2.6}] * 3,
                                 "evaluation_duration_s": 3.0 + seed,
                                 "method": method, "scenario": scenario, "seed": seed,
                                 "physical_case": case,
@@ -51,7 +51,15 @@ class ComparativeReportingTests(unittest.TestCase):
                                 "max_abs_lateral_accel_mps2": 1.5 + 0.1 * method_index,
                             }
                             rows.append(row)
-                            Image.new("RGB", (1280, 300), "white").save(row["scene_image_path"])
+                            positions = np.array([[[170., 4.], [155., 4.], [140., 4.]],
+                                                  [[172., 4.], [157., 4.], [142., 4.]]])
+                            np.savez(episode_dir / f"seed_{seed:03d}.npz",
+                                     time_s=[0., .1], position_m=positions,
+                                     heading_rad=np.zeros((2, 3)),
+                                     background_positions=np.array([[[190., 0.]], [[192., 0.]]]),
+                                     planned_xy_world=(positions[:1, :, None, :]
+                                         + np.arange(40)[None, None, :, None] * [1., 0.]),
+                                     plan_time_s=[0.])
                             (episode_dir / f"seed_{seed:03d}.json").write_text(
                                 json.dumps(row), encoding="utf-8"
                             )
