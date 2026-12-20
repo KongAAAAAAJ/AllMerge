@@ -667,7 +667,16 @@ class MultiAgentAction(ActionType):
             self.env.latest_planner_road_geometry = a1_road_geometry
 
         output = runtime.infer(
-            features, jtp_inputs=jtp_inputs, a1_road_geometry=a1_road_geometry
+            features, jtp_inputs=jtp_inputs, a1_road_geometry=a1_road_geometry,
+            platoon_inputs=dict(
+                time_s=float(self.env.time)-1./float(self.env.config['policy_frequency']),
+                vehicle_ids=[id(v) for v in self.env.controlled_vehicles],
+                dimensions=[[float(v.LENGTH), float(v.WIDTH)] for v in self.env.controlled_vehicles],
+                pose0=[[float(v.position[0]), float(v.position[1]), float(v.heading)]
+                       for v in self.env.controlled_vehicles],
+                current_controls=[[float(v.action['acceleration']), float(v.action['steering'])]
+                                  for v in self.env.controlled_vehicles],
+            ) if is_control_runtime else None,
         )
         self.env.latest_diffusion_output = output
         self.env.latest_diffusion_jtp_diagnostics = output.get("jtp_diagnostics", {})

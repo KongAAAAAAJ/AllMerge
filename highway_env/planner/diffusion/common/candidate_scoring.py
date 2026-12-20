@@ -1,8 +1,8 @@
 """Safety-first, target-point-independent scoring of TRACE diffusion candidates.
 
 The same deterministic selector is called by training, inference and paper
-/evaluation entry points.  It uses only current scene observations, candidate
-K2 execution predictions, road geometry and calibrated vehicle parameters.
+/evaluation entry points. It uses current observations, candidate K2 execution
+predictions, optional communicated platoon intentions, road geometry and vehicle parameters.
 No expert future trajectory or navigation target-point distance enters the
 candidate score.
 """
@@ -113,6 +113,7 @@ def score_candidate_modes(
     fuel_parameters: FuelParameters | None,
     fuel_source: str,
     execution_kind: str,
+    platoon_prediction: Mapping[str, torch.Tensor] | None = None,
 ):
     """Select one candidate by safety feasibility, violation severity, efficiency.
 
@@ -152,18 +153,20 @@ def score_candidate_modes(
     )
     zero = flat_poses.new_zeros(batch * modes)
 
-    # All currently observed surrounding vehicles, including controlled
-    # platoon members, are propagated with the same constant-velocity rule in
-    # training and online inference.  Expert future platoon references are not
-    # used by this selector.
+    # Online platoon communication replaces controlled-agent CV predictions.
+    # Training without communication still uses observed-agent predictions.
     if "agent_states" not in features or "agent_valid_mask" not in features:
         raise KeyError("Candidate scoring requires observed agent_states and agent_valid_mask")
     other_poses, other_dims, other_valid = background_constant_velocity_poses(
         features["agent_states"], features["agent_valid_mask"], features["ego_state"],
         horizon_steps=steps - 1, dt=dt, include_controlled=bool(
-            scoring_config.get("include_controlled_agents", True)
+            scoring_config.get("include_controlled_agents", True) and platoon_prediction is None
         ),
     )
+    if platoon_prediction is not None:
+        other_poses = torch.cat((other_poses, platoon_prediction['poses']), dim=1)
+        other_dims = torch.cat((other_dims, platoon_prediction['dimensions']), dim=1)
+        other_valid = torch.cat((other_valid, platoon_prediction['valid']), dim=1)
     if other_poses.shape[1] == 0:
         collision_loss = zero
         ttc_loss = zero

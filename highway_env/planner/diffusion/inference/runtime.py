@@ -53,6 +53,8 @@ class DiffusionPlannerRuntime(TrajectoryDiffusionRuntime):
                 inference_steps=runtime_config.get('control_inference_steps'),
                 jtp_enabled=self.jtp_enabled,
                 jtp_config=runtime_config.get('jtp_config', 'configs/projection/jtp.yaml'),
+                candidate_scoring=runtime_config.get('candidate_scoring'),
+                fuel_source=runtime_config.get('fuel_source'),
             )
             self.device = self._control_delegate.device
             self.model = self._control_delegate.model
@@ -65,11 +67,12 @@ class DiffusionPlannerRuntime(TrajectoryDiffusionRuntime):
 
         super().__init__(runtime_config)
 
-    def infer(self, numpy_features, *, jtp_inputs=None, a1_road_geometry=None):
+    def infer(self, numpy_features, *, jtp_inputs=None, a1_road_geometry=None, platoon_inputs=None):
         if hasattr(self, '_control_delegate'):
             result = self._control_delegate.infer(
                 numpy_features, jtp_inputs=jtp_inputs,
                 a1_road_geometry=a1_road_geometry,
+                platoon_inputs=platoon_inputs,
             )
             self.last_latency_ms = self._control_delegate.last_latency_ms
             return result

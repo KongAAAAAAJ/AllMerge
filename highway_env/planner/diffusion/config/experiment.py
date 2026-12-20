@@ -63,4 +63,6 @@ def runtime_settings(cfg: dict) -> dict:
         if values.get('diffusion_spline_enabled') or values.get('diffusion_execution_enabled'):
             raise ValueError('Control mode already provides dense rollout; disable spline/execution')
         settings['control_inference_steps'] = int(cfg['control']['inference_steps'])
+        settings['candidate_scoring'] = cfg['losses']['candidate_scoring']
+        settings['fuel_source'] = cfg['losses']['fuel']['source']
     return settings

@@ -22,6 +22,7 @@ from .reporting import generate_paper_outputs, write_csv, fuel_coverage_warnings
 
 ROOT = Path(__file__).resolve().parents[2]
 METHODS = ("trace_k2_fuel", "trace_k2_vt_cpfm", "apollo_em", "transfuser_ar")
+EXPERT_METHOD = "expert_polynomial"
 SCENARIOS = ("straight", "curved", "merge_in", "merge_out")
 SMOKE_TRANSFUSER_AR_CHECKPOINT_SHA256 = "814fcc58eb36d03c296ef058288e324c4b8ea5004634f25eb6eb6fd3a414bf76"
 APOLLO_R3_SOURCE_ARCHIVE_SHA256 = "4d06882e139b947a047ccc68983fa717982a789cea8bdfe9d671cd6b332faa42"
@@ -148,10 +149,12 @@ def _build_environment_config(scenario, config, checkpoint, jtp_config,
             "device": "auto",
         }
         planner["TrajectoryTracking"]["enabled"] = True
+    elif method == EXPERT_METHOD:
+        pass  # Execute the unchanged Polynomial expert and its native controller.
     else:
         raise ValueError(f"Unknown comparative planning method: {method}")
 
-    planner["ExpertTrajectory"]["enabled"] = False
+    planner["ExpertTrajectory"]["enabled"] = method == EXPERT_METHOD
     planner["features"]["anchors"]["enabled"] = False
 
     overrides = scenario_trucksim_config(
@@ -356,11 +359,6 @@ def _validate_model_checkpoint(config_path, checkpoint_path, method, platoon_siz
     config = load_mode_yaml(config_path)
     if config["output_space"] != "control":
         raise ValueError(f"{config_path} must use output_space=control")
-    candidate_fuel_weight = float(
-        config["losses"]["candidate_scoring"]["efficiency"]["fuel_weight"]
-    )
-    if not math.isclose(candidate_fuel_weight, 0.0, abs_tol=1e-12):
-        raise ValueError("Comparative evaluation freezes online candidate fuel_weight=0.0")
     model, payload = load_control_checkpoint(checkpoint_path, device="cpu")
     if model.vehicle_model.kind != "koopman_k2":
         raise ValueError(f"{checkpoint_path} does not contain a K2 execution model")
@@ -377,6 +375,7 @@ def _validate_model_checkpoint(config_path, checkpoint_path, method, platoon_siz
         "control_config": payload["control_config"],
         "anchors_config": payload["anchors_config"],
         "candidate_scoring": config["losses"]["candidate_scoring"],
+        "fuel_objective_source": config["losses"]["fuel"]["source"],
         "execution_config": payload["execution_config"],
         "fuel_enabled": actual_fuel,
         "checkpoint_sha256": sha256_file(checkpoint_path),
@@ -425,6 +424,8 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
         apollo_runtime = ApolloEMRuntime({"config_yaml": str(config_path)})
     elif method == "transfuser_ar":
         pass  # Neural runtime is owned by the group process.
+    elif method == EXPERT_METHOD:
+        pass
     else:
         raise ValueError(f"Unknown comparative planning method: {method}")
 
@@ -488,6 +489,17 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
         plan_times, planned_xy, target_points, planning_latency = [], [], [], []
         plan_sources, plan_diagnostics = [], []
         jtp_statuses, jtp_constraint_flags = [], []
+        expert_stage_times = []
+        if method == EXPERT_METHOD:
+            for vehicle in vehicles:
+                original_plan = vehicle.polynomial_planning
+                def measured_plan(*args, _original=original_plan, **kwargs):
+                    start = time.perf_counter()
+                    planned = _original(*args, **kwargs)
+                    if capture_plan:
+                        expert_stage_times.append((time.perf_counter()-start)*1000)
+                    return planned
+                vehicle.polynomial_planning = measured_plan
 
         def timed_act(action):
             if not capture_plan:
@@ -495,6 +507,7 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
             origins = np.asarray([vehicle.position for vehicle in vehicles], dtype=np.float64)
             headings_at_plan = np.asarray([vehicle.heading for vehicle in vehicles], dtype=np.float64)
             start = time.perf_counter()
+            expert_stage_times.clear()
             result = original_act(action)
             call_wall_latency.append((time.perf_counter() - start) * 1000)
             if is_trace:
@@ -502,6 +515,10 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
                 planning_latency.append(float(output["planning_latency_ms"]))
                 for key in timing:
                     timing[key].append(float(output[key]))
+            elif method == EXPERT_METHOD:
+                planning_latency.append(float(sum(expert_stage_times)))
+                for key in timing:
+                    timing[key].append(0.0)
             else:
                 runtime = env.apollo_em_runtime if method == "apollo_em" else env.transfuser_ar_runtime
                 planning_latency.append(float(runtime.last_latency_ms))
@@ -514,15 +531,21 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
                 "trace_k2_vt_cpfm": "Diffusion-Joint-Trajectory-Projection-Control" if jtp_enabled else "Diffusion-Nominal-Control",
                 "apollo_em": "Apollo-EM",
                 "transfuser_ar": "TransFuser-AR",
+                EXPERT_METHOD: "Polynomial",
             }[method]
             if any(not str(value).startswith(expected_prefix) for value in source):
                 raise RuntimeError(
                     f"A post-warmup {method} truck did not execute the expected planner: {source}"
                 )
-            trajectory = np.asarray(
-                getattr(env, "latest_comparative_trajectory_world", None),
-                dtype=np.float32,
-            )
+            if method == EXPERT_METHOD:
+                local = np.asarray(env.latest_expert_trajectory['future_trajectory_dense'])
+                c, s = np.cos(headings_at_plan)[:,None], np.sin(headings_at_plan)[:,None]
+                trajectory = np.stack((c*local[...,0]-s*local[...,1],
+                                       s*local[...,0]+c*local[...,1]),axis=-1)+origins[:,None]
+                env.latest_comparative_trajectory_world = trajectory.astype(np.float32)
+            else:
+                trajectory = np.asarray(
+                    getattr(env, "latest_comparative_trajectory_world", None), dtype=np.float32)
             if trajectory.shape != (int(platoon_size), 40, 2):
                 raise RuntimeError(
                     f"Expected common world trajectories [N,40,2], got {trajectory.shape}"
@@ -541,6 +564,12 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
             ))
             plan_sources.append(list(source))
             diagnostics = getattr(env, "latest_comparative_plan_diagnostics", [])
+            if is_trace:
+                diagnostics = [
+                    {**diag, 'platoon': communicated,
+                     'online_candidate_scoring': output['online_candidate_scoring']}
+                    for diag, communicated in zip(diagnostics, output['platoon_diagnostics'])
+                ]
             if method == "apollo_em":
                 diagnostics = [
                     {**diag, "tracking": dict(vehicle.path["tracking_diagnostics"]),
@@ -857,6 +886,13 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
                 env.close()
 
 
+def _expert_spec():
+    config = ROOT / 'configs/data/expert_collection.yaml'
+    return dict(label='Polynomial Expert', config=config, checkpoint=None,
+        metadata=dict(checkpoint_sha256=None, config_sha256=sha256_file(config),
+                      fuel_enabled=None, planner_type='polynomial_expert_native_controller'))
+
+
 def _method_specs(eval_cfg, checkpoint_overrides, methods=METHODS):
     """Validate each registered planner and return its runtime artifacts."""
     specs = {}
@@ -864,6 +900,9 @@ def _method_specs(eval_cfg, checkpoint_overrides, methods=METHODS):
     candidate_scoring_reference = None
 
     for method in methods:
+        if method == EXPERT_METHOD:
+            specs[method] = _expert_spec()
+            continue
         method_cfg = eval_cfg["methods"][method]
         config_path = resolve_path(method_cfg["config"])
         if not config_path.is_file():
@@ -1150,7 +1189,7 @@ def _write_outputs(rows, *, output_dir, methods, scenarios, physical_cases,
         "Overall table values use equal-weight averaging across the registered scenario categories. The current source registers four scenario classes.",
         "Fuel mass is integrated from the TruckSim-calibrated FuelRate map using measured engine speed and the applied throttle command, then converted with the configured diesel density.",
         "The common Polynomial warmup is included in safety/stability and fuel metrics, but excluded from planning latency.",
-        "The two TRACE checkpoints differ in their configured training fuel objectives; shared TRACE inference candidate scoring keeps fuel_weight=0.0.",
+        "TRACE online candidate scoring uses normalized fuel/progress utility with shared configured weights; each variant uses its own trained fuel objective source. Platoon selection proceeds front-to-rear using communicated post-JTP intentions.",
         "Apollo EM and TransFuser-AR use the same Pure Pursuit and longitudinal speed-tracking interface; TRACE retains direct projected-control execution.",
         "Evaluation uses a fixed horizon with early termination only for collision or road departure; geometry uses the common scene frame.",
         "Expert-trajectory deviation figures use paired open-loop ADE/FDE runs when method-specific directories are provided.",
@@ -1215,7 +1254,38 @@ def _run_check(eval_cfg, method_specs, scenarios, physical_cases, koopman_config
     }, indent=2, ensure_ascii=False))
 
 
+def _write_expert_reference(rows, *, output_dir, methods, scenarios, physical_cases,
+                            primary_case, method_labels, manifest):
+    from .reporting import write_paper_table
+    destination = Path(output_dir) / 'expert_reference'
+    destination.mkdir(parents=True, exist_ok=True)
+    summary = summarize_comparison(rows, methods=methods, scenarios=scenarios,
+        primary_case=primary_case, payload_cases=physical_cases)
+    expert_only = summarize_comparison([r for r in rows if r['method']==EXPERT_METHOD],
+        methods=[EXPERT_METHOD], scenarios=scenarios, primary_case=primary_case,
+        payload_cases=physical_cases)
+    for name, data in [('comparison_summary',summary),('expert_only_summary',expert_only),
+                       ('run_manifest',manifest)]:
+        (destination / (name+'.json')).write_text(json.dumps(data,indent=2,ensure_ascii=False),encoding='utf-8')
+    write_csv(destination/'paper_metrics.csv',[
+        dict(method=m,method_label=method_labels[m],**summary['overall'][m]) for m in methods])
+    write_csv(destination/'scenario_metrics.csv',[
+        dict(method=m,method_label=method_labels[m],scenario=s,**summary['scenario_metrics'][m][s])
+        for m in methods for s in scenarios])
+    write_paper_table(summary,method_labels,destination)
+    (destination/'README.md').write_text(
+        'Polynomial expert uses the unchanged data-collection planner and native controller.\n'
+        'Scenario, seed, physical model, warmup, horizon and termination rules match the evaluated methods.\n'
+        'Expert latency sums Polynomial planning calls and excludes control execution.\n'
+        'comparison_summary uses common valid fuel episodes across all methods listed here.\n'
+        'expert_only_summary uses the expert own valid episodes; its fuel sample set may differ.\n'
+        'The original four-method paper results retain their original fuel-pairing definition.\n'
+        'A good rollout reference does not certify the quality of all historical training labels.\n',encoding='utf-8')
+
+
 def _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs):
+    comparison_methods = tuple(m for m in method_specs if m != EXPERT_METHOD)
+    method_specs = {**method_specs, EXPERT_METHOD: _expert_spec()}
     methods = tuple(method_specs)
     scenarios = [item.strip() for item in (args.scenarios or ",".join(eval_cfg["scenarios"])).split(",") if item.strip()]
     representative_scenarios = [
@@ -1281,7 +1351,7 @@ def _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs):
         ctx = mp.get_context("spawn")
         for method, case in itertools.product(methods, physical_cases):
             spec = method_specs[method]
-            group = (nullcontext((None, None)) if method == "apollo_em" else
+            group = (nullcontext((None, None)) if method in ("apollo_em", EXPERT_METHOD) else
                      inference_group(method, str(spec["config"]), str(spec["checkpoint"]),
                                      str(resolve_path(eval_cfg["jtp_config"])), args.jtp))
             with group as (connection, metadata):
@@ -1315,6 +1385,8 @@ def _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs):
     if any(row["jtp_enabled"] != args.jtp for row in rows if row["method"].startswith("trace_")):
         raise ValueError("Saved TRACE episodes have a different JTP setting; use the matching --jtp/--no-jtp option")
     manifest = {
+        "comparison_methods": list(comparison_methods),
+        "reference_method": EXPERT_METHOD,
         "evaluation": "comparative_platoon_motion_planning",
         "jtp_enabled": args.jtp,
         "latency_definition": "planner_compute_excluding_ipc_features_and_execution",
@@ -1395,13 +1467,17 @@ def _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs):
         },
     })
     method_labels = {method: method_specs[method]["label"] for method in methods}
-    _write_outputs(
-        rows, output_dir=output_dir, methods=methods, scenarios=scenarios,
-        physical_cases=physical_cases, primary_case=primary_case,
-        representative_scenarios=representative_scenarios,
-        figure_seed=figure_seed, method_labels=method_labels, manifest=manifest,
-        expert_open_loop_dirs=expert_open_loop_dirs,
-    )
+    if comparison_methods:
+        _write_outputs(
+            [r for r in rows if r['method'] != EXPERT_METHOD],
+            output_dir=output_dir, methods=comparison_methods, scenarios=scenarios,
+            physical_cases=physical_cases, primary_case=primary_case,
+            representative_scenarios=representative_scenarios,
+            figure_seed=figure_seed, method_labels=method_labels, manifest=manifest,
+            expert_open_loop_dirs=expert_open_loop_dirs,
+        )
+    _write_expert_reference(rows,output_dir=output_dir,methods=methods,scenarios=scenarios,
+        physical_cases=physical_cases,primary_case=primary_case,method_labels=method_labels,manifest=manifest)
     return 0
 
 
@@ -1445,8 +1521,9 @@ def main(argv=None):
     methods = METHODS if args.methods is None else tuple(
         item.strip() for item in args.methods.split(",") if item.strip()
     )
-    if not methods or len(set(methods)) != len(methods) or not set(methods).issubset(METHODS):
-        parser.error(f"--methods must contain unique names from {', '.join(METHODS)}")
+    allowed_methods = (*METHODS, EXPERT_METHOD)
+    if not methods or len(set(methods)) != len(methods) or not set(methods).issubset(allowed_methods):
+        parser.error(f"--methods must contain unique names from {', '.join(allowed_methods)}")
     expert_open_loop_dirs = _parse_key_value_dirs(args.expert_open_loop_dir, methods)
     method_specs = _method_specs(eval_cfg, checkpoint_overrides, methods)
     return _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs)

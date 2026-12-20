@@ -11,6 +11,9 @@ control:
     model: koopman_k2
     checkpoint: G:/all_merge/outputs/koopman/checkpoints/v0/k2/best.pt
   losses:
+    candidate_scoring:
+      efficiency:
+        fuel_weight: 0.0
     fuel:
       source: none
       relative_weight: 0.0

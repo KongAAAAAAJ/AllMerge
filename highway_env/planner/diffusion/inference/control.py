@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import time
+from copy import deepcopy
 from pathlib import Path
 import numpy as np
 import torch
@@ -10,17 +11,24 @@ from highway_env.planner.diffusion.training.control import load_control_checkpoi
 from highway_env.planner.diffusion.common.execution import K2_CONTEXT, K2_TRAILER_CONTEXT
 from highway_env.planner.diffusion.common.tensor_adapter import PlannerTensorAdapter
 from highway_env.planner.diffusion.config.experiment import resolve_repo_file
+from .platoon import plan_platoon
 
 
 class ControlDiffusionRuntime:
     def __init__(self, checkpoint, device='auto', deterministic_seed=0,
-                 inference_steps=None, *, jtp_enabled=False, jtp_config=None):
+                 inference_steps=None, *, jtp_enabled=False, jtp_config=None,
+                 candidate_scoring=None, fuel_source=None):
         self.device = torch.device('cuda' if device == 'auto' and torch.cuda.is_available()
                                    else 'cpu' if device == 'auto' else device)
         path = Path(checkpoint)
         if not path.exists():
             raise FileNotFoundError(path)
         self.model, payload = load_control_checkpoint(path, device='cpu')
+        if candidate_scoring is not None:
+            self.model.loss_config['candidate_scoring'].update(deepcopy(candidate_scoring))
+            self.model._initialize_candidate_scoring_config()
+        if fuel_source is not None and fuel_source != self.model._fuel_source():
+            raise ValueError('Online fuel source must match the trained fuel objective')
         self.model.to(self.device).eval()
         self.adapter = PlannerTensorAdapter(self.model.scene_config, self.device)
         self.deterministic_seed = deterministic_seed
@@ -58,6 +66,12 @@ class ControlDiffusionRuntime:
         self.last_latency_ms = None
         self.last_diffusion_latency_ms = None
         self.last_jtp_latency_ms = 0.0
+        self.reset()
+
+    def reset(self):
+        self._intent_controls = None
+        self._intent_time = None
+        self._intent_ids = None
 
     def _context_from_features(self, numpy_features, device):
         state_dim = self.model.vehicle_model.koopman.state_dim
@@ -129,7 +143,7 @@ class ControlDiffusionRuntime:
         return prediction
 
     @torch.no_grad()
-    def infer(self, numpy_features, *, jtp_inputs=None, a1_road_geometry=None):
+    def infer(self, numpy_features, *, jtp_inputs=None, a1_road_geometry=None, platoon_inputs=None):
         anchor_manager = getattr(self.model, "anchor_manager", None)
         anchor_kind = getattr(anchor_manager, "runtime_kind", None)
         adapter_input = dict(numpy_features)
@@ -168,46 +182,25 @@ class ControlDiffusionRuntime:
         context = {}
         if self.model.vehicle_model.kind == 'koopman_k2':
             context = self._context_from_features(numpy_features, self.device)
-        diffusion_start = time.perf_counter()
-        prediction = self.model.infer_multimodal(
-            features, generator=generator, num_steps=self.inference_steps, context=context)
-        if self.device.type == 'cuda':
-            torch.cuda.synchronize(self.device)
-        self.last_diffusion_latency_ms = (time.perf_counter() - diffusion_start) * 1000.0
-
-        nominal_control = prediction['control'].detach().clone()
-        nominal_dense = prediction['trajectory_dense'].detach().clone()
-        jtp_constraints_satisfied = False
-        jtp_projection_returned = False
-        jtp_applied = False
-        jtp_status = 'disabled' if not self.jtp_enabled else 'not_run'
-        jtp_diagnostics = {}
-        jtp_iterations = 0
-        self.last_jtp_latency_ms = 0.0
-        jtp_control_delta_norm = 0.0
-
         if self.jtp_enabled:
             if not isinstance(jtp_inputs, dict) or not jtp_inputs.get('ready', False):
                 raise RuntimeError(
                     'JTP is enabled but synchronized live K2 context is not ready. '
                     'The environment must warm up five 10-Hz state samples before inference.'
                 )
-            jtp_start = time.perf_counter()
-            projected = self.jtp_projector.project(
-                nominal_controls=nominal_control,
-                context=context,
-            )
-            self.last_jtp_latency_ms = (time.perf_counter() - jtp_start) * 1000.0
-            jtp_status = str(projected.status)
-            jtp_constraints_satisfied = bool(projected.projector_constraints_satisfied)
-            jtp_iterations = int(projected.iterations)
-            jtp_diagnostics = dict(projected.diagnostics or {})
-            jtp_projection_returned = True
-
-            # Always publish the returned JTP iterate, including partially
-            # improved iterates whose internal constraints remain violated.
-            prediction = self._apply_jtp_result(
-                prediction, projected, context, dt_s=float(self.model.ctrl_cfg.dt))
+        prediction, nominal_control, nominal_dense, projected, platoon_diagnostics = plan_platoon(
+            self, features, context, platoon_inputs, generator)
+        if self.device.type == 'cuda':
+            torch.cuda.synchronize(self.device)
+        self.last_diffusion_latency_ms = (time.perf_counter()-total_start)*1000-self.last_jtp_latency_ms
+        jtp_projection_returned = projected is not None
+        jtp_constraints_satisfied = bool(projected.projector_constraints_satisfied) if projected else False
+        jtp_status = str(projected.status) if projected else 'disabled'
+        jtp_iterations = int(projected.iterations) if projected else 0
+        jtp_diagnostics = dict(projected.diagnostics) if projected else {}
+        jtp_control_delta_norm = 0.
+        jtp_applied = False
+        if projected is not None:
             control_scale = nominal_control.new_tensor(
                 self.jtp_projector.cfg["control"]["trust_scale"]).view(1, 1, 2)
             delta = (projected.controls.to(nominal_control) - nominal_control) / control_scale
@@ -225,6 +218,11 @@ class ControlDiffusionRuntime:
         result = {k: v.detach().cpu().numpy() if torch.is_tensor(v) else v
                   for k, v in prediction.items()}
         result['control_nominal'] = nominal_control.cpu().numpy()
+        result['platoon_diagnostics'] = platoon_diagnostics
+        result['online_candidate_scoring'] = {
+            'efficiency': dict(self.model.loss_config['candidate_scoring']['efficiency']),
+            'fuel_source': self.model._fuel_source(),
+        }
         result['trajectory_dense_nominal'] = nominal_dense.cpu().numpy()
         result['jtp_enabled'] = np.asarray(self.jtp_enabled, dtype=np.bool_)
         result['jtp_projector_constraints_satisfied'] = np.asarray(

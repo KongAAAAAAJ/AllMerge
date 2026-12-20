@@ -491,3 +491,17 @@ python scripts/training/train_transfuser_ar.py --config configs/train/transfuser
 ```
 
 Retries use fixed YAML/CLI parameters from this invocation's `auto_resume_run.json`. Failed workers restart after 10 seconds from the latest saved epoch; three consecutive failures without epoch progress stop the run. Normal completion, patience early stopping, and Ctrl+C do not restart. Manual `--resume` still uses current YAML/CLI settings.
+
+#### 同条件 Polynomial 专家对照
+
+`evaluation.comparative_planning.runner` 自动追加与所选方法相同场景、种子、载荷、预热和时域的 Polynomial 专家回合。专家沿用数据采集时的原始规划器与控制器，无需模型 checkpoint。
+
+原四方法结果仍写入 `paper_results/`，不改变其油耗共同样本集合。包含专家的同样本对照写入 `expert_reference/`（JSON、CSV、LaTeX）；`expert_only_summary.json` 另给出专家自身有效回合统计，其油耗样本可能不同。原始专家回合位于 `episodes/expert_polynomial/`。
+
+仅检查专家时可运行：
+
+```cmd
+python -m evaluation.comparative_planning.runner --methods expert_polynomial --physical-cases L4_MU08-Fuel --episodes 1 --output-dir outputs/expert_reference_smoke
+```
+
+`--aggregate-only` 现在也要求同条件专家回合已存在。专家对照用于检查场景下的教师策略质量，不能替代对历史训练标签与筛选记录的审查。

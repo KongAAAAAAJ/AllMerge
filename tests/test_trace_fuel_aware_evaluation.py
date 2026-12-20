@@ -518,12 +518,13 @@ def test_planner_control_head_gradient_flows_through_frozen_k2_fuel(tmp_path, mo
 def test_fuel_ablation_configs_are_three_distinct_chains():
     configs = {name: load_mode_yaml(f'configs/train/fuel_ablation/{name}.yaml')
                for name in ('k2', 'k2_vt_cpfm', 'k2_fuel')}
-    assert configs['k2']['execution']['checkpoint'] == configs['k2_vt_cpfm']['execution']['checkpoint']
+    assert configs['k2_fuel']['execution']['checkpoint'] == configs['k2_vt_cpfm']['execution']['checkpoint']
     assert configs['k2']['losses']['fuel']['source'] == 'none'
     assert configs['k2_vt_cpfm']['losses']['fuel']['source'] == 'vt_cpfm'
     assert configs['k2_fuel']['losses']['fuel']['source'] == 'koopman_fuel'
-    for config in configs.values():
-        assert config['losses']['candidate_scoring']['efficiency']['fuel_weight'] == 0.
+    assert configs['k2']['losses']['candidate_scoring']['efficiency']['fuel_weight'] == 0.
+    for name in ('k2_fuel', 'k2_vt_cpfm'):
+        assert configs[name]['losses']['candidate_scoring']['efficiency']['fuel_weight'] == 1.
 
 
 def test_three_yaml_configs_pass_planner_objective_validation(tmp_path, monkeypatch):

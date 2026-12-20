@@ -72,6 +72,7 @@ def _serve(connection, method, config, checkpoint, jtp_config, jtp_enabled):
                 runtime.last_latency_ms = None
                 if method.startswith('trace_'):
                     delegate = runtime._control_delegate
+                    delegate.reset()
                     delegate.last_latency_ms = delegate.last_diffusion_latency_ms = None
                     delegate.last_jtp_latency_ms = 0.0
                     anchor = runtime.model.anchor_manager

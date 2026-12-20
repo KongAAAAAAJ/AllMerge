@@ -196,7 +196,8 @@ class ControlDiffusionPlanner(nn.Module):
             cfg['jtp_config_source'] = str(jtp_path)
         self.loss_config['candidate_scoring'] = cfg
 
-    def _select_candidate_mode(self, controls_all, prediction, features, context=None):
+    def _select_candidate_mode(self, controls_all, prediction, features, context=None, *,
+                               platoon_prediction=None):
         """Shared target-point-independent selector for train, inference and evaluation."""
         source = self._fuel_source()
         scoring_weight = float(
@@ -211,6 +212,7 @@ class ControlDiffusionPlanner(nn.Module):
             fuel_parameters=fuel_parameters,
             fuel_source=source,
             execution_kind=self.vehicle_model.kind,
+            platoon_prediction=platoon_prediction,
         )
 
     def _encode_scene(self, features):
@@ -950,13 +952,23 @@ class ControlDiffusionPlanner(nn.Module):
 
     def infer_multimodal(self, features, generator: Optional[torch.Generator] = None,
                          num_steps: Optional[int] = None, context=None, *, anchors_prepared=False):
-        cfg = self.ctrl_cfg
+        features, controls_all, pred = self.generate_candidates(
+            features, generator=generator, num_steps=num_steps, context=context,
+            anchors_prepared=anchors_prepared)
+        selection = self._select_candidate_mode(controls_all, pred, features, context)
+        return self.selected_prediction(features, controls_all, pred, selection)
+
+    def generate_candidates(self, features, *, generator=None, num_steps=None,
+                            context=None, anchors_prepared=False):
         features = features if anchors_prepared else self._prepare_anchors(features, context)
         controls_all = self._sample_controls(features, generator=generator,
                                              num_steps=num_steps)
         pred = self._all_predictions(controls_all, features, context)
+        return features, controls_all, pred
+
+    @staticmethod
+    def selected_prediction(features, controls_all, pred, selection):
         poses_all, speeds_all = pred['poses'], pred['speeds']
-        selection = self._select_candidate_mode(controls_all, pred, features, context)
         mode = selection['selected_mode']
         scores = selection['candidate_scores']
         idx = torch.arange(controls_all.shape[0], device=controls_all.device)

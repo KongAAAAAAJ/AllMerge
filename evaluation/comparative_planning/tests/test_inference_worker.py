@@ -17,7 +17,7 @@ class FakeRuntime:
             vehicle_model=SimpleNamespace(kind='koopman_k2', koopman=SimpleNamespace(fuel_enabled=True)),
             ctrl_cfg=SimpleNamespace(horizon_steps=40, dt=.1),
             anchor_manager=SimpleNamespace(runtime_kind='a0', last_scores=None))
-        self._control_delegate = SimpleNamespace()
+        self._control_delegate = SimpleNamespace(reset=lambda: None)
         self.calls = 0
 
     def infer(self, features, **kwargs):

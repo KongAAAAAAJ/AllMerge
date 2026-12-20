@@ -5,7 +5,7 @@ control:
   losses:
     candidate_scoring:
       efficiency:
-        fuel_weight: 0.0
+        fuel_weight: 1.0
         progress_weight: 1.0
     fuel:
       weight: 0.0
