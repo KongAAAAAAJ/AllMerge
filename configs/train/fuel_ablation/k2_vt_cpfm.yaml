@@ -4,7 +4,7 @@ extends: base.yaml
 
 control:
   anchors:
-    strategy: fixed
+    strategy: a1
     bank_path: G:/all_merge/outputs/anchor_ablation/ckpt/dual/A0_anchors/A0_control_anchors.npz
   training:
     output_dir: G:/all_merge/outputs/compare/k2_vt_cpfm

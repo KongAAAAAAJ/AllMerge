@@ -354,20 +354,23 @@ python evaluation/ablation/replot_jtp_stability.py ^
 python scripts/training/run_diffusion.py ^
   --config configs/train/fuel_ablation/k2_fuel.yaml ^
   --dataset-root G:/all_merge/outputs/expert_dataset/expert_trucksim_dual_100k ^
+  --anchor-cache-dir G:/all_merge/outputs/anchor_ablation/cache_candidates_steer061 ^
   --max-epochs 60 ^
   --device cuda ^
   --auto-resume ^
-  --output-dir G:/all_merge/outputs/compare/k2_fuel
+  --output-dir G:/all_merge/outputs/compare/k2_fuel_a1
 ```
+
 续训：
 python scripts/training/run_diffusion.py ^
   --config configs/train/fuel_ablation/k2_fuel.yaml ^
   --dataset-root G:/all_merge/outputs/expert_dataset/expert_trucksim_dual_100k ^
+  --anchor-cache-dir G:/all_merge/outputs/anchor_ablation/cache_candidates_steer061 ^
   --max-epochs 60 ^
   --device cuda ^
   --auto-resume ^
-  --resume G:/all_merge/outputs/compare/k2_fuel/last.pt ^
-  --output-dir G:/all_merge/outputs/compare/k2_fuel
+  --resume G:/all_merge/outputs/compare/k2_fuel_a1/last.pt ^
+  --output-dir G:/all_merge/outputs/compare/k2_fuel_a1
 
 #### TRACE（K2+VT-CPFM）
 
@@ -375,21 +378,23 @@ python scripts/training/run_diffusion.py ^
 python scripts/training/run_diffusion.py ^
   --config configs/train/fuel_ablation/k2_vt_cpfm.yaml ^
   --dataset-root G:/all_merge/outputs/expert_dataset/expert_trucksim_dual_100k ^
+  --anchor-cache-dir G:/all_merge/outputs/anchor_ablation/cache_candidates_steer061 ^
   --max-epochs 60 ^
   --device cuda ^
   --auto-resume ^
-  --output-dir G:/all_merge/outputs/compare/k2_vt_cpfm
+  --output-dir G:/all_merge/outputs/compare/k2_vt_cpfm_a1
 ```
 
 续训：
 python scripts/training/run_diffusion.py ^
   --config configs/train/fuel_ablation/k2_vt_cpfm.yaml ^
   --dataset-root G:/all_merge/outputs/expert_dataset/expert_trucksim_dual_100k ^
+  --anchor-cache-dir G:/all_merge/outputs/anchor_ablation/cache_candidates_steer061 ^
   --max-epochs 60 ^
   --device cuda ^
   --auto-resume ^
-  --resume G:/all_merge/outputs/compare/k2_vt_cpfm/last.pt ^
-  --output-dir G:/all_merge/outputs/compare/k2_vt_cpfm
+  --resume G:/all_merge/outputs/compare/k2_vt_cpfm_a1/last.pt ^
+  --output-dir G:/all_merge/outputs/compare/k2_vt_cpfm_a1
 
 
 #### Transfuser
@@ -442,10 +447,10 @@ python -m evaluation.comparative_planning.runner ^
 ```bat
 python -m evaluation.comparative_planning.runner ^
   --eval-config evaluation/comparative_planning/config.yaml ^
-  --checkpoint-k2-fuel G:/all_merge/outputs/compare/k2_fuel/best.pt ^
-  --checkpoint-k2-vt-cpfm G:/all_merge/outputs/compare/k2_vt_cpfm/best.pt ^
+  --checkpoint-k2-fuel G:/all_merge/outputs/compare/k2_fuel_a1/best.pt ^
+  --checkpoint-k2-vt-cpfm G:/all_merge/outputs/compare/k2_vt_cpfm_a1/best.pt ^
   --checkpoint-transfuser-ar G:/all_merge/outputs/compare/transfuser_ar/best.pt ^
-  --output-dir G:/all_merge/outputs/compare/evaluation
+  --output-dir G:/all_merge/outputs/compare/evaluation_a1
 ```
 
 #### 4模型smoke评估
