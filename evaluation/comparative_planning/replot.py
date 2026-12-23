@@ -5,8 +5,8 @@ import argparse
 import json
 from pathlib import Path
 
-from .metrics import PROTOCOL
 from .reporting import generate_paper_outputs
+from .metrics import PROTOCOL, PAPER_PROTOCOL
 
 
 def main(argv=None):
@@ -19,7 +19,7 @@ def main(argv=None):
     parser.add_argument("--figure-seed", type=int)
     args = parser.parse_args(argv)
     summary = json.loads(args.summary.read_text(encoding="utf-8"))
-    if summary.get("evaluation_protocol") != PROTOCOL:
+    if summary.get("evaluation_protocol") != PROTOCOL or summary.get("paper_protocol") != PAPER_PROTOCOL:
         parser.error("This summary uses the old evaluation protocol; rerun the comparison.")
     root = args.episode_root or args.summary.resolve().parent.parent
     manifest_path = args.manifest or root / "run_manifest.json"

@@ -8,8 +8,8 @@ import torch
 from torch.utils.data import DataLoader
 
 from data_pipeline.raw_expert_dataset import RawExpertDataset
+from highway_env.planner.diffusion.common.background_prediction import background_frenet_poses
 from highway_env.planner.diffusion.common.safety_losses import (
-    background_constant_velocity_poses,
     expert_xy_to_poses,
     pairwise_vehicle_safety,
     road_boundary_safety_loss,
@@ -65,9 +65,9 @@ def audit(dataset_root, split='train', batch_size=64, num_workers=0, max_batches
                 'ttc_violation_rate': expert_poses.new_zeros(()),
                 'min_gap': expert_poses.new_zeros(()),
             }
-        background_poses, background_dimensions, background_mask = background_constant_velocity_poses(
+        background_poses, background_dimensions, background_mask = background_frenet_poses(
             features['agent_states'], features['agent_valid_mask'],
-            features['ego_state'], 40, 0.1,
+            features['ego_state'], 40, 0.1, road_features=features,
         )
         background = pairwise_vehicle_safety(
             expert_poses, ego_dimensions,

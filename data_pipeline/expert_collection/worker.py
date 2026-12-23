@@ -44,6 +44,7 @@ def parse_args(argv=None):
     p.add_argument("--copy-trucksim-dll-instances", action="store_true")
     p.add_argument("--engine-map-cache", type=Path, default=None)
     p.add_argument("--check-only", action="store_true")
+    p.add_argument("--open-loop-truth-dir", type=Path, help="Dedicated evaluation only: record synchronized full actor truth")
     args = p.parse_args(argv)
     from data_pipeline.expert_collection.config import load_config, resolve_path
     cfg = load_config(args.config)
@@ -197,6 +198,10 @@ def main(argv=None):
     def current_poses():
         return np.asarray([[*v.position, v.heading] for v in env.controlled_vehicles], dtype=np.float64)
     world_poses = [current_poses()]
+    truth = None
+    if args.open_loop_truth_dir is not None:
+        from evaluation.comparative_planning.open_loop_data import ActorTruthRecorder
+        truth = ActorTruthRecorder(env)
     samples = []
     recorded_controls = [set() for _ in env.controlled_vehicles]
     env._expert_collection_control_windows_ready = min_control_steps == 0
@@ -209,6 +214,8 @@ def main(argv=None):
                 pre_context = [history.at_planning_time(i, case) for i in range(len(env.controlled_vehicles))]
             _, _, terminated, truncated, info = env.step(int(args.group_action))
             world_poses.append(current_poses())
+            if truth is not None:
+                truth.append(env)
             if history is not None:
                 history.append_executed_transition(env.controlled_vehicles)
             # Only complete future windows count towards the termination gate.
@@ -285,6 +292,9 @@ def main(argv=None):
 
     samples = finalize_dual_samples(samples, world_poses, num_egos=args.platoon_size)
     if not samples:
+        if truth is not None:
+            print("[EXPERT TEST] No complete future window", flush=True)
+            return 20
         raise RuntimeError("No valid pre-anchor expert samples collected; check warm-up and episode duration")
     keys = tuple(samples[0])
     for i, sample in enumerate(samples):
@@ -301,6 +311,8 @@ def main(argv=None):
     with tmp.open("wb") as handle:
         np.savez_compressed(handle, **{k: np.stack([s[k] for s in samples], axis=0) for k in keys})
     os.replace(tmp, shard)
+    if truth is not None:
+        truth.save(_resolve_project_path(args.open_loop_truth_dir) / shard.name)
     manifest = {
         "schema_version": "trace_expert_raw_k2_v3",
         "trajectory_sources": ["polynomial", "trucksim_closed_loop"],

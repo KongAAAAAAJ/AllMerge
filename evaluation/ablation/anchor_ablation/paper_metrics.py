@@ -97,7 +97,8 @@ def trajectory_safety(model, features, targets, prediction, valid, teacher):
     """Identical hard labels and per-trajectory training losses for both sets."""
     from highway_env.planner.anchor_scoring.safety import anchor_safety_cost
     from highway_env.planner.diffusion.common.safety_losses import (
-        background_constant_velocity_poses, pairwise_vehicle_safety, road_boundary_safety_loss)
+        pairwise_vehicle_safety, road_boundary_safety_loss)
+    from highway_env.planner.diffusion.common.background_prediction import background_frenet_poses
     poses = prediction['poses']
     batch, modes = poses.shape[:2]
     cfg = model.loss_config['safety']
@@ -105,9 +106,9 @@ def trajectory_safety(model, features, targets, prediction, valid, teacher):
         'collision_margin_m', 'ttc_threshold_s', 'softplus_temperature_m',
         'collision_distance_scale_m', 'ttc_distance_scale_m')}
     args['dt'] = model.ctrl_cfg.dt
-    bg, dimensions, bg_valid = background_constant_velocity_poses(
+    bg, dimensions, bg_valid = background_frenet_poses(
         features['agent_states'], features['agent_valid_mask'], features['ego_state'],
-        model.ctrl_cfg.horizon_steps, model.ctrl_cfg.dt)
+        model.ctrl_cfg.horizon_steps, model.ctrl_cfg.dt, road_features=features)
     repeat = lambda value: value[:, None].expand(batch, modes, *value.shape[1:]).reshape(batch*modes, *value.shape[1:])
     flat = poses.flatten(0, 1)
     body = poses.new_tensor([cfg['vehicle_length_m'], cfg['vehicle_width_m']]).expand(batch*modes, 2)

@@ -82,6 +82,12 @@ def write_paper_table(summary, method_labels, output_dir):
         r"\textbf{Method} & \shortstack{\textbf{ADE}\\(m)$\downarrow$} & \shortstack{\textbf{FDE}\\(m)$\downarrow$} & \shortstack{\textbf{CFR}\\(\%)$\downarrow$} & \shortstack{\textbf{RDFR}\\(\%)$\downarrow$} & \shortstack{\textbf{CSVFR}\\(\%)$\downarrow$} & \shortstack{\textbf{Total Fuel}\\(L)$\downarrow$} & \shortstack{\textbf{Per-truck FC}\\(L/100\,km)$\downarrow$} & \shortstack{\textbf{Avg. Velocity}\\(m/s)} & \shortstack{\textbf{Progress Speed}\\(m/s)} & \shortstack{\textbf{Travel Distance}\\(m)} & \shortstack{\textbf{P95 Latency}\\(ms)$\downarrow$} \\",
         r"\midrule",
     ]
+    hybrid = summary.get("paper_protocol") == "open_loop_planning_closed_loop_physics_v4"
+    if hybrid:
+        lines[2] = r"\caption{Open-Loop Planning and Closed-Loop Chassis/Fuel Performance}"
+        lines[9] = r"& \multicolumn{2}{c}{\textbf{Accuracy (OL)}} & \multicolumn{2}{c}{\textbf{Safety (OL)}} & \textbf{Stability (CL)} & \multicolumn{2}{c}{\textbf{Fuel (CL)}} & \multicolumn{3}{c}{\textbf{Efficiency (OL)}} & \textbf{Compute (OL)} \\"
+        lines[10] = r"\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-6}\cmidrule(lr){7-8}\cmidrule(lr){9-11}\cmidrule(lr){12-12}"
+        lines[11] = lines[11].replace(r"\textbf{RDFR}",r"\textbf{Center RDFR}")
     for method in summary["methods"]:
         row = summary["overall"][method]
         values = [
@@ -93,12 +99,14 @@ def write_paper_table(summary, method_labels, output_dir):
         lines.append(_latex(method_labels[method]) + " & " + " & ".join(_cell(value) for value in values) + r" \\")
     lines.extend([r"\bottomrule", r"\end{tabular*}", r"\par\smallskip",
         r"\begin{minipage}{\textwidth}\scriptsize",
-        "Primary physical case: " + _latex(summary["primary_physical_case"]) + ". "
-        "CFR: collision frame rate; RDFR: road departure frame rate; CSVFR: chassis stability violation frame rate; "
-        "FC: fuel consumption. Frame rates are equal-weight scenario macro averages on paired post-warmup frames. "
-        "Fuel is summed across common valid intervals; FC uses integrated fuel and distance per truck. "
-        "ADE/FDE are paired held-out primary-case open-loop errors. Travel distance is per truck per matched task; progress speed is signed target-route arc progress per second. "
-        "P95 pools paired pure-planner calls, excluding IPC, feature construction and control execution. See report for observed rates and frame coverage; later terminal events may be censored by pairing. "
+        "Primary physical case: " + _latex(summary["primary_physical_case"]) + ". " +
+        ("OL: independent open-loop expert-state planning; CL: native TruckSim execution. "
+         "CFR uses true background futures and planned truck rectangles; Center RDFR uses planned vehicle centers. "
+         "ADE/FDE, safety, efficiency and P95 use common full 40-node plans; CSVFR is the CL scenario-macro rate. "
+         "Fuel is summed over common CL intervals and FC uses integrated per-truck fuel/distance. "
+         "See closed-loop tables for observed rates and coverage. " if hybrid else
+         "Closed-loop diagnostic table: scenario-macro frame rates on paired post-warmup frames; "
+         "fuel summed across common valid intervals; FC uses integrated per-truck fuel/distance. ") +
         r"$\uparrow$/$\downarrow$: higher/lower is better. --: unavailable.",
         *[_latex(message) for message in fuel_coverage_warnings(summary, method_labels)],
         r"\end{minipage}", r"\end{table*}"])
@@ -205,7 +213,7 @@ def plot_safety_distribution(summary, method_labels, output_dir):
     fig, axes = plt.subplots(1, 2, figsize=(7.16, 3.8))
     _grouped_boxplot_by_payload(
         axes[0], records, cases, methods, method_labels,
-        "min_clearance_m", "Minimum clearance (m)",
+        "min_clearance_m", "Minimum signed SAT gap (m)" if summary.get("paper_protocol") else "Minimum clearance (m)",
         title="(a) Clearance-based safety margin",
     )
     _grouped_boxplot_by_payload(
@@ -213,6 +221,9 @@ def plot_safety_distribution(summary, method_labels, output_dir):
         "safety_event_count", "Violated categories per frame",
         title="(b) Safety events",
     )
+    if summary.get("paper_protocol"):
+        axes[1].set_ylim(0, 2.2)
+        axes[1].set_yticks([0, 1, 2])
     _save_figure(fig, output_dir, "safety_distribution")
 
 
@@ -224,8 +235,8 @@ def plot_efficiency_distribution(summary, method_labels, output_dir):
     fig, axes = plt.subplots(1, 3, figsize=(10.74, 3.8))
     _grouped_boxplot_by_payload(
         axes[0], records, cases, methods, method_labels,
-        "mean_speed_mps", "Frame mean executed speed (m/s)",
-        title="(a) Executed speed efficiency",
+        "mean_speed_mps", "Frame mean planned speed (m/s)" if summary.get("paper_protocol") else "Frame mean executed speed (m/s)",
+        title="(a) Planned speed efficiency" if summary.get("paper_protocol") else "(a) Executed speed efficiency",
     )
     _grouped_boxplot_by_payload(
         axes[1], records, cases, methods, method_labels,
@@ -235,7 +246,7 @@ def plot_efficiency_distribution(summary, method_labels, output_dir):
     _grouped_boxplot_by_payload(
         axes[2], records, cases, methods, method_labels,
         "distance_mean_m", "Mean distance per frame (m)",
-        title="(c) Executed distance",
+        title="(c) Planned distance" if summary.get("paper_protocol") else "(c) Executed distance",
     )
     _save_figure(fig, output_dir, "efficiency_distribution")
 
@@ -512,6 +523,15 @@ def write_figure_notes(summary, output_dir):
         "## planning_latency_distribution",
         "Distribution of post-warmup pure-planner compute times, excluding IPC, feature construction and control execution, at the primary physical case. n counts paired calls, not independent episodes. Dashed marks and the table show pooled-call P95. These times are not directly comparable to the earlier full-call measurements.",
     ]
+    if summary.get("paper_protocol"):
+        changes = {
+            "## safety_distribution": "Open-loop future-node signed SAT separation and 0–2 violated traffic categories (collision, center road departure), using common true background futures. No stability flag in this plot.",
+            "## efficiency_distribution": "Open-loop future-node finite-difference speed, signed fixed-route progress speed and interval distance; all 40 nodes.",
+            "## ride_comfort_distribution": "Open-loop discrete trajectory derivatives; first two jerk nodes excluded because their stencil is incomplete.",
+            "## planning_latency_distribution": "Open-loop pure-planner batch compute at the primary physical case; one call per paired expert sample; pooled P95.",
+        }
+        for title, description in changes.items():
+            notes[notes.index(title)+1] = description
     (output_dir / "figure_captions.md").write_text("\n\n".join(notes) + "\n", encoding="utf-8")
     audits = {p.stem.removesuffix(".qa"): json.loads(p.read_text(encoding="utf-8"))
               for p in sorted((output_dir / "figures").glob("*.qa.json"))}

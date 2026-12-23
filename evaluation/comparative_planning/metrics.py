@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 
 
-PROTOCOL = "paired_execution_frame_v3"
+PROTOCOL = "paired_execution_frame_v4"
 STABILITY_COMPONENTS = ("yaw_rate", "sideslip", "roll", "ltr")
 
 
@@ -137,135 +137,175 @@ def _fuel_statistics(frames):
             "paired_fuel_frames": len(frames)}
 
 
-def load_expert_deviation_distribution(method_open_loop_dirs, methods, *, run_manifest=None):
-    """Load ADE/FDE distributions from method-specific open-loop evaluation runs.
+# Formal paper metrics use the same paired expert scenes for every planner.
+OPEN_LOOP_PROTOCOL = "paired_open_loop_planning_v4"
+PAPER_PROTOCOL = "open_loop_planning_closed_loop_physics_v4"
+OPEN_FIELDS = ("ade_m", "fde_m", "cfr_pct", "rdfr_pct", "footprint_rdfr_pct",
+               "background_cfr_pct", "intertruck_cfr_pct", "mean_speed_mps",
+               "mean_longitudinal_progress_speed_mps", "travel_distance_m")
+OPEN_FRAME_FIELDS = ("min_clearance_m", "min_platoon_clearance_m", "safety_event_count",
+                     "mean_speed_mps", "mean_longitudinal_progress_speed_mps", "distance_mean_m",
+                     "rms_longitudinal_jerk_mps3", "rms_lateral_jerk_mps3", "max_abs_lateral_accel_mps2")
 
-    Each directory must contain the common final-selected-trajectory manifest and samples.csv.
+
+def load_expert_deviation_distribution(method_open_loop_dirs, methods, *, run_manifest=None):
+    """Read the sole formal open-loop protocol, including safety and efficiency.
+
+    The input is a synchronized platoon sample, with exactly 40 future nodes.
+    No closed-loop path error or predicted obstacle trajectory is substituted.
     """
     if not method_open_loop_dirs:
-        return {
-            "available": False,
-            "records": [],
-            "verified_runs": [],
-            "note": "No method-specific open-loop directories were supplied.",
-        }
-
-    methods = list(methods)
-    missing = [method for method in methods if method not in method_open_loop_dirs]
-    if missing:
-        raise ValueError(
-            "Expert-deviation plotting requires one open-loop directory per registered method. "
-            f"Missing: {missing}"
-        )
-
-    verified = []
-    records = []
-    shared_signature = None
-    shared_keys = None
+        return dict(available=False, records=[], frames=[], verified_runs=[],
+                    note="No paired V4 open-loop runs supplied; planning metrics unavailable.")
+    if set(method_open_loop_dirs) != set(methods):
+        raise ValueError("Provide a paired open-loop directory for every compared method")
+    verified, records, frames = [], [], []
+    shared_signature, shared_keys = None, None
+    identity = ("sample_index", "inference_seed", "episode_index", "expert_seed", "frame_index",
+                "scenario", "physical_case", "reference_sha256")
+    int_fields = set(identity[:5])
     for method in methods:
-        directory = Path(method_open_loop_dirs[method]).expanduser().resolve()
-        manifest_path = directory / "manifest.json"
-        samples_path = directory / "samples.csv"
-        if not manifest_path.is_file() or not samples_path.is_file():
-            raise FileNotFoundError(
-                f"Open-loop run for {method} must contain manifest.json and samples.csv: {directory}"
-            )
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        if manifest["method"] != method or manifest["horizon_steps"] != 40 or manifest["dt_s"] != 0.1 or manifest["trajectory_source"] != "trucksim_closed_loop" or manifest["trajectory_stage"] != "final_selected":
+        directory = Path(method_open_loop_dirs[method]).resolve()
+        manifest = json.loads((directory/"manifest.json").read_text(encoding="utf-8"))
+        if (manifest["protocol"] != OPEN_LOOP_PROTOCOL or manifest["method"] != method
+                or manifest["horizon_steps"] != 40 or manifest["dt_s"] != .1
+                or manifest["trajectory_source"] != "trucksim_closed_loop"
+                or manifest["trajectory_stage"] != "final_selected"
+                or manifest["split"] != "test" or manifest["data_source"] != "trucksim"):
             raise ValueError(f"Invalid formal open-loop protocol: {method}")
         if run_manifest is not None:
             spec = run_manifest["methods"][method]
-            if manifest["checkpoint_sha256"] != spec["checkpoint_sha256"] or manifest["config_sha256"] != spec["config_sha256"]:
+            if any(manifest[key] != spec[key] for key in ("checkpoint_sha256", "config_sha256")):
                 raise ValueError(f"Open-loop model identity differs: {method}")
-            if method.startswith("trace_") and (manifest["jtp_enabled"] != run_manifest["jtp_enabled"] or manifest["jtp_config_sha256"] != run_manifest["jtp_config_sha256"]):
-                raise ValueError(f"Open-loop JTP setting differs: {method}")
-        signature = {
-            "dataset": manifest["dataset"],
-            "split": manifest["split"],
-            "data_source": manifest["data_source"],
-            "trajectory_source": manifest["trajectory_source"],
-            "reference_sha256": manifest["reference_sha256"],
-            "samples_per_seed": int(manifest["samples_per_seed"]),
-            "seeds": tuple(int(value) for value in manifest["seeds"]),
-        }
-        if signature["split"] != "test" or signature["data_source"] != "trucksim" or not signature["reference_sha256"]:
-            raise ValueError(f"Open-loop must use a held-out TruckSim test set: {method}")
+            if method.startswith("trace_"):
+                if any(manifest[key] != run_manifest[key] for key in ("jtp_enabled", "jtp_config_sha256")):
+                    raise ValueError(f"Open-loop JTP setting differs: {method}")
+                if manifest["background_prediction"] != run_manifest["background_prediction"]:
+                    raise ValueError(f"Open/closed-loop background prediction differs: {method}")
+        signature = tuple(str(manifest[key]) for key in ("dataset", "dataset_manifest_sha256",
+                                                         "reference_sha256", "samples_per_seed", "seeds"))
         if shared_signature is None:
             shared_signature = signature
         elif signature != shared_signature:
-            raise ValueError(
-                "All expert-deviation open-loop runs must use the same dataset / split / seeds. "
-                f"Expected {shared_signature}, got {signature} for {method}."
-            )
-
-        with samples_path.open("r", encoding="utf-8-sig", newline="") as stream:
+            raise ValueError(f"Paired expert dataset or sample selection differs: {method}")
+        def key_from(row):
+            return tuple(int(row[k]) if k in int_fields else row[k] for k in identity)
+        with (directory/"samples.csv").open(encoding="utf-8-sig", newline="") as stream:
             rows = list(csv.DictReader(stream))
-        if not rows:
-            raise ValueError(f"Open-loop samples.csv is empty: {samples_path}")
-        keys = {(int(row["sample_index"]), int(row["inference_seed"]), row["scenario"], row["physical_case"], row["reference_sha256"]) for row in rows}
-        if len(keys) != len(rows) or len({(k[0], k[1]) for k in keys}) != len(rows):
-            raise ValueError(f"Duplicate open-loop sample identity: {method}")
-        if {k[1] for k in keys} != set(signature["seeds"]) or any(sum(k[1] == seed for k in keys) != signature["samples_per_seed"] for seed in signature["seeds"]):
-            raise ValueError(f"Open-loop sample count/seed mismatch: {method}")
+        keys = {key_from(row) for row in rows}
+        if not keys or len(keys)!=len(rows) or len({(k[0], k[1]) for k in keys})!=len(keys):
+            raise ValueError(f"Empty or duplicate open-loop samples: {method}")
+        if {k[1] for k in keys} != set(manifest["seeds"]) or any(
+                sum(k[1]==seed for k in keys)!=int(manifest["samples_per_seed"]) for seed in manifest["seeds"]):
+            raise ValueError(f"Open-loop seed/sample count mismatch: {method}")
         if shared_keys is None:
             shared_keys = keys
         elif keys != shared_keys:
-            raise ValueError(
-                f"Open-loop sample identities differ for {method}; expert-deviation distributions must be paired."
-            )
+            raise ValueError(f"Open-loop sample identities differ: {method}")
+        grouped = defaultdict(list)
+        with (directory/"frames.csv").open(encoding="utf-8-sig", newline="") as stream:
+            for row in csv.DictReader(stream):
+                key = key_from(row)
+                node = dict(zip(identity,key), method=method, future_step=int(row["future_step"]))
+                if key not in keys or not np.isclose(float(row["time_s"]),node["future_step"]*.1,atol=1e-8):
+                    raise ValueError(f"Unpaired future node: {method}")
+                for field in ("collision", "background_collision", "internal_collision", "road_departure", "footprint_road_departure"):
+                    node[field] = int(row[field])
+                    if node[field] not in (0,1):
+                        raise ValueError(f"Invalid violation label: {method}/{field}")
+                if node["collision"] != (node["background_collision"] or node["internal_collision"]):
+                    raise ValueError(f"Inconsistent collision classification: {method}")
+                for field in OPEN_FRAME_FIELDS:
+                    node[field] = float(row[field]) if row[field] not in ("",None) else None
+                    if node[field] is not None and not np.isfinite(node[field]):
+                        raise ValueError(f"Nonfinite future-node metric: {method}/{field}")
+                grouped[key].append(node)
         for row in rows:
-            record = {
-                "method": method,
-                "sample_index": int(row["sample_index"]),
-                "inference_seed": int(row["inference_seed"]),
-                "scenario": row["scenario"], "physical_case": row["physical_case"],
-                "reference_sha256": row["reference_sha256"],
-                "ade_m": float(row["ade_m"]),
-                "fde_m": float(row["fde_m"]),
-            }
-            if not all(np.isfinite(record[k]) and record[k] >= 0 for k in ("ade_m", "fde_m")):
-                raise ValueError(f"Invalid ADE/FDE: {method}")
-            if "minade_k_m" in row and row["minade_k_m"] not in ("", None):
-                record["minade_k_m"] = float(row["minade_k_m"])
-            if "minfde_k_m" in row and row["minfde_k_m"] not in ("", None):
-                record["minfde_k_m"] = float(row["minfde_k_m"])
-            records.append(record)
-        verified.append({
-            "method": method,
-            "directory": str(directory),
-            "dataset": signature["dataset"],
-            "split": signature["split"],
-            "seeds": list(signature["seeds"]),
-            "samples_per_seed": signature["samples_per_seed"],
-        })
-
-    return {
-        "available": True,
-        "records": records,
-        "verified_runs": verified,
-        "note": "Paired final-selected open-loop trajectories on the same held-out TruckSim expert set; primary-case ADE/FDE in the main table.",
-    }
+            key = key_from(row)
+            nodes = sorted(grouped[key],key=lambda x:x["future_step"])
+            if [f["future_step"] for f in nodes] != list(range(1,41)):
+                raise ValueError(f"Expected 40 distinct future nodes: {method}/{key}")
+            record = dict(zip(identity,key),method=method,
+                          **{k:float(row[k]) for k in (*OPEN_FIELDS,"planning_latency_ms")})
+            if not all(np.isfinite(record[k]) for k in (*OPEN_FIELDS,"planning_latency_ms")):
+                raise ValueError(f"Nonfinite open-loop sample metric: {method}")
+            checks = {"cfr_pct":"collision", "rdfr_pct":"road_departure",
+                      "footprint_rdfr_pct":"footprint_road_departure", "background_cfr_pct":"background_collision",
+                      "intertruck_cfr_pct":"internal_collision"}
+            expected = {k:100*_mean([f[v] for f in nodes]) for k,v in checks.items()}
+            expected.update(mean_speed_mps=_mean([f["mean_speed_mps"] for f in nodes]),
+                            mean_longitudinal_progress_speed_mps=_mean([f["mean_longitudinal_progress_speed_mps"] for f in nodes]),
+                            travel_distance_m=sum(f["distance_mean_m"] for f in nodes))
+            if any(not np.isclose(record[k],v,atol=1e-6) for k,v in expected.items()):
+                raise ValueError(f"Sample/frame aggregation mismatch: {method}/{key}")
+            records.append(record); frames.extend(nodes)
+        verified.append(dict(method=method,directory=str(directory),dataset=manifest["dataset"],split="test",
+                             samples_per_seed=int(manifest["samples_per_seed"]),seeds=manifest["seeds"],
+                             background_prediction=manifest["background_prediction"]))
+    return dict(available=True,records=records,frames=frames,verified_runs=verified,
+                note="Paired independent final-selected trajectories; all 40 future nodes evaluated against common observed expert futures.")
 
 
 def attach_expert_deviation(summary, distribution):
-    """Populate the existing summary tables using the same case/scene scope."""
-    summary["expert_deviation_distribution"] = distribution
-    records = distribution["records"]
-    required = {(case, scenario) for case in summary["payload_cases"] for scenario in summary["scenarios"]}
-    for method in summary["methods"]:
-        covered = {(r["physical_case"], r["scenario"]) for r in records if r["method"] == method}
-        if not required.issubset(covered):
-            raise ValueError(f"Open-loop cases/scenarios missing for {method}: {required-covered}")
-    for case, methods in summary["case_overall"].items():
-        for method, result in methods.items():
-            case_rows = [r for r in records if r["method"] == method and r["physical_case"] == case and r["scenario"] in summary["scenarios"]]
-            def update(target, selected):
-                target.update(ade_m=_mean([r["ade_m"] for r in selected]),
-                              fde_m=_mean([r["fde_m"] for r in selected]),
-                              expert_samples=len(selected))
-            update(result, case_rows)
-            for scenario, value in summary["case_scenario_metrics"][case][method].items():
-                update(value, [r for r in case_rows if r["scenario"] == scenario])
+    """Replace planning columns with open-loop results; retain physical CL metrics.
+
+    Explicitly preserve the earlier executed-state tables for diagnostics.  If
+    no OL results are supplied the paper's planning fields remain unavailable.
+    """
+    from copy import deepcopy
+    summary["paper_protocol"] = PAPER_PROTOCOL
+    summary["closed_loop_case_overall"] = deepcopy(summary["case_overall"])
+    summary["closed_loop_case_scenario_metrics"] = deepcopy(summary["case_scenario_metrics"])
+    summary["closed_loop_safety_distribution"] = summary["safety_distribution"]
+    summary["closed_loop_efficiency_distribution"] = summary["efficiency_distribution"]
+    summary["closed_loop_comfort_distribution"] = summary["comfort_distribution"]
+    summary["closed_loop_latency_distribution"] = summary["latency_distribution"]
+    records,frames = distribution["records"],distribution["frames"]
+    summary["expert_deviation_distribution"] = {k:v for k,v in distribution.items() if k!="frames"}
+    required = {(c,s) for c in summary["payload_cases"] for s in summary["scenarios"]}
+    if distribution["available"]:
+        for method in summary["methods"]:
+            covered = {(r["physical_case"],r["scenario"]) for r in records if r["method"]==method}
+            if not required.issubset(covered):
+                raise ValueError(f"Open-loop strata missing for {method}: {required-covered}")
+    selected_records=[r for r in records if (r["physical_case"],r["scenario"]) in required]
+    selected_frames=[r for r in frames if (r["physical_case"],r["scenario"]) in required]
+    ident = ("method","physical_case","scenario","sample_index","inference_seed","future_step")
+    def columns(fields):
+        return [{k:r[k] for k in (*ident,*fields)} for r in selected_frames]
+    summary["safety_distribution"] = columns(("min_clearance_m","min_platoon_clearance_m","collision",
+        "road_departure","background_collision","internal_collision","footprint_road_departure","safety_event_count"))
+    summary["efficiency_distribution"] = columns(("mean_speed_mps","mean_longitudinal_progress_speed_mps","distance_mean_m"))
+    summary["comfort_distribution"] = columns(("rms_longitudinal_jerk_mps3","rms_lateral_jerk_mps3","max_abs_lateral_accel_mps2"))
+    summary["latency_distribution"] = {m:[r["planning_latency_ms"] for r in selected_records
+        if r["method"]==m and r["physical_case"]==summary["primary_physical_case"]] for m in summary["methods"]}
+    # OL sample metrics are pooled across the same paired expert samples; all
+    # samples contain the same 40 nodes and number of controlled vehicles.
+    # Keep CL diagnostics with explicit names in the mixed table.
+    fields=(*OPEN_FIELDS,"p95_latency_ms","mean_frame_distance_m","rms_longitudinal_jerk_mps3","rms_lateral_jerk_mps3")
+    def update(target,rows,nodes):
+        for k in (*fields,"collision_frames","road_departure_frames"):
+            if k in target:
+                target["closed_loop_"+k]=target[k]
+        target["closed_loop_frames"] = target.pop("frames")
+        target.update({k:_mean([r[k] for r in rows]) for k in OPEN_FIELDS})
+        target.update(p95_latency_ms=float(np.percentile([r["planning_latency_ms"] for r in rows],95)) if rows else None,
+                      mean_frame_distance_m=_mean([r["distance_mean_m"] for r in nodes]),
+                      collision_frames=sum(r["collision"] for r in nodes) if nodes else None,
+                      road_departure_frames=sum(r["road_departure"] for r in nodes) if nodes else None,
+                      expert_samples=len(rows),open_loop_frames=len(nodes))
+        for axis in ("longitudinal","lateral"):
+            k=f"rms_{axis}_jerk_mps3";values=[r[k] for r in nodes if r[k] is not None]
+            target[k]=float(np.sqrt(np.mean(np.square(values)))) if values else None
+    for case,method_map in summary["case_overall"].items():
+        for method,result in method_map.items():
+            r=[x for x in selected_records if x["method"]==method and x["physical_case"]==case]
+            f=[x for x in selected_frames if x["method"]==method and x["physical_case"]==case]
+            update(result,r,f)
+            for scene,target in summary["case_scenario_metrics"][case][method].items():
+                update(target,[x for x in r if x["scenario"]==scene],[x for x in f if x["scenario"]==scene])
+    summary["overall"]=summary["case_overall"][summary["primary_physical_case"]]
+    summary["scenario_metrics"]=summary["case_scenario_metrics"][summary["primary_physical_case"]]
 
 
 def summarize_comparison(rows, *, methods, scenarios, primary_case, payload_cases):

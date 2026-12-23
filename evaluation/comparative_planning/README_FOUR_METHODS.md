@@ -1,145 +1,40 @@
-# Four-method Comparative Planning Evaluation
+# 四模型统一评价 V4：开环规划 + 闭环物理验证
 
-This entry evaluates four planners in matched closed-loop TruckSim episodes:
+在已应用 20261222 V2 和 20261223 V3 的工程根目录覆盖本包。保持模型权重、训练损失权重、候选排序、JTP、TruckSim 与原终止条件不变。默认使用上一轮 A1 checkpoints 和 Pure Pursuit（12 m / 0.2 s）。请在 config.yaml 中核对源训练数据目录、checkpoint、输出目录。
 
-1. `trace_k2_fuel`: TRACE with the K2 integrated fuel objective.
-2. `trace_k2_vt_cpfm`: TRACE with the independent VT-CPFM fuel objective.
-3. `apollo_em`: the adapted Apollo Release 3.0 DP path / DP ST / QP spline ST planner.
-4. `transfuser_ar`: the TransFuser-based autoregressive waypoint planner.
+## 正式指标
 
-The two TRACE variants execute projected controls by default; set `evaluation.trajectory_tracking.trace_execution_mode: pure_pursuit` to track the final projected trajectory instead.
-Apollo EM and TransFuser-AR produce time-parameterized world-frame trajectories
-and use the same low-level trajectory tracking interface:
-Pure Pursuit steering plus the existing FOLLOWVehicle speed controller. Both
-trajectory-space methods use the same tracking parameters and TruckSim actuator
-mapping. No TRACE candidate generation, scoring, projection or training loss is changed.
+- 开环：同一独立专家测试集中同步的三车初始状态，每种方法独立规划未来 40 个 0.1 s 节点。ADE/FDE 对比真实专家执行轨迹；CFR 使用规划车 OBB 对共同真实背景车未来 OBB 及其他受控车规划 OBB，逐节点统计；RDFR 使用车辆中心与完整道路区域并集；Footprint RDFR 仅辅助。碰撞/越界不截断预测节点。Average Velocity 统一由位置差计算，Progress Speed 使用固定目标道路弧长，Travel Distance 为每个样本单车平均 4 s 累计距离。Latency 是同步后的三车规划运行时调用墙钟耗时，含算法内部计算及 JTP，排除外部特征构造、指标计算与执行。
+- 闭环：主表只取真实 CSVFR、累计燃油与 FC；共同执行时间窗口及实际覆盖率保留，原车身越界终止不变。FuelRate Map + 实测 RPM + 实际施加油门保持不变。闭环 CFR/RDFR/效率及场景图作为诊断保留。
+- 原始专家数据不保存背景车完整未来真值，故新增独立测试集采集，不重写训练集。测试采集核对 config 中 source_training_dataset 的实际 seed；如实际训练数据源不同，必须先修改路径。默认每个场景/载荷尝试 10 个独立专家 episode，时长 12 s，按完整未来窗口选择，每个 episode 间隔 5 帧、至多 8 个同步规划样本；保留采集失败覆盖记录。所有方法完全共享相同测试样本。真实未来只供评价，不供推理。冻结背景真值并不模拟其他车辆对被评估方法的反应。
+- TRACE 原 Cartesian CV 已替换为共享 Frenet CV：当前观测匹配道路中心线，保持横向偏置，沿弧长推进，更新航向；连接车道按道路拓扑与几何连续性确定；预览范围以外使用端点切线延伸。无未来真值泄漏，受控车协同意图接口不变。训练 Background Collision/TTC 也使用该预测，Loss 权重及公式未改变。现有权重未重新训练。Apollo、AR 原算法保持不变。
 
-## Paired protocol
+## Windows CMD 小规模验证
 
-All methods use the same registered scenario, seed, payload, road friction,
-controlled-vehicle spawn state, background-traffic seed, target-point feature
-builder, and 10-Hz policy frequency. Each episode starts with exactly four
-Polynomial warmup cycles. This common warmup gives TRACE the four applied
-controls needed to initialize its live K2 context and prevents Apollo or
-TransFuser-AR from changing the state before the paired planning start.
-
-After warmup, each method replans at 10 Hz over a 4-s horizon and returns
-40 future samples at 0.1-s intervals. The runner verifies the method-specific
-execution source, the shared `[N,40,2]` world-frame plan contract, and paired
-initial-state / target-point signatures before aggregation.
-
-## Planner implementations
-
-### Apollo EM
-
-The adapted Apollo port retains the core algorithmic chain:
-
-- Frenet DP path search.
-- DP ST speed search.
-- Piecewise-quintic QP ST speed optimization.
-
-It uses AllMerge lane geometry, vehicle snapshots, and constant-velocity
-obstacle prediction. The complete Apollo ROS/Cyber/HDMap/Perception runtime and
-the full PATH_DECIDER / SPEED_DECIDER task modules are not migrated. This is
-an adapted Apollo EM baseline, not a binary-compatible reproduction of the
-complete Apollo stack. See `apollo_em/SOURCE_MAPPING.md`.
-
-### TransFuser-AR
-
-The runtime loads the checkpoint's recorded scene and AR configurations and
-strictly validates the state dictionary. It consumes the same live structured
-scene features as TRACE, predicts eight ego-local waypoints at 0.5-s intervals,
-and uses the existing cubic spline to produce 40 future positions, velocities
-and accelerations at 10 Hz. The runner transforms these values into the world
-frame before sending them to the shared trajectory tracker.
-
-The default smoke checkpoint is `outputs/transfuser_ar_smoke/best.pt`. It is
-intended to validate loading, planning, tracking, TruckSim execution and report
-generation. Its two-epoch training metrics are not suitable for scientific
-performance claims or final paper comparisons. The runner detects this exact
-checkpoint and restricts it to one episode per scenario. Before formal
-evaluation, replace the config path with the converged checkpoint written by
-`configs/train/transfuser_ar.yaml` (normally
-`G:/all_merge/outputs/compare/transfuser_ar/best.pt`) or pass
-`--checkpoint-transfuser-ar <path>`.
-
-## Configuration
-
-Edit `evaluation/comparative_planning/config.yaml` to set:
-
-- the two TRACE training configs;
-- the Apollo adapted planner config;
-- the TransFuser-AR config and checkpoint;
-- scenario classes, payload cases, seeds and episode count;
-- common trajectory-tracking lookahead and speed-preview settings.
-
-`warmup_steps` is fixed at four to preserve paired initialization.
-
-## Validation and smoke evaluation
-
-First run the no-TruckSim preflight. It loads the real Smoke Train checkpoint,
-executes Apollo and TransFuser-AR planning, and checks their shared tracker:
-
-```powershell
-python scripts/diagnostics/smoke_comparative_planning.py
-```
-
-Then validate all four method configurations, the two TRACE checkpoints, the
-TruckSim models and fuel calibration:
-
-```powershell
+```bat
+cd /d D:\KONG_Files\AllMerge\all_merge
 python -m evaluation.comparative_planning.runner --check-only
+python -m evaluation.comparative_planning.open_loop_data --episodes 3 --physical-cases L4_MU08-Fuel --output-dir G:/all_merge/outputs/compare/expert_test_v4_smoke
+python -m evaluation.comparative_planning.open_loop --dataset-root G:/all_merge/outputs/compare/expert_test_v4_smoke --physical-cases L4_MU08-Fuel --samples-per-episode 1 --output-dir G:/all_merge/outputs/compare/open_loop_v4_smoke
+python -m evaluation.comparative_planning.runner --physical-cases L4_MU08-Fuel --episodes 1 --open-loop-root G:/all_merge/outputs/compare/open_loop_v4_smoke --output-dir G:/all_merge/outputs/compare/evaluation_v4_smoke
 ```
 
-Run one paired four-method TruckSim smoke evaluation:
+如果某个场景未获得完整 4 s 专家未来窗口，采集会明确报错；检查专家运行质量并增加独立尝试次数。不要用 CV 代替真实未来。测试集与开环输出使用新目录，不覆盖已有结果。
 
-```powershell
-python -m evaluation.comparative_planning.runner `
-  --scenarios straight `
-  --physical-cases L4_MU08-Fuel `
-  --episodes 1 `
-  --seed-start 0 `
-  --duration 5.0 `
-  --warmup-steps 4 `
-  --group-action 3 `
-  --output-dir outputs/comparative_planning_smoke
-```
+## 正式评估
 
-The smoke run should create one episode for each of the four methods. Check
-`episodes/<method>/<physical_case>/<scenario>/seed_000.json` and `.npz`, then
-inspect the paired signatures and planning-call counts. It also generates the
-same CSV, JSON, figures and LaTeX table as the full runner.
-
-After the smoke run passes and TransFuser-AR has been formally trained,
-update the checkpoint path as described above, then launch the full paired
-evaluation using the settings in `config.yaml`:
-
-```powershell
+```bat
+python -m evaluation.comparative_planning.open_loop_data
+python -m evaluation.comparative_planning.open_loop
 python -m evaluation.comparative_planning.runner
 ```
 
-Saved results can be re-rendered without rerunning TruckSim:
+配置默认路径：expert_test_v4、open_loop_v4、evaluation_v4，均位于 G:/all_merge/outputs/compare。已有同版本闭环结果可用 `runner --aggregate-only --output-dir ... --open-loop-root ...` 汇总。仅需先运行物理验证时显式使用 `--closed-loop-only`，规划主表字段留空，不以闭环值代替。V4 主表只接受完整配对、同模型哈希、同专家未来与 40 节点结果。
 
-```powershell
-python -m evaluation.comparative_planning.replot `
-  --summary G:/all_merge/outputs/evaluation/comparative_planning/paper_results/comparison_summary.json `
-  --episode-root G:/all_merge/outputs/evaluation/comparative_planning `
-  --output-dir outputs/comparative_planning_replot
-```
+## 输出
 
-## Metrics and outputs
+测试集 episodes/ + truth/ + manifest.json；开环每方法 manifest.json、samples.csv、frames.csv、predictions.npz；闭环 episodes/、frames.csv、run_manifest.json；paper_results 下 paper_metrics.csv、open_loop_metrics.csv、closed_loop_metrics.csv、scenario/payload 表、comparison_summary.json、LaTeX、报告和图。开环统计图使用预测节点/样本；代表性场景图仍是闭环执行诊断。
 
-The runner records actual collision, road departure and stability flags at each
-10-Hz executed frame, fuel from the calibrated FuelRate map, clearance, speed,
-jerk, planning latency and planned paths. The common four-step warmup is excluded.
-Main metrics use the common valid time prefix for each matched task; observed
-frame rates and frame coverage are also reported. Fuel is integrated on common
-intervals and distance-normalized after integration, with no complete-episode
-filter. See README.md for the precise protocol. No NGCR or PGCT is evaluated.
+## 验证限制
 
-Primary outputs include `episodes.csv`, `frames.csv`, `run_manifest.json`,
-`paper_results/comparison_summary.json`, `paper_metrics.csv`,
-`scenario_metrics.csv`, `payload_metrics.csv`, `payload_scenario_metrics.csv`,
-`planning_comparison_table.tex`, and the PDF/PNG/SVG paper figures.
-
-ADE/FDE are included in the main table when formal paired external open-loop results are supplied. Average Velocity, Mean Longitudinal Progress Speed and Travel Distance are included in all V3 results. See README.md for the external schema, mode switch and exact metric definitions.
+32 项选定单元/统计测试通过。完整 Apollo QP 和 Gymnasium 场景测试受环境依赖缺失限制；本环境没有真实训练 checkpoint 和 Windows TruckSim，未执行真实测试集采集及四模型端到端推理。先在本地运行小规模验证。Frenet 道路匹配及预览末端外推仍需在本地实测。

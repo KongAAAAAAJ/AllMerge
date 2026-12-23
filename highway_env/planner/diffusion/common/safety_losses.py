@@ -18,38 +18,6 @@ def _smooth_hinge(value: torch.Tensor, temperature: float):
     return (F.softplus(value / temperature) - math.log(2.0)).clamp_min(0.0) * temperature
 
 
-def background_constant_velocity_poses(
-    agent_states: torch.Tensor,
-    agent_valid_mask: torch.Tensor,
-    ego_state: torch.Tensor,
-    horizon_steps: int,
-    dt: float,
-    include_controlled: bool = False,
-):
-    """Predict observed surrounding vehicles in the fixed ego-local frame.
-
-    Candidate selection includes currently observed controlled platoon members
-    and uses constant-velocity prediction in both training and inference.
-    """
-    controlled = agent_states[..., 10] > 0.5
-    valid = (
-        agent_valid_mask.bool()
-        & (torch.ones_like(controlled) if include_controlled else (~controlled))
-        & (agent_states[..., 8] > 0)
-        & (agent_states[..., 9] > 0)
-    )
-    relative_position = agent_states[..., 0:2]
-    absolute_velocity_local = agent_states[..., 2:4] + ego_state[:, None, 0:2]
-    times = torch.arange(
-        horizon_steps + 1, device=agent_states.device, dtype=agent_states.dtype
-    ) * float(dt)
-    xy = relative_position[:, :, None, :] + absolute_velocity_local[:, :, None, :] * times[None, None, :, None]
-    heading = torch.atan2(agent_states[..., 6], agent_states[..., 7])
-    yaw = heading[:, :, None].expand(-1, -1, horizon_steps + 1)
-    poses = torch.cat((xy, yaw.unsqueeze(-1)), dim=-1)
-    return poses, agent_states[..., 8:10], valid
-
-
 def _finite_difference_velocity(positions: torch.Tensor, dt: float):
     delta = (positions[:, 1:] - positions[:, :-1]) / float(dt)
     return torch.cat((delta[:, :1], delta), dim=1)

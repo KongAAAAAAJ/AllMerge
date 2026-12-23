@@ -17,7 +17,7 @@ import numpy as np
 import torch
 import yaml
 
-from .metrics import (PROTOCOL, execution_frames, road_progress_coordinates, attach_expert_deviation, stability_flags, summarize_comparison,
+from .metrics import (PROTOCOL, PAPER_PROTOCOL, OPEN_FIELDS, execution_frames, road_progress_coordinates, attach_expert_deviation, stability_flags, summarize_comparison,
                       load_expert_deviation_distribution)
 from .reporting import generate_paper_outputs, write_csv, fuel_coverage_warnings
 
@@ -1138,10 +1138,22 @@ def _write_outputs(rows, *, output_dir, methods, scenarios, physical_cases,
     fuel_warnings = fuel_coverage_warnings(summary, method_labels)
     for message in fuel_warnings:
         print(f"[WARNING] {message}", flush=True)
-    if expert_open_loop_dirs:
-        attach_expert_deviation(summary, load_expert_deviation_distribution(
-            expert_open_loop_dirs, methods, run_manifest=manifest
-        ))
+    attach_expert_deviation(summary, load_expert_deviation_distribution(
+        expert_open_loop_dirs or {}, methods, run_manifest=manifest
+    ))
+    manifest['paper_protocol'] = PAPER_PROTOCOL
+    write_csv(paper_dir / "closed_loop_metrics.csv", [dict(method=m, physical_case=c, **v)
+        for c, method_map in summary["closed_loop_case_overall"].items() for m,v in method_map.items()])
+    write_csv(paper_dir / "closed_loop_scenario_metrics.csv", [dict(method=m, physical_case=c, scenario=scene, **v)
+        for c, method_map in summary["closed_loop_case_scenario_metrics"].items()
+        for m, scene_map in method_map.items() for scene,v in scene_map.items()])
+    write_csv(paper_dir / "open_loop_metrics.csv", [dict(method=m, physical_case=c, **{k:v[k] for k in
+        (*OPEN_FIELDS, "p95_latency_ms", "expert_samples", "open_loop_frames")})
+        for c, method_map in summary["case_overall"].items() for m,v in method_map.items()])
+    write_csv(paper_dir / "open_loop_scenario_metrics.csv", [dict(method=m, physical_case=c, scenario=scene, **{k:v[k] for k in
+        (*OPEN_FIELDS, "p95_latency_ms", "expert_samples", "open_loop_frames")})
+        for c, method_map in summary["case_scenario_metrics"].items()
+        for m, scene_map in method_map.items() for scene,v in scene_map.items()])
     (paper_dir / "comparison_summary.json").write_text(
         json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8"
     )
@@ -1180,7 +1192,7 @@ def _write_outputs(rows, *, output_dir, methods, scenarios, physical_cases,
         "Latency measures pure planner compute, excluding IPC, feature construction and control execution; it is not directly comparable to the earlier full-call latency.",
         "## Overall results",
         "",
-        "| Method | ADE (m) | FDE (m) | CFR (%) | RDFR (%) | CSVFR (%) | Total fuel (L) | Per-truck FC (L/100 km) | Average velocity (m/s) | Progress speed (m/s) | Travel distance (m) | P95 latency (ms) |",
+        "| Method | ADE OL (m) | FDE OL (m) | CFR OL (%) | Center RDFR OL (%) | CSVFR CL (%) | Total fuel CL (L) | Per-truck FC CL (L/100 km) | Average velocity OL (m/s) | Progress speed OL (m/s) | Travel distance OL (m) | P95 latency OL (ms) |",
         "|---|" + "---:|" * 11,
     ]
     for method in methods:
@@ -1195,18 +1207,18 @@ def _write_outputs(rows, *, output_dir, methods, scenarios, physical_cases,
         ) + " |")
     lines.extend([
         "",
-        "Main table: matched post-warmup execution frames (common prefix of each scenario/payload/seed). Terminal frames are included if observed in the common prefix. Fuel is summed on common valid intervals, including terminal intervals; FC is the mean of per-truck integrated fuel/distance ratios.",
+        "Main table: ADE/FDE, CFR, center RDFR, planned speed/progress/distance and latency use paired independent expert-state open-loop samples, all 40 future nodes. Collision uses actual recorded background futures and predicted platoon poses. No future truth enters planning. Footprint RDFR and external/internal CFR are also saved. CSVFR and fuel/FC use matched post-warmup TruckSim execution frames. Missing open-loop results remain unavailable, never replaced with closed-loop metrics.",
         *fuel_warnings,
-        "Frame rates are scenario-macro averages; fuel, FC and P95 use pooled paired frames. No unexecuted frame is imputed.",
+        "Open-loop rates and accuracy/efficiency use pooled paired expert samples (equal 40-node horizon); latency pools one three-truck planner call per sample. Closed-loop CSVFR is a scenario-macro average. Fuel is summed on common valid intervals; FC is integrated per truck. No unexecuted frame is imputed.",
         "Fuel mass is integrated from the TruckSim-calibrated FuelRate map using measured engine speed and the applied throttle command, then converted with the configured diesel density.",
         "The common Polynomial warmup is excluded from all method metrics.",
         "TRACE online candidate scoring uses normalized fuel/progress utility with shared configured weights; each variant uses its own trained fuel objective source. Platoon selection proceeds front-to-rear using communicated post-JTP intentions.",
         "Apollo EM and TransFuser-AR use the shared Pure Pursuit/speed tracker. TRACE execution mode: " + str(manifest.get("trajectory_tracking", {}).get("trace_execution_mode", "direct_control")) + ".",
-        "ADE/FDE use the primary-case held-out paired open-loop samples; no executed-path substitution. Travel distance is per-truck accumulated distance averaged across matched tasks; progress speed uses signed changes of the fixed scenario target-route arc coordinate.",
-        "Evaluation uses a fixed horizon with early termination only for collision or road departure; geometry uses the common scene frame.",
-        "Expert-trajectory deviation figures use paired open-loop ADE/FDE runs when method-specific directories are provided.",
+        "ADE/FDE use the final selected trajectory (post-JTP for TRACE) against the same actual expert future. Speed is the common position finite difference; travel distance is mean per truck per complete 4-s plan; progress speed uses the fixed scenario target-route arc coordinate.",
+        "Closed-loop execution retains the original collision/footprint-road-departure termination rules and coverage diagnostics. Center RDFR is the formal open-loop road metric. Open-loop plans are never truncated after predicted risk.",
+        "The source of each main-table column is fixed by the V4 protocol. Open-loop runs: " + str(summary["expert_deviation_distribution"]["available"]) + ".",
         "",
-        "## Observed frames and coverage (primary case)",
+        "## Closed-loop observed frames and coverage (primary case)",
         "",
         "| Method | Observed CFR (%) | Observed RDFR (%) | Observed CSVFR (%) | Observed coverage (%) | Paired coverage (%) |",
         "|---|---:|---:|---:|---:|---:|",
@@ -1214,7 +1226,7 @@ def _write_outputs(rows, *, output_dir, methods, scenarios, physical_cases,
             "--" if v is None else f"{v:.3f}" for v in [summary["overall"][m][k] for k in
             ("observed_cfr_pct", "observed_rdfr_pct", "observed_csvfr_pct", "observed_frame_coverage_pct", "paired_frame_coverage_pct")]) + " |" for m in methods],
         "",
-        "Coverage columns are percentages. Paired windows censor later events; observed rates and coverage must be read alongside the main table. Collision/departure are simulator terminal-frame frequencies, not probabilities of failure over a complete task.",
+        "Closed-loop coverage columns are percentages; paired windows censor later events. Observed collision/departure are diagnostic terminal-frame frequencies, not the open-loop safety metrics in the main table.",
         "",
         "## Generated artifacts",
         "",
@@ -1416,7 +1428,9 @@ def _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs):
         raise ValueError("Saved TRACE episodes have a different JTP setting; use the matching --jtp/--no-jtp option")
     if any(row["trace_execution_mode"] != tracking_cfg["trace_execution_mode"] for row in rows if row["method"].startswith("trace_")):
         raise ValueError("Saved TRACE episodes have a different execution mode")
+    from highway_env.planner.diffusion.common.background_prediction import PREDICTION_PROTOCOL
     manifest = {
+        "background_prediction": PREDICTION_PROTOCOL,
         "comparison_methods": list(comparison_methods),
         "reference_method": EXPERT_METHOD,
         "evaluation": "comparative_platoon_motion_planning",
@@ -1462,7 +1476,7 @@ def _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs):
         "fuel_evaluation": "TruckSim-calibrated FuelRate map with measured engine RPM and applied throttle",
         "evaluation_protocol": PROTOCOL,
         "fuel_pairing": "common valid post-warmup intervals within the matched execution window",
-        "table_aggregation": "scenario-macro frame rates; pooled paired fuel, FC and P95",
+        "table_aggregation": "open-loop pooled paired expert samples; closed-loop scenario-macro CSVFR and paired fuel/FC",
         "note": "Four registered scenario classes; no navigation-completion metrics.",
     }
     from data_pipeline.expert_collection.trucksim import load_collection_config
@@ -1521,7 +1535,9 @@ def main(argv=None):
     parser.add_argument("--checkpoint-k2-vt-cpfm")
     parser.add_argument("--checkpoint-transfuser-ar")
     parser.add_argument("--expert-open-loop-dir", action="append", default=[],
-                        help="METHOD=PATH mapping to paired open-loop evaluation directories used for ADE/FDE distributions; repeat once per registered method")
+                        help="METHOD=PATH mapping to formal V4 paired open-loop directories")
+    parser.add_argument("--open-loop-root", help="Root containing all four formal open-loop method directories")
+    parser.add_argument("--closed-loop-only", action="store_true", help="Explicitly run only the physical evaluation; leave paper planning fields unavailable")
     parser.add_argument("--scenarios")
     parser.add_argument("--physical-cases")
     parser.add_argument("--episodes", type=int, help="Episodes per method / physical case / scenario")
@@ -1556,9 +1572,23 @@ def main(argv=None):
     allowed_methods = (*METHODS, EXPERT_METHOD)
     if not methods or len(set(methods)) != len(methods) or not set(methods).issubset(allowed_methods):
         parser.error(f"--methods must contain unique names from {', '.join(allowed_methods)}")
-    expert_open_loop_dirs = {m: resolve_path(path) for m, path in eval_cfg["expert_open_loop_dirs"].items() if m in methods}
-    expert_open_loop_dirs.update(_parse_key_value_dirs(args.expert_open_loop_dir, methods))
+    comparisons = tuple(m for m in methods if m != EXPERT_METHOD)
+    if args.closed_loop_only and (args.open_loop_root or args.expert_open_loop_dir):
+        parser.error("--closed-loop-only cannot be combined with open-loop import paths")
+    expert_open_loop_dirs = {}
+    if not args.closed_loop_only:
+        open_root = resolve_path(args.open_loop_root or eval_cfg['open_loop']['results_dir'])
+        expert_open_loop_dirs = {m:open_root/m for m in comparisons}
+        if not args.open_loop_root:
+            expert_open_loop_dirs.update({m:resolve_path(path) for m,path in eval_cfg['expert_open_loop_dirs'].items() if m in comparisons})
+        expert_open_loop_dirs.update(_parse_key_value_dirs(args.expert_open_loop_dir, comparisons))
     method_specs = _method_specs(eval_cfg, checkpoint_overrides, methods)
+    if expert_open_loop_dirs and not args.check_only:
+        from highway_env.planner.diffusion.common.background_prediction import PREDICTION_PROTOCOL
+        expected = dict(methods={m:method_specs[m]['metadata'] for m in comparisons},
+            jtp_enabled=args.jtp, jtp_config_sha256=sha256_file(resolve_path(eval_cfg['jtp_config'])),
+            background_prediction=PREDICTION_PROTOCOL)
+        load_expert_deviation_distribution(expert_open_loop_dirs, comparisons, run_manifest=expected)
     return _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs)
 
 

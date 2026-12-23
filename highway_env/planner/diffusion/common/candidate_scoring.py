@@ -11,10 +11,10 @@ from __future__ import annotations
 import math
 from typing import Mapping
 
+from highway_env.planner.diffusion.common.background_prediction import background_frenet_poses
 import torch
 
 from .safety_losses import (
-    background_constant_velocity_poses,
     pairwise_vehicle_safety,
     road_boundary_safety_loss,
 )
@@ -25,7 +25,7 @@ from .progress import centerline_progress
 
 ROAD_KEYS = (
     "road_lane_geometry", "road_lane_point_mask", "road_lane_mask",
-    "road_lane_connections", "road_current_lane_slot", "road_target_lane_slot",
+    "road_lane_connections", "road_current_lane_slot", "road_target_lane_slot", "road_lane_meta",
 )
 
 
@@ -153,13 +153,13 @@ def score_candidate_modes(
     )
     zero = flat_poses.new_zeros(batch * modes)
 
-    # Online platoon communication replaces controlled-agent CV predictions.
+    # Online platoon communication replaces controlled-agent road predictions.
     # Training without communication still uses observed-agent predictions.
     if "agent_states" not in features or "agent_valid_mask" not in features:
         raise KeyError("Candidate scoring requires observed agent_states and agent_valid_mask")
-    other_poses, other_dims, other_valid = background_constant_velocity_poses(
+    other_poses, other_dims, other_valid = background_frenet_poses(
         features["agent_states"], features["agent_valid_mask"], features["ego_state"],
-        horizon_steps=steps - 1, dt=dt, include_controlled=bool(
+        horizon_steps=steps - 1, dt=dt, road_features=features, include_controlled=bool(
             scoring_config.get("include_controlled_agents", True) and platoon_prediction is None
         ),
     )

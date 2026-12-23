@@ -6,7 +6,7 @@ import numpy as np
 from pathlib import Path
 
 from evaluation.comparative_planning.metrics import (
-    load_expert_deviation_distribution,
+    load_expert_deviation_distribution, OPEN_LOOP_PROTOCOL, OPEN_FIELDS, OPEN_FRAME_FIELDS,
     summarize_comparison, execution_frames, STABILITY_COMPONENTS, road_progress_coordinates, attach_expert_deviation,
 )
 
@@ -114,29 +114,32 @@ class ComparativeMetricsTests(unittest.TestCase):
             for method_index, method in enumerate(METHODS):
                 run_dir = root / method
                 run_dir.mkdir(parents=True, exist_ok=True)
+                from evaluation.comparative_planning.reporting import write_csv
                 (run_dir / "manifest.json").write_text(json.dumps({
-                    "dataset": "/tmp/fake_dataset",
-                    "method": method, "horizon_steps": 40, "dt_s": 0.1,
-                    "split": "test", "trajectory_source": "trucksim_closed_loop",
-                    "trajectory_stage": "final_selected", "reference_sha256": "shared",
-                    "data_source": "trucksim",
-                    "samples_per_seed": 2,
-                    "seeds": [0],
+                    "protocol": OPEN_LOOP_PROTOCOL, "dataset": "/tmp/fake_dataset",
+                    "dataset_manifest_sha256":"test-manifest", "method": method, "horizon_steps":40, "dt_s":0.1,
+                    "split":"test", "trajectory_source":"trucksim_closed_loop", "trajectory_stage":"final_selected",
+                    "reference_sha256":"shared", "data_source":"trucksim", "samples_per_seed":2,
+                    "seeds":[0], "background_prediction":"frenet_lane_cv_v1",
                 }), encoding="utf-8")
-                with (run_dir / "samples.csv").open("w", newline="", encoding="utf-8-sig") as stream:
-                    writer = csv.DictWriter(stream, fieldnames=[
-                        "sample_index", "inference_seed", "scenario", "physical_case", "reference_sha256", "ade_m", "fde_m", "minade_k_m", "minfde_k_m"
-                    ])
-                    writer.writeheader()
-                    for sample_index in (0, 1):
-                        writer.writerow({
-                            "sample_index": sample_index,
-                            "inference_seed": 0, "scenario": SCENARIOS[sample_index], "physical_case": CASES[1], "reference_sha256": str(sample_index),
-                            "ade_m": 0.5 + 0.1 * method_index + 0.01 * sample_index,
-                            "fde_m": 1.0 + 0.1 * method_index + 0.02 * sample_index,
-                            "minade_k_m": 0.3,
-                            "minfde_k_m": 0.7,
-                        })
+                samples, nodes = [], []
+                for sample_index in (0,1):
+                    identity=dict(sample_index=sample_index,inference_seed=0,episode_index=sample_index,
+                                  expert_seed=1000000+sample_index,frame_index=4,scenario=SCENARIOS[sample_index],
+                                  physical_case=CASES[1],reference_sha256=str(sample_index))
+                    # 2 colliding future nodes out of 40; unrelated to executed flags.
+                    samples.append(dict(identity,ade_m=.5+.1*method_index+.01*sample_index,
+                        fde_m=1.+.1*method_index+.02*sample_index,cfr_pct=5.,rdfr_pct=0.,footprint_rdfr_pct=0.,
+                        background_cfr_pct=5.,intertruck_cfr_pct=0.,mean_speed_mps=24.,
+                        mean_longitudinal_progress_speed_mps=24.,travel_distance_m=96.,planning_latency_ms=50.+method_index))
+                    for k in range(1,41):
+                        nodes.append(dict(identity,future_step=k,time_s=k*.1,collision=int(k<=2),
+                            background_collision=int(k<=2),internal_collision=0,road_departure=0,footprint_road_departure=0,
+                            min_clearance_m=-.1 if k<=2 else 1.,min_platoon_clearance_m=7.,safety_event_count=int(k<=2),
+                            mean_speed_mps=24.,mean_longitudinal_progress_speed_mps=24.,distance_mean_m=2.4,
+                            rms_longitudinal_jerk_mps3=None if k<=2 else 0.,rms_lateral_jerk_mps3=None if k<=2 else 0.,
+                            max_abs_lateral_accel_mps2=None if k==1 else 0.))
+                write_csv(run_dir/'samples.csv',samples);write_csv(run_dir/'frames.csv',nodes)
                 mapping[method] = run_dir
             distribution = load_expert_deviation_distribution(mapping, METHODS)
             self.assertTrue(distribution["available"])
@@ -147,6 +150,17 @@ class ComparativeMetricsTests(unittest.TestCase):
             attach_expert_deviation(summary, distribution)
             self.assertAlmostEqual(summary["overall"][METHODS[0]]["ade_m"], .505)
             self.assertEqual(summary["overall"][METHODS[0]]["expert_samples"], 2)
+            self.assertEqual(summary["overall"][METHODS[0]]["open_loop_frames"], 80)
+            self.assertAlmostEqual(summary["overall"][METHODS[0]]["cfr_pct"], 5.)
+            self.assertAlmostEqual(summary["overall"][METHODS[0]]["travel_distance_m"], 96.)
+            self.assertEqual(summary["overall"][METHODS[0]]["csvfr_pct"], summary["closed_loop_case_overall"][CASES[1]][METHODS[0]]["csvfr_pct"])
+            self.assertEqual(summary["overall"][METHODS[0]]["total_fuel_l"], summary["closed_loop_case_overall"][CASES[1]][METHODS[0]]["total_fuel_l"])
+            # Missing one future node must fail, even if samples.csv is valid.
+            frame_path=mapping[METHODS[1]]/'frames.csv'; original=frame_path.read_text(encoding='utf-8-sig')
+            frame_path.write_text('\n'.join(original.splitlines()[:-1])+'\n',encoding='utf-8')
+            with self.assertRaisesRegex(ValueError,'40 distinct'):
+                load_expert_deviation_distribution(mapping,METHODS)
+            frame_path.write_text(original,encoding='utf-8')
             # Paired ground-truth identities must also match.
             manifest_path = mapping[METHODS[1]] / "manifest.json"
             data = json.loads(manifest_path.read_text()); data["reference_sha256"] = "different"

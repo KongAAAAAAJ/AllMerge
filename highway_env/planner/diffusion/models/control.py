@@ -16,6 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional
 
+from highway_env.planner.diffusion.common.background_prediction import background_frenet_poses
 import torch
 import torch.nn as nn
 
@@ -29,7 +30,6 @@ from highway_env.planner.diffusion.common.fuel import FuelParameters, compute_fu
 from highway_env.planner.diffusion.common.progress import centerline_progress
 from highway_env.planner.diffusion.common.candidate_scoring import score_candidate_modes
 from highway_env.planner.diffusion.common.safety_losses import (
-    background_constant_velocity_poses,
     pairwise_vehicle_safety,
     road_boundary_safety_loss,
 )
@@ -230,7 +230,7 @@ class ControlDiffusionPlanner(nn.Module):
                     else self.anchor_manager.select(features))
         for key in (
             'road_lane_geometry', 'road_lane_point_mask', 'road_lane_mask',
-            'road_lane_connections', 'road_current_lane_slot', 'road_target_lane_slot',
+            'road_lane_connections', 'road_current_lane_slot', 'road_target_lane_slot', 'road_lane_meta',
             'ego_body_poses_initial', 'ego_body_dimensions', 'ego_articulation_angle',
         ):
             if key in features and key not in prepared:
@@ -460,9 +460,9 @@ class ControlDiffusionPlanner(nn.Module):
             'collision_distance_scale_m': float(safety['collision_distance_scale_m']),
             'ttc_distance_scale_m': float(safety['ttc_distance_scale_m']),
         }
-        background_poses, background_dimensions, background_valid = background_constant_velocity_poses(
+        background_poses, background_dimensions, background_valid = background_frenet_poses(
             features['agent_states'], features['agent_valid_mask'], features['ego_state'],
-            self.ctrl_cfg.horizon_steps, self.ctrl_cfg.dt,
+            self.ctrl_cfg.horizon_steps, self.ctrl_cfg.dt, road_features=features,
         )
         platoon_all = safety_targets['platoon_reference_poses'].to(poses_all)
         total_valid = int(valid_modes.sum().item())
@@ -629,9 +629,9 @@ class ControlDiffusionPlanner(nn.Module):
             geometry_features, dt=cfg.dt,
         )
 
-        background_poses, background_dimensions, background_valid = background_constant_velocity_poses(
+        background_poses, background_dimensions, background_valid = background_frenet_poses(
             features['agent_states'], features['agent_valid_mask'], features['ego_state'],
-            cfg.horizon_steps, cfg.dt,
+            cfg.horizon_steps, cfg.dt, road_features=features,
         )
         collision_args = {
             'dt': cfg.dt,
