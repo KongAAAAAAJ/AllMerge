@@ -800,6 +800,14 @@ class MultiAgentAction(ActionType):
             vehicle.latest_diffusion_dense_time_s = dense_time.copy()
             vehicle.latest_diffusion_planning_origin_position = origin_position
             vehicle.latest_diffusion_planning_origin_heading = origin_heading
+            tracking = self.env.config["Planner"].get("TrajectoryTracking", {})
+            if tracking.get("enabled", False) and tracking.get("trace_execution_mode") == "pure_pursuit":
+                vehicle.latest_comparative_trajectory_plan = {
+                    "xy": world_xy.copy(), "time_s": dense_time.copy(),
+                    "heading": heading.copy(), "speed_mps": speed.copy(),
+                    "accel_mps2": controls[ego_idx, :, 0].copy(),
+                    "source": "Diffusion-Pure-Pursuit",
+                }
             world_batch.append(world_xy)
 
         self.env.latest_diffusion_dense_trajectory = dense_local.copy()

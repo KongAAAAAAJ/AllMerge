@@ -33,13 +33,16 @@ def test_scene_frame_rectangular_gap():
 def test_apollo_only_reports_without_trace(tmp_path):
     rows = [dict(r, method='apollo_em') for r in _rows() if r['method'] == METHODS[0]]
     labels = {'apollo_em': 'Apollo EM Planner'}
-    from PIL import Image
     for row in rows:
         episode = tmp_path / 'episodes' / row['method'] / row['physical_case'] / row['scenario'] / f"seed_{row['seed']:03d}.json"
         episode.parent.mkdir(parents=True, exist_ok=True)
         row['evaluation_duration_s'] = 5.0
+        row['vehicle_dimensions'] = [{'length_m': 8., 'width_m': 2.6}] * 3
         episode.write_text(json.dumps(row))
-        Image.new('RGB', (1280, 300), 'white').save(episode.with_suffix('.png'))
+        pos = np.array([[[170.,4.],[155.,4.],[140.,4.]], [[172.,4.],[157.,4.],[142.,4.]]])
+        np.savez(episode.with_suffix('.npz'), time_s=[0.,.1], position_m=pos,
+                 heading_rad=np.zeros((2,3)), background_positions=np.array([[[190.,0.]],[[192.,0.]]]),
+                 planned_xy_world=pos[:1,:,None,:]+np.arange(40)[None,None,:,None]*[1.,0.], plan_time_s=[0.])
     runner._write_outputs(rows, output_dir=tmp_path, methods=['apollo_em'], scenarios=SCENARIOS,
                           physical_cases=CASES, primary_case=CASES[1],
                           representative_scenarios=SCENARIOS, figure_seed=0,
@@ -54,16 +57,17 @@ def test_apollo_only_reports_without_trace(tmp_path):
     assert not (tmp_path / 'paper_results/figures/planning_comparison_trace.pdf').exists()
 
 
-def test_fuel_pair_excludes_collision_even_if_full_horizon():
+def test_fuel_pair_includes_observed_terminal_collision_interval():
     rows = _rows()
     for row in rows:
         if row['scenario'] == 'straight' and row['seed'] == 1 and row['method'] == METHODS[1]:
-            row['collision'] = True
+            row['frames'] = row['frames'][:1]
+            row['frames'][0]['collision'] = True
     summary = summarize_comparison(rows, methods=METHODS, scenarios=SCENARIOS,
                                    primary_case=CASES[1], payload_cases=CASES)
     for method in METHODS:
-        assert summary['scenario_metrics'][method]['straight']['paired_fuel_episodes'] == 1
-    assert summary['scenario_metrics'][METHODS[1]]['straight']['cer_pct'] == 50.
+        assert summary['scenario_metrics'][method]['straight']['paired_fuel_frames'] == 3
+    assert summary['scenario_metrics'][METHODS[1]]['straight']['cfr_pct'] == pytest.approx(100/3)
 
 
 def test_old_episode_protocol_is_rejected(tmp_path):

@@ -7,12 +7,12 @@ This entry evaluates four planners in matched closed-loop TruckSim episodes:
 3. `apollo_em`: the adapted Apollo Release 3.0 DP path / DP ST / QP spline ST planner.
 4. `transfuser_ar`: the TransFuser-based autoregressive waypoint planner.
 
-The two TRACE variants execute their projected acceleration and steering controls.
+The two TRACE variants execute projected controls by default; set `evaluation.trajectory_tracking.trace_execution_mode: pure_pursuit` to track the final projected trajectory instead.
 Apollo EM and TransFuser-AR produce time-parameterized world-frame trajectories
 and use the same low-level trajectory tracking interface:
 Pure Pursuit steering plus the existing FOLLOWVehicle speed controller. Both
 trajectory-space methods use the same tracking parameters and TruckSim actuator
-mapping. No TRACE control-space execution code is replaced.
+mapping. No TRACE candidate generation, scoring, projection or training loss is changed.
 
 ## Paired protocol
 
@@ -129,17 +129,17 @@ python -m evaluation.comparative_planning.replot `
 
 ## Metrics and outputs
 
-The runner records navigation-goal completion, collision and road departure,
-chassis stability, fuel consumption from the native TruckSim fuel-rate map,
-ride comfort, minimum clearance, mean speed, planning latency, planned paths,
-targets, and method-specific diagnostics. Fuel is evaluated from measured
-TruckSim engine speed and applied throttle for every method.
+The runner records actual collision, road departure and stability flags at each
+10-Hz executed frame, fuel from the calibrated FuelRate map, clearance, speed,
+jerk, planning latency and planned paths. The common four-step warmup is excluded.
+Main metrics use the common valid time prefix for each matched task; observed
+frame rates and frame coverage are also reported. Fuel is integrated on common
+intervals and distance-normalized after integration, with no complete-episode
+filter. See README.md for the precise protocol. No NGCR or PGCT is evaluated.
 
-Primary outputs include `episodes.csv`, `run_manifest.json`,
+Primary outputs include `episodes.csv`, `frames.csv`, `run_manifest.json`,
 `paper_results/comparison_summary.json`, `paper_metrics.csv`,
-`scenario_metrics.csv`, `planning_comparison_table.tex`, and the PDF/PNG/SVG
-paper figures. The LaTeX table requires `\\usepackage{booktabs}`.
+`scenario_metrics.csv`, `payload_metrics.csv`, `payload_scenario_metrics.csv`,
+`planning_comparison_table.tex`, and the PDF/PNG/SVG paper figures.
 
-Expert-trajectory ADE/FDE distributions remain optional and require paired
-open-loop result directories for every registered method. They are not
-calculated from the closed-loop TruckSim trajectories.
+ADE/FDE are included in the main table when formal paired external open-loop results are supplied. Average Velocity, Mean Longitudinal Progress Speed and Travel Distance are included in all V3 results. See README.md for the external schema, mode switch and exact metric definitions.

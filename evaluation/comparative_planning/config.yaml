@@ -30,10 +30,15 @@ evaluation:
   fuel_density_kg_per_l: 0.835
   copy_dlls: true
 
-  # Shared by Apollo EM and TransFuser-AR. TRACE executes projected controls.
+  # Apollo EM and AR always use the shared tracker. TRACE can use either mode.
   trajectory_tracking:
+    trace_execution_mode: direct_control  # direct_control | pure_pursuit
     lookahead_distance_m: 12.0
     speed_preview_s: 0.2
+
+  # Optional external paired open-loop results. Supply all selected methods.
+  # Each directory must contain the formal manifest.json and samples.csv.
+  expert_open_loop_dirs: {}
 
   koopman_config: configs/koopman/collect.yaml
   jtp_config: configs/projection/jtp.yaml

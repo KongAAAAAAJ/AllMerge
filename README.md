@@ -450,7 +450,7 @@ python -m evaluation.comparative_planning.runner ^
   --checkpoint-k2-fuel G:/all_merge/outputs/compare/k2_fuel_a1/best.pt ^
   --checkpoint-k2-vt-cpfm G:/all_merge/outputs/compare/k2_vt_cpfm_a1/best.pt ^
   --checkpoint-transfuser-ar G:/all_merge/outputs/compare/transfuser_ar/best.pt ^
-  --output-dir G:/all_merge/outputs/compare/evaluation_a1
+  --output-dir G:/all_merge/outputs/compare/evaluation_a1_step
 ```
 
 #### 4模型smoke评估

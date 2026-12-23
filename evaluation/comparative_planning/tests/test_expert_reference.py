@@ -15,8 +15,8 @@ def test_expert_requires_no_neural_checkpoint():
 def test_expert_report_keeps_own_and_common_fuel_samples_separate(tmp_path):
     learned = [dict(r,method='apollo_em') for r in _rows() if r['method']==METHODS[0]]
     expert = [dict(r,method=runner.EXPERT_METHOD) for r in learned]
-    expert[0]['collision'] = True
-    learned[1]['collision'] = True
+    expert[0]['frames'] = expert[0]['frames'][:1]
+    learned[1]['frames'] = learned[1]['frames'][:1]
     runner._write_expert_reference(learned+expert,output_dir=tmp_path,
         methods=['apollo_em',runner.EXPERT_METHOD],scenarios=SCENARIOS,
         physical_cases=CASES,primary_case=CASES[0],
@@ -26,8 +26,8 @@ def test_expert_report_keeps_own_and_common_fuel_samples_separate(tmp_path):
     own=json.loads((root/'expert_only_summary.json').read_text())
     assert comparison['methods']==['apollo_em',runner.EXPERT_METHOD]
     assert own['methods']==[runner.EXPERT_METHOD]
-    assert comparison['scenario_metrics'][runner.EXPERT_METHOD][SCENARIOS[0]]['paired_fuel_episodes']==0
-    assert own['scenario_metrics'][runner.EXPERT_METHOD][SCENARIOS[0]]['paired_fuel_episodes']==1
+    assert comparison['scenario_metrics'][runner.EXPERT_METHOD][SCENARIOS[0]]['paired_fuel_frames']==2
+    assert own['scenario_metrics'][runner.EXPERT_METHOD][SCENARIOS[0]]['paired_fuel_frames']==3
     assert (root/'planning_comparison_table.tex').is_file()
     assert not (tmp_path/'paper_results').exists()
 

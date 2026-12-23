@@ -17,7 +17,8 @@ import numpy as np
 import torch
 import yaml
 
-from .metrics import stability_flags, summarize_comparison, load_expert_deviation_distribution
+from .metrics import (PROTOCOL, execution_frames, road_progress_coordinates, attach_expert_deviation, stability_flags, summarize_comparison,
+                      load_expert_deviation_distribution)
 from .reporting import generate_paper_outputs, write_csv, fuel_coverage_warnings
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -122,6 +123,7 @@ def _build_environment_config(scenario, config, checkpoint, jtp_config,
     }
 
     if method in ("trace_k2_fuel", "trace_k2_vt_cpfm"):
+        # Keep the existing four-cycle Polynomial warmup unchanged.
         planner["Diffusion"] = {
             "config_yaml": str(config),
             "checkpoint": str(checkpoint),
@@ -218,18 +220,6 @@ def _clearance_snapshot(env):
     return float(clearance), float(spacing), float(platoon_clearance)
 
 
-def _comfort_metrics(accel_array, dt_s):
-    if accel_array.shape[1] < 2:
-        return 0.0, 0.0, float(np.abs(accel_array[:, :, 0]).max()), float(np.abs(accel_array[:, :, 1]).max())
-    jerk = np.diff(accel_array, axis=1) / float(dt_s)
-    rms_longitudinal_jerk = float(np.sqrt(np.mean(np.square(jerk[:, :, 0]))))
-    rms_lateral_jerk = float(np.sqrt(np.mean(np.square(jerk[:, :, 1]))))
-    max_abs_longitudinal_accel = float(np.abs(accel_array[:, :, 0]).max())
-    max_abs_lateral_accel = float(np.abs(accel_array[:, :, 1]).max())
-    return (rms_longitudinal_jerk, rms_lateral_jerk,
-            max_abs_longitudinal_accel, max_abs_lateral_accel)
-
-
 def _parse_key_value_dirs(items, methods):
     mapping = {}
     for item in items or []:
@@ -266,6 +256,20 @@ def _road_geometry(env):
             "left_key": left_key, "right_key": right_key,
         })
     return metadata, arrays
+
+
+def _progress_reference(env, metadata, arrays):
+    """Fixed task-target centerline, independent of the selected planner/actual lane."""
+    start, end, _ = env._initial_lane_index()
+    target = int(env.config["scenario"]["target_lane_id"])
+    centers = {tuple(row["lane_index"]): arrays[row["center_key"]] for row in metadata}
+    reference = [centers[str(start), str(end), str(target)]]
+    destination = env._route_destination()
+    if destination is not None and destination != end:
+        next_lanes = [key for key in centers if key[:2] == (str(end), str(destination))]
+        next_key = min(next_lanes, key=lambda key: abs(int(key[2]) - target))
+        reference.append(centers[next_key])
+    return np.concatenate(reference, axis=0).astype(np.float64)
 
 
 def _footprint_on_drivable_road(env, vehicle):
@@ -472,6 +476,7 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
             env.transfuser_ar_runtime = RuntimeProxy(runtime_connection, runtime_metadata)
 
         planner_runtime_config = env.config["Planner"]
+        trace_execution_mode = planner_runtime_config["TrajectoryTracking"]["trace_execution_mode"] if is_trace else None
         if method == "apollo_em":
             planner_runtime_config["ApolloEM"]["enabled"] = False
             planner_runtime_config["TrajectoryTracking"]["enabled"] = False
@@ -533,6 +538,8 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
                 "transfuser_ar": "TransFuser-AR",
                 EXPERT_METHOD: "Polynomial",
             }[method]
+            if is_trace and trace_execution_mode == "pure_pursuit":
+                expected_prefix = "Diffusion-Pure-Pursuit"
             if any(not str(value).startswith(expected_prefix) for value in source):
                 raise RuntimeError(
                     f"A post-warmup {method} truck did not execute the expected planner: {source}"
@@ -570,6 +577,14 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
                      'online_candidate_scoring': output['online_candidate_scoring']}
                     for diag, communicated in zip(diagnostics, output['platoon_diagnostics'])
                 ]
+            if is_trace and trace_execution_mode == "pure_pursuit":
+                diagnostics = [
+                    {**diag, "tracking": dict(vehicle.path["tracking_diagnostics"]),
+                     "applied_accel_command_mps2": float(vehicle.action["acceleration"]),
+                     "applied_steering_command_rad": float(vehicle.action["steering"]),
+                     "projected_first_control": vehicle.latest_diffusion_control_sequence[0].tolist()}
+                    for vehicle, diag in zip(vehicles, diagnostics)
+                ]
             if method == "apollo_em":
                 diagnostics = [
                     {**diag, "tracking": dict(vehicle.path["tracking_diagnostics"]),
@@ -602,6 +617,7 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
         engine_rpm0 = _rpm_snapshot(vehicles)
         throttle_pct0 = _throttle_snapshot(vehicles)
         road_lane_meta, road_arrays = _road_geometry(env)
+        progress_reference = _progress_reference(env, road_lane_meta, road_arrays)
         initial_signature = _initial_state_signature(
             positions0, headings0, states0, ltrs0, background0,
             background_speeds0, background_headings0,
@@ -622,8 +638,10 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
         collision = any(bool(vehicle.crashed) for vehicle in vehicles)
         road_departure = any(not _footprint_on_drivable_road(env, vehicle) for vehicle in vehicles)
 
-        # Common Polynomial warmup is part of the fixed-horizon fuel/safety
-        # metrics, but its four controller calls are excluded from planning latency.
+        collision_frames = [collision]
+        road_departure_frames = [road_departure]
+
+        # Common Polynomial warmup is excluded from method metrics.
         if save_video or save_scene:
             from .video import make_platoon_viewer
             env.viewer = make_platoon_viewer(env)
@@ -648,10 +666,10 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
             background_positions.append(_background_positions(env))
             engine_rpm.append(_rpm_snapshot(vehicles))
             throttle_pct.append(_throttle_snapshot(vehicles))
-            collision = collision or any(bool(vehicle.crashed) for vehicle in vehicles)
-            road_departure = road_departure or any(
-                not _footprint_on_drivable_road(env, vehicle) for vehicle in vehicles
-            )
+            collision_frames.append(any(bool(vehicle.crashed) for vehicle in vehicles))
+            road_departure_frames.append(any(not _footprint_on_drivable_road(env, vehicle) for vehicle in vehicles))
+            collision = collision or collision_frames[-1]
+            road_departure = road_departure or road_departure_frames[-1]
             clearance_samples.append(_clearance_snapshot(env))
             if terminated or truncated or collision or road_departure:
                 warmup_terminated = True
@@ -668,6 +686,10 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
         elif method == "transfuser_ar":
             planner_runtime_config["TransFuserAR"]["enabled"] = True
             planner_runtime_config["TrajectoryTracking"]["enabled"] = True
+        if is_trace and trace_execution_mode == "pure_pursuit":
+            planner_runtime_config["TrajectoryTracking"]["enabled"] = True
+            planner_runtime_config["Diffusion"]["jtp_control_execution_enabled"] = False
+            planner_runtime_config["Diffusion"]["nominal_control_execution_enabled"] = False
         capture_plan = not warmup_terminated
         for _ in range(0 if warmup_terminated else max_total_steps - int(warmup_steps)):
             _, _, terminated, truncated, _ = env.step(int(group_action))
@@ -685,10 +707,10 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
             background_positions.append(_background_positions(env))
             engine_rpm.append(_rpm_snapshot(vehicles))
             throttle_pct.append(_throttle_snapshot(vehicles))
-            collision = collision or any(bool(vehicle.crashed) for vehicle in vehicles)
-            road_departure = road_departure or any(
-                not _footprint_on_drivable_road(env, vehicle) for vehicle in vehicles
-            )
+            collision_frames.append(any(bool(vehicle.crashed) for vehicle in vehicles))
+            road_departure_frames.append(any(not _footprint_on_drivable_road(env, vehicle) for vehicle in vehicles))
+            collision = collision or collision_frames[-1]
+            road_departure = road_departure or road_departure_frames[-1]
             clearance_samples.append(_clearance_snapshot(env))
             if terminated or truncated or collision or road_departure:
                 break
@@ -703,14 +725,7 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
         rpm_array = np.stack(engine_rpm, axis=0)
         throttle_array = np.stack(throttle_pct, axis=0)
         background_array = np.stack(background_positions, axis=0)
-        distance_per_truck = np.linalg.norm(np.diff(position_array, axis=0), axis=-1).sum(axis=0)
-        mean_speed_mps = float(np.linalg.norm(state_array[:, :, :2], axis=-1).mean())
-        distance_mean_m = float(np.mean(distance_per_truck))
         clearance_array = np.asarray(clearance_samples, dtype=np.float64)
-        min_clearance_m, min_platoon_spacing_m, min_platoon_clearance_m = clearance_array.min(axis=0).tolist()
-        dt_s = float(1.0 / env.config["policy_frequency"])
-        (rms_longitudinal_jerk_mps3, rms_lateral_jerk_mps3,
-         max_abs_longitudinal_accel_mps2, max_abs_lateral_accel_mps2) = _comfort_metrics(accel_array, dt_s)
 
         fuel_rate = np.zeros_like(throttle_array, dtype=np.float64)
         fuel_mass = np.zeros_like(throttle_array, dtype=np.float64)
@@ -721,13 +736,6 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
             )
             fuel_rate[:, vehicle_index] = labels["fuel_rate_kgps_raw"]
             fuel_mass[:, vehicle_index] = labels["fuel_mass_kg_raw"]
-        fuel_l_per_truck = fuel_mass.sum(axis=0) / float(fuel_density_kg_per_l)
-        per_truck_fc = (
-            float(np.mean(100000.0 * fuel_l_per_truck / distance_per_truck))
-            if np.all(distance_per_truck > 1.0) else None
-        )
-        total_fuel_l = float(fuel_l_per_truck.sum())
-
         stability = stability_flags(
             torch.as_tensor(state_array, dtype=torch.float32),
             torch.as_tensor(ltr_array, dtype=torch.float32),
@@ -735,13 +743,14 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
             torch.full((int(platoon_size),), float(physical_case["road_mu"])),
             jtp_cfg,
         )
-        stability_violation = bool(stability["any"].any().item())
-        max_abs_ltr = float(np.abs(ltr_array).max())
-        max_abs_roll_deg = float(np.rad2deg(np.abs(state_array[:, :, 3])).max())
-        max_abs_yaw_rate_deg_s = float(np.rad2deg(np.abs(state_array[:, :, 2])).max())
-        max_abs_sideslip_deg = float(np.rad2deg(np.abs(np.arctan2(
-            state_array[:, :, 1], state_array[:, :, 0]
-        ))).max())
+        progress_s = road_progress_coordinates(position_array, progress_reference)
+        frames = execution_frames(
+            time_s=time_array, position=position_array, states=state_array, ltr=ltr_array,
+            accel=accel_array, clearance=clearance_array, collision=collision_frames,
+            road_departure=road_departure_frames, stability=stability, fuel_mass=fuel_mass,
+            density=float(fuel_density_kg_per_l), warmup_steps=int(warmup_steps),
+            latency=planning_latency, progress_s=progress_s,
+        )
         full_horizon_completed = len(time_s) - 1 == max_total_steps
 
         target_point_signature = (
@@ -761,6 +770,8 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
             "position_m": position_array.astype(np.float32),
             "heading_rad": heading_array.astype(np.float32),
             "state_si": state_array.astype(np.float32),
+            "progress_reference_xy": progress_reference,
+            "road_progress_m": progress_s,
             "ltr": ltr_array.astype(np.float32),
             "background_positions": background_array.astype(np.float32),
             "clearance_m": clearance_array[:, 0].astype(np.float32),
@@ -787,8 +798,9 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
             "throttle_pct": throttle_array.astype(np.float32),
             "fuel_rate_kgps": fuel_rate.astype(np.float32),
             "fuel_mass_kg": fuel_mass.astype(np.float32),
-            "fuel_l_per_truck": fuel_l_per_truck.astype(np.float32),
-            "distance_m_per_truck": distance_per_truck.astype(np.float32),
+            "collision_frame": np.asarray(collision_frames, dtype=bool),
+            "road_departure_frame": np.asarray(road_departure_frames, dtype=bool),
+            **{"stability_" + key: value.cpu().numpy() for key, value in stability.items()},
             "road_lane_meta": np.asarray(json.dumps(road_lane_meta)),
             "initial_background_lane_indices": np.asarray(json.dumps(background_lane_indices0)),
             **road_arrays,
@@ -806,36 +818,19 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
                  "wheelbase_m": float(v.WHEELBASE)} for v in vehicles
             ],
             "status": "complete",
-            "evaluation_protocol": "fixed_horizon_scene_frame_v1",
+            "evaluation_protocol": PROTOCOL,
+            "trace_execution_mode": trace_execution_mode,
             "full_horizon_completed": full_horizon_completed,
             "requested_duration_s": float(duration_s),
             "collision": bool(collision),
             "road_departure": bool(road_departure),
-            "stability_violation": stability_violation,
-            "max_abs_ltr": max_abs_ltr,
-            "max_abs_roll_deg": max_abs_roll_deg,
-            "max_abs_yaw_rate_deg_s": max_abs_yaw_rate_deg_s,
-            "max_abs_sideslip_deg": max_abs_sideslip_deg,
-            "total_fuel_l": total_fuel_l,
-            "fuel_l_per_truck": fuel_l_per_truck.tolist(),
-            "per_truck_fc_l_per_100km": per_truck_fc,
-            "distance_m_per_truck": distance_per_truck.tolist(),
-            "distance_mean_m": distance_mean_m,
-            "mean_speed_mps": mean_speed_mps,
-            "min_clearance_m": min_clearance_m,
-            "min_platoon_spacing_m": min_platoon_spacing_m,
-            "min_platoon_clearance_m": min_platoon_clearance_m,
-            "rms_longitudinal_jerk_mps3": rms_longitudinal_jerk_mps3,
-            "rms_lateral_jerk_mps3": rms_lateral_jerk_mps3,
-            "max_abs_longitudinal_accel_mps2": max_abs_longitudinal_accel_mps2,
-            "max_abs_lateral_accel_mps2": max_abs_lateral_accel_mps2,
+            "frames": frames,
+            "expected_frames": max_total_steps - int(warmup_steps),
             "planning_latency_ms": [float(value) for value in planning_latency],
             "planning_call_wall_ms": call_wall_latency,
             **timing,
             "jtp_enabled": bool(is_trace and jtp_enabled),
             "latency_definition": "planner_compute_excluding_ipc_features_and_execution",
-            "planning_latency_p95_ms": (float(np.percentile(planning_latency, 95))
-                                         if planning_latency else None),
             "planning_calls": len(planning_latency),
             "planner_source": method,
             "plan_sources": plan_sources,
@@ -1111,8 +1106,8 @@ def _load_rows(output_dir, methods, physical_cases, scenarios, seeds):
     for method, case, scenario, seed in itertools.product(methods, physical_cases, scenarios, seeds):
         filename = Path(output_dir) / "episodes" / method / case / scenario / f"seed_{int(seed):03d}.json"
         row = json.loads(filename.read_text(encoding="utf-8"))
-        if row.get("evaluation_protocol") != "fixed_horizon_scene_frame_v1":
-            raise ValueError(f"Old evaluation protocol: rerun {filename}; native-local positions and goal-terminated episodes cannot be pooled.")
+        if row.get("evaluation_protocol") != PROTOCOL:
+            raise ValueError(f"Old evaluation protocol: rerun {filename}; V3 requires per-frame road progress and execution-mode metadata.")
         rows.append(row)
     return rows
 
@@ -1123,20 +1118,30 @@ def _write_outputs(rows, *, output_dir, methods, scenarios, physical_cases,
     output_dir = Path(output_dir)
     paper_dir = output_dir / "paper_results"
     paper_dir.mkdir(parents=True, exist_ok=True)
-    write_csv(output_dir / "episodes.csv", rows)
+    write_csv(output_dir / "episodes.csv", [{k: v for k, v in row.items() if k != "frames"} for row in rows])
     summary = summarize_comparison(
         rows, methods=methods, scenarios=scenarios,
         primary_case=primary_case, payload_cases=physical_cases,
     )
+    identity = ("method", "physical_case", "scenario", "seed", "frame_index")
+    paired_keys = {tuple(f[k] for k in identity) for f in summary["safety_distribution"]}
+    fuel_keys = {tuple(f[k] for k in identity) for f in summary["fuel_distribution"]}
+    frame_rows = [dict(method=r["method"], physical_case=r["physical_case"],
+                       scenario=r["scenario"], seed=r["seed"], **f) for r in rows for f in r["frames"]]
+    for frame in frame_rows:
+        key = tuple(frame[k] for k in identity)
+        frame["paired_frame"] = key in paired_keys
+        frame["paired_fuel_frame"] = key in fuel_keys
+    write_csv(output_dir / "frames.csv", frame_rows)
     manifest.update(representative_scenarios=representative_scenarios,
                     figure_selection="Preselected scenarios in supplied order, independent of planner performance")
     fuel_warnings = fuel_coverage_warnings(summary, method_labels)
     for message in fuel_warnings:
         print(f"[WARNING] {message}", flush=True)
     if expert_open_loop_dirs:
-        summary["expert_deviation_distribution"] = load_expert_deviation_distribution(
-            expert_open_loop_dirs, methods
-        )
+        attach_expert_deviation(summary, load_expert_deviation_distribution(
+            expert_open_loop_dirs, methods, run_manifest=manifest
+        ))
     (paper_dir / "comparison_summary.json").write_text(
         json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8"
     )
@@ -1155,6 +1160,11 @@ def _write_outputs(rows, *, output_dir, methods, scenarios, physical_cases,
             })
     write_csv(paper_dir / "paper_metrics.csv", paper_rows)
     write_csv(paper_dir / "scenario_metrics.csv", scenario_rows)
+    write_csv(paper_dir / "payload_metrics.csv", [dict(method=m, physical_case=c, **v)
+        for c, method_map in summary["case_overall"].items() for m, v in method_map.items()])
+    write_csv(paper_dir / "payload_scenario_metrics.csv", [dict(method=m, physical_case=c, scenario=s, **v)
+        for c, method_map in summary["case_scenario_metrics"].items()
+        for m, scene_map in method_map.items() for s, v in scene_map.items()])
     generate_paper_outputs(
         summary, method_labels, representative_scenarios,
         int(figure_seed), paper_dir,
@@ -1170,29 +1180,41 @@ def _write_outputs(rows, *, output_dir, methods, scenarios, physical_cases,
         "Latency measures pure planner compute, excluding IPC, feature construction and control execution; it is not directly comparable to the earlier full-call latency.",
         "## Overall results",
         "",
-        "| Method | CER (%) | RDR (%) | CSVR (%) | Total fuel (L) | Per-truck FC (L/100 km) | P95 latency (ms) |",
-        "|---|---:|---:|---:|---:|---:|---:|",
+        "| Method | ADE (m) | FDE (m) | CFR (%) | RDFR (%) | CSVFR (%) | Total fuel (L) | Per-truck FC (L/100 km) | Average velocity (m/s) | Progress speed (m/s) | Travel distance (m) | P95 latency (ms) |",
+        "|---|" + "---:|" * 11,
     ]
     for method in methods:
         value = summary["overall"][method]
         cells = [value[key] for key in (
-            "cer_pct", "rdr_pct", "csvr_pct",
-            "total_fuel_l", "per_truck_fc_l_per_100km", "p95_latency_ms",
+            "ade_m", "fde_m", "cfr_pct", "rdfr_pct", "csvfr_pct",
+            "total_fuel_l", "per_truck_fc_l_per_100km", "mean_speed_mps",
+            "mean_longitudinal_progress_speed_mps", "travel_distance_m", "p95_latency_ms",
         )]
         lines.append("| " + method_labels[method] + " | " + " | ".join(
             "--" if item is None else f"{item:.3f}" for item in cells
         ) + " |")
     lines.extend([
         "",
-        "Fuel metrics use the common set of full-horizon collision-free and road-departure-free episodes with valid fuel values across all selected methods, within each scenario and payload case; available scenarios are weighted equally.",
+        "Main table: matched post-warmup execution frames (common prefix of each scenario/payload/seed). Terminal frames are included if observed in the common prefix. Fuel is summed on common valid intervals, including terminal intervals; FC is the mean of per-truck integrated fuel/distance ratios.",
         *fuel_warnings,
-        "Overall table values use equal-weight averaging across the registered scenario categories. The current source registers four scenario classes.",
+        "Frame rates are scenario-macro averages; fuel, FC and P95 use pooled paired frames. No unexecuted frame is imputed.",
         "Fuel mass is integrated from the TruckSim-calibrated FuelRate map using measured engine speed and the applied throttle command, then converted with the configured diesel density.",
-        "The common Polynomial warmup is included in safety/stability and fuel metrics, but excluded from planning latency.",
+        "The common Polynomial warmup is excluded from all method metrics.",
         "TRACE online candidate scoring uses normalized fuel/progress utility with shared configured weights; each variant uses its own trained fuel objective source. Platoon selection proceeds front-to-rear using communicated post-JTP intentions.",
-        "Apollo EM and TransFuser-AR use the same Pure Pursuit and longitudinal speed-tracking interface; TRACE retains direct projected-control execution.",
+        "Apollo EM and TransFuser-AR use the shared Pure Pursuit/speed tracker. TRACE execution mode: " + str(manifest.get("trajectory_tracking", {}).get("trace_execution_mode", "direct_control")) + ".",
+        "ADE/FDE use the primary-case held-out paired open-loop samples; no executed-path substitution. Travel distance is per-truck accumulated distance averaged across matched tasks; progress speed uses signed changes of the fixed scenario target-route arc coordinate.",
         "Evaluation uses a fixed horizon with early termination only for collision or road departure; geometry uses the common scene frame.",
         "Expert-trajectory deviation figures use paired open-loop ADE/FDE runs when method-specific directories are provided.",
+        "",
+        "## Observed frames and coverage (primary case)",
+        "",
+        "| Method | Observed CFR (%) | Observed RDFR (%) | Observed CSVFR (%) | Observed coverage (%) | Paired coverage (%) |",
+        "|---|---:|---:|---:|---:|---:|",
+        *["| " + method_labels[m] + " | " + " | ".join(
+            "--" if v is None else f"{v:.3f}" for v in [summary["overall"][m][k] for k in
+            ("observed_cfr_pct", "observed_rdfr_pct", "observed_csvfr_pct", "observed_frame_coverage_pct", "paired_frame_coverage_pct")]) + " |" for m in methods],
+        "",
+        "Coverage columns are percentages. Paired windows censor later events; observed rates and coverage must be read alongside the main table. Collision/departure are simulator terminal-frame frequencies, not probabilities of failure over a complete task.",
         "",
         "## Generated artifacts",
         "",
@@ -1277,9 +1299,9 @@ def _write_expert_reference(rows, *, output_dir, methods, scenarios, physical_ca
         'Polynomial expert uses the unchanged data-collection planner and native controller.\n'
         'Scenario, seed, physical model, warmup, horizon and termination rules match the evaluated methods.\n'
         'Expert latency sums Polynomial planning calls and excludes control execution.\n'
-        'comparison_summary uses common valid fuel episodes across all methods listed here.\n'
-        'expert_only_summary uses the expert own valid episodes; its fuel sample set may differ.\n'
-        'The original four-method paper results retain their original fuel-pairing definition.\n'
+        'comparison_summary uses common valid post-warmup frames across all methods listed here.\n'
+        'expert_only_summary uses the expert own observed frames; its paired window may differ.\n'
+        'The four-method paper results are paired independently of the expert.\n'
         'A good rollout reference does not certify the quality of all historical training labels.\n',encoding='utf-8')
 
 
@@ -1323,7 +1345,9 @@ def _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs):
     )
     if duration_s <= warmup_steps / 10.0:
         raise ValueError("Episode duration must exceed the 0.4-s common warmup")
-    tracking_cfg = dict(eval_cfg.get("trajectory_tracking", {}) or {})
+    tracking_cfg = dict(eval_cfg["trajectory_tracking"])
+    if tracking_cfg["trace_execution_mode"] not in ("direct_control", "pure_pursuit"):
+        raise ValueError("trace_execution_mode must be direct_control or pure_pursuit")
     if float(tracking_cfg.get("lookahead_distance_m", 12.0)) <= 0.0:
         raise ValueError("trajectory_tracking.lookahead_distance_m must be positive")
     if float(tracking_cfg.get("speed_preview_s", 0.2)) < 0.0:
@@ -1346,6 +1370,12 @@ def _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs):
           f"save_video={args.save_video}", flush=True)
     if args.aggregate_only:
         rows = _load_rows(output_dir, methods, physical_cases, scenarios, seeds)
+        saved_manifest = json.loads((output_dir / "run_manifest.json").read_text(encoding="utf-8"))
+        if saved_manifest["trajectory_tracking"] != tracking_cfg or saved_manifest["jtp_enabled"] != args.jtp:
+            raise ValueError("Aggregate-only must use the original execution and JTP settings")
+        for method in methods:
+            if saved_manifest["methods"][method]["checkpoint_sha256"] != method_specs[method]["metadata"].get("checkpoint_sha256") or saved_manifest["methods"][method]["config_sha256"] != method_specs[method]["metadata"].get("config_sha256"):
+                raise ValueError(f"Aggregate-only model identity changed: {method}")
     else:
         from .inference_worker import inference_group, run_episode
         ctx = mp.get_context("spawn")
@@ -1384,6 +1414,8 @@ def _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs):
         raise ValueError("Saved episodes use the old full-call latency format; rerun evaluation before generating pure-planner latency results")
     if any(row["jtp_enabled"] != args.jtp for row in rows if row["method"].startswith("trace_")):
         raise ValueError("Saved TRACE episodes have a different JTP setting; use the matching --jtp/--no-jtp option")
+    if any(row["trace_execution_mode"] != tracking_cfg["trace_execution_mode"] for row in rows if row["method"].startswith("trace_")):
+        raise ValueError("Saved TRACE episodes have a different execution mode")
     manifest = {
         "comparison_methods": list(comparison_methods),
         "reference_method": EXPERT_METHOD,
@@ -1428,9 +1460,9 @@ def _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs):
         "evaluation_duration_s": float(args.duration if args.duration is not None else eval_cfg["duration_s"]),
         "fuel_density_kg_per_l": float(eval_cfg["fuel_density_kg_per_l"]),
         "fuel_evaluation": "TruckSim-calibrated FuelRate map with measured engine RPM and applied throttle",
-        "evaluation_protocol": "fixed_horizon_scene_frame_v1",
-        "fuel_pairing": "common full-horizon collision-free and road-departure-free episodes with valid fuel values",
-        "table_aggregation": "equal-weight mean across registered scenario categories",
+        "evaluation_protocol": PROTOCOL,
+        "fuel_pairing": "common valid post-warmup intervals within the matched execution window",
+        "table_aggregation": "scenario-macro frame rates; pooled paired fuel, FC and P95",
         "note": "Four registered scenario classes; no navigation-completion metrics.",
     }
     from data_pipeline.expert_collection.trucksim import load_collection_config
@@ -1524,7 +1556,8 @@ def main(argv=None):
     allowed_methods = (*METHODS, EXPERT_METHOD)
     if not methods or len(set(methods)) != len(methods) or not set(methods).issubset(allowed_methods):
         parser.error(f"--methods must contain unique names from {', '.join(allowed_methods)}")
-    expert_open_loop_dirs = _parse_key_value_dirs(args.expert_open_loop_dir, methods)
+    expert_open_loop_dirs = {m: resolve_path(path) for m, path in eval_cfg["expert_open_loop_dirs"].items() if m in methods}
+    expert_open_loop_dirs.update(_parse_key_value_dirs(args.expert_open_loop_dir, methods))
     method_specs = _method_specs(eval_cfg, checkpoint_overrides, methods)
     return _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs)
 

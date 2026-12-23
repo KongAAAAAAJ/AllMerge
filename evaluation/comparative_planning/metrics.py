@@ -1,12 +1,16 @@
-"""Paper-aligned episode aggregation for comparative TruckSim evaluation."""
+"""Paired post-warmup frame aggregation for comparative TruckSim evaluation."""
 from __future__ import annotations
 
 import csv
 import json
-import math
+from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
+
+
+PROTOCOL = "paired_execution_frame_v3"
+STABILITY_COMPONENTS = ("yaw_rate", "sideslip", "roll", "ltr")
 
 
 def stability_flags(states, ltr, payload, mu, jtp):
@@ -16,7 +20,9 @@ def stability_flags(states, ltr, payload, mu, jtp):
 
     if states.ndim != 3 or states.shape[-1] != 5 or ltr.shape != states.shape[:2]:
         raise ValueError("states must be [N,T,5] and LTR must be [N,T]")
-    flags = {name: [] for name in ("yaw_rate", "sideslip", "roll", "ltr")}
+    if not (torch.isfinite(states).all() and torch.isfinite(ltr).all()):
+        raise ValueError("Non-finite executed stability state")
+    flags = {name: [] for name in STABILITY_COMPONENTS}
     for index in range(len(states)):
         current = states[index, 1:]
         bounds = stability_limits(current[:, 0], payload[index], mu[index], jtp)
@@ -32,38 +38,109 @@ def stability_flags(states, ltr, payload, mu, jtp):
     return result
 
 
+def road_progress_coordinates(positions, centerline):
+    """Project each position onto a fixed continuous target-route polyline (arc m)."""
+    points = np.asarray(centerline, dtype=float)
+    segments = np.diff(points, axis=0)
+    lengths = np.linalg.norm(segments, axis=1)
+    offsets = np.r_[0., np.cumsum(lengths)][:-1]
+    valid = lengths > 1e-9
+    start, segments, lengths, offsets = points[:-1][valid], segments[valid], lengths[valid], offsets[valid]
+    flat = np.asarray(positions, dtype=float).reshape(-1, 2)
+    rel = flat[:, None, :] - start
+    fraction = np.clip(np.sum(rel * segments, axis=-1) / lengths**2, 0., 1.)
+    closest = np.argmin(np.sum((rel - fraction[..., None] * segments)**2, axis=-1), axis=1)
+    result = offsets[closest] + fraction[np.arange(len(flat)), closest] * lengths[closest]
+    return result.reshape(np.asarray(positions).shape[:-1])
+
+
+def execution_frames(*, time_s, position, states, ltr, accel, clearance,
+                     collision, road_departure, stability, fuel_mass, density,
+                     warmup_steps, latency, progress_s):
+    """One record per executed control interval, indexed by its end time.
+
+    State arrays include the initial state; interval arrays do not. The first
+    post-warmup jerk uses the preceding (last warmup) acceleration.
+    """
+    if len(latency) != max(0, len(time_s) - 1 - warmup_steps):
+        raise ValueError("Post-warmup execution frames and planning calls are not aligned")
+    distance = np.linalg.norm(np.diff(position, axis=0), axis=-1)
+    progress = np.diff(progress_s, axis=0) / np.diff(time_s)[:, None]
+    jerk = np.diff(accel, axis=1) / np.diff(time_s)[None, :, None]
+    frames = []
+    for t in range(warmup_steps + 1, len(time_s)):
+        j = t - 1
+        flags = {name: np.asarray(stability[name])[:, j] for name in (*STABILITY_COMPONENTS, "any")}
+        fuel = np.asarray(fuel_mass[j], dtype=float) / density
+        d = distance[j]
+        frames.append({
+            "frame_index": t - warmup_steps, "time_s": float(time_s[t]),
+            "collision": bool(collision[t]), "road_departure": bool(road_departure[t]),
+            "stability_violation": bool(flags["any"].any()),
+            **{name + "_violation": bool(flags[name].any()) for name in STABILITY_COMPONENTS},
+            "vehicle_stability_violation_fraction": float(flags["any"].mean()),
+            "max_abs_ltr": float(np.abs(ltr[:, t]).max()),
+            "max_abs_roll_deg": float(np.rad2deg(np.abs(states[:, t, 3])).max()),
+            "max_abs_yaw_rate_deg_s": float(np.rad2deg(np.abs(states[:, t, 2])).max()),
+            "max_abs_sideslip_deg": float(np.rad2deg(np.abs(np.arctan2(states[:, t, 1], states[:, t, 0]))).max()),
+            "min_clearance_m": float(clearance[t, 0]),
+            "min_platoon_spacing_m": float(clearance[t, 1]),
+            "min_platoon_clearance_m": float(clearance[t, 2]),
+            "mean_speed_mps": float(np.linalg.norm(states[:, t, :2], axis=-1).mean()),
+            "distance_mean_m": float(d.mean()),
+            "mean_longitudinal_progress_speed_mps": float(progress[j].mean()),
+            "rms_longitudinal_jerk_mps3": float(np.sqrt(np.mean(jerk[:, j, 0] ** 2))),
+            "rms_lateral_jerk_mps3": float(np.sqrt(np.mean(jerk[:, j, 1] ** 2))),
+            "max_abs_lateral_accel_mps2": float(np.abs(accel[:, t, 1]).max()),
+            "fuel_l_per_truck": fuel.tolist(), "distance_m_per_truck": d.tolist(),
+            "planning_latency_ms": float(latency[t - warmup_steps - 1]),
+        })
+    return frames
+
+
 def _mean(values):
-    values = [float(value) for value in values if value is not None and math.isfinite(float(value))]
+    values = [v for v in values if v is not None]
     return float(np.mean(values)) if values else None
 
 
-def _p95(rows):
-    values = [float(value) for row in rows for value in row["planning_latency_ms"]]
-    if not values:
-        return None
-    return float(np.percentile(np.asarray(values, dtype=np.float64), 95))
+def _frame_statistics(frames):
+    n = len(frames)
+    rates = {"cfr_pct": "collision", "rdfr_pct": "road_departure",
+             "csvfr_pct": "stability_violation",
+             **{name + "_vfr_pct": name + "_violation" for name in STABILITY_COMPONENTS},
+             "vehicle_csvfr_pct": "vehicle_stability_violation_fraction"}
+    result = {key: 100.0 * _mean([f[field] for f in frames]) if n else None
+              for key, field in rates.items()}
+    result.update({"frames": n,
+                   "collision_frames": sum(f["collision"] for f in frames),
+                   "road_departure_frames": sum(f["road_departure"] for f in frames),
+                   "stability_violation_frames": sum(f["stability_violation"] for f in frames),
+                   "p95_latency_ms": float(np.percentile([f["planning_latency_ms"] for f in frames], 95)) if n else None,
+                   "mean_speed_mps": _mean([f["mean_speed_mps"] for f in frames]),
+                   "mean_frame_distance_m": _mean([f["distance_mean_m"] for f in frames]),
+                   "mean_longitudinal_progress_speed_mps": _mean([f["mean_longitudinal_progress_speed_mps"] for f in frames]),
+                   "mean_max_abs_ltr": _mean([f["max_abs_ltr"] for f in frames]),
+                   "p95_max_abs_ltr": float(np.percentile([f["max_abs_ltr"] for f in frames], 95)) if n else None})
+    for axis in ("longitudinal", "lateral"):
+        key = f"rms_{axis}_jerk_mps3"
+        result[key] = float(np.sqrt(np.mean([f[key] ** 2 for f in frames]))) if n else None
+    return result
 
 
-def _common_fuel_keys(rows, methods):
-    valid_sets = {}
-    for method in methods:
-        valid_sets[method] = {
-            (row["scenario"], int(row["seed"]))
-            for row in rows
-            if row["method"] == method and row["full_horizon_completed"]
-            and not row["collision"] and not row["road_departure"]
-            and all(row[key] is not None and math.isfinite(float(row[key]))
-                    for key in ("total_fuel_l", "per_truck_fc_l_per_100km"))
-        }
-    common = set.intersection(*(valid_sets[method] for method in methods))
-    return common
+def _fuel_statistics(frames):
+    if not frames:
+        return {"total_fuel_l": None, "per_truck_fc_l_per_100km": None, "paired_fuel_frames": 0}
+    fuel = np.sum([f["fuel_l_per_truck"] for f in frames], axis=0)
+    distance = np.sum([f["distance_m_per_truck"] for f in frames], axis=0)
+    return {"total_fuel_l": float(fuel.sum()),
+            "per_truck_fc_l_per_100km": float(np.mean(100000.0 * fuel / distance)) if np.all(distance > 0) else None,
+            "paired_fuel_frames": len(frames)}
 
 
-def load_expert_deviation_distribution(method_open_loop_dirs, methods):
+def load_expert_deviation_distribution(method_open_loop_dirs, methods, *, run_manifest=None):
     """Load ADE/FDE distributions from method-specific open-loop evaluation runs.
 
-    Each directory must contain `manifest.json` and `samples.csv` written by the
-    TRACE open-loop evaluator.
+    Each directory must contain the common final-selected-trajectory manifest and samples.csv.
     """
     if not method_open_loop_dirs:
         return {
@@ -94,13 +171,25 @@ def load_expert_deviation_distribution(method_open_loop_dirs, methods):
                 f"Open-loop run for {method} must contain manifest.json and samples.csv: {directory}"
             )
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if manifest["method"] != method or manifest["horizon_steps"] != 40 or manifest["dt_s"] != 0.1 or manifest["trajectory_source"] != "trucksim_closed_loop" or manifest["trajectory_stage"] != "final_selected":
+            raise ValueError(f"Invalid formal open-loop protocol: {method}")
+        if run_manifest is not None:
+            spec = run_manifest["methods"][method]
+            if manifest["checkpoint_sha256"] != spec["checkpoint_sha256"] or manifest["config_sha256"] != spec["config_sha256"]:
+                raise ValueError(f"Open-loop model identity differs: {method}")
+            if method.startswith("trace_") and (manifest["jtp_enabled"] != run_manifest["jtp_enabled"] or manifest["jtp_config_sha256"] != run_manifest["jtp_config_sha256"]):
+                raise ValueError(f"Open-loop JTP setting differs: {method}")
         signature = {
-            "dataset": manifest.get("dataset"),
-            "split": manifest.get("split") or manifest.get("dataset_split"),
-            "data_source": manifest.get("data_source"),
-            "samples_per_seed": int(manifest.get("samples_per_seed", 0)),
-            "seeds": tuple(int(value) for value in manifest.get("seeds", [])),
+            "dataset": manifest["dataset"],
+            "split": manifest["split"],
+            "data_source": manifest["data_source"],
+            "trajectory_source": manifest["trajectory_source"],
+            "reference_sha256": manifest["reference_sha256"],
+            "samples_per_seed": int(manifest["samples_per_seed"]),
+            "seeds": tuple(int(value) for value in manifest["seeds"]),
         }
+        if signature["split"] != "test" or signature["data_source"] != "trucksim" or not signature["reference_sha256"]:
+            raise ValueError(f"Open-loop must use a held-out TruckSim test set: {method}")
         if shared_signature is None:
             shared_signature = signature
         elif signature != shared_signature:
@@ -113,7 +202,11 @@ def load_expert_deviation_distribution(method_open_loop_dirs, methods):
             rows = list(csv.DictReader(stream))
         if not rows:
             raise ValueError(f"Open-loop samples.csv is empty: {samples_path}")
-        keys = {(int(row["sample_index"]), int(row["inference_seed"])) for row in rows}
+        keys = {(int(row["sample_index"]), int(row["inference_seed"]), row["scenario"], row["physical_case"], row["reference_sha256"]) for row in rows}
+        if len(keys) != len(rows) or len({(k[0], k[1]) for k in keys}) != len(rows):
+            raise ValueError(f"Duplicate open-loop sample identity: {method}")
+        if {k[1] for k in keys} != set(signature["seeds"]) or any(sum(k[1] == seed for k in keys) != signature["samples_per_seed"] for seed in signature["seeds"]):
+            raise ValueError(f"Open-loop sample count/seed mismatch: {method}")
         if shared_keys is None:
             shared_keys = keys
         elif keys != shared_keys:
@@ -125,9 +218,13 @@ def load_expert_deviation_distribution(method_open_loop_dirs, methods):
                 "method": method,
                 "sample_index": int(row["sample_index"]),
                 "inference_seed": int(row["inference_seed"]),
+                "scenario": row["scenario"], "physical_case": row["physical_case"],
+                "reference_sha256": row["reference_sha256"],
                 "ade_m": float(row["ade_m"]),
                 "fde_m": float(row["fde_m"]),
             }
+            if not all(np.isfinite(record[k]) and record[k] >= 0 for k in ("ade_m", "fde_m")):
+                raise ValueError(f"Invalid ADE/FDE: {method}")
             if "minade_k_m" in row and row["minade_k_m"] not in ("", None):
                 record["minade_k_m"] = float(row["minade_k_m"])
             if "minfde_k_m" in row and row["minfde_k_m"] not in ("", None):
@@ -146,179 +243,117 @@ def load_expert_deviation_distribution(method_open_loop_dirs, methods):
         "available": True,
         "records": records,
         "verified_runs": verified,
-        "note": "ADE/FDE distributions are taken from paired TRACE open-loop evaluations on the same held-out set.",
+        "note": "Paired final-selected open-loop trajectories on the same held-out TruckSim expert set; primary-case ADE/FDE in the main table.",
     }
 
 
+def attach_expert_deviation(summary, distribution):
+    """Populate the existing summary tables using the same case/scene scope."""
+    summary["expert_deviation_distribution"] = distribution
+    records = distribution["records"]
+    required = {(case, scenario) for case in summary["payload_cases"] for scenario in summary["scenarios"]}
+    for method in summary["methods"]:
+        covered = {(r["physical_case"], r["scenario"]) for r in records if r["method"] == method}
+        if not required.issubset(covered):
+            raise ValueError(f"Open-loop cases/scenarios missing for {method}: {required-covered}")
+    for case, methods in summary["case_overall"].items():
+        for method, result in methods.items():
+            case_rows = [r for r in records if r["method"] == method and r["physical_case"] == case and r["scenario"] in summary["scenarios"]]
+            def update(target, selected):
+                target.update(ade_m=_mean([r["ade_m"] for r in selected]),
+                              fde_m=_mean([r["fde_m"] for r in selected]),
+                              expert_samples=len(selected))
+            update(result, case_rows)
+            for scenario, value in summary["case_scenario_metrics"][case][method].items():
+                update(value, [r for r in case_rows if r["scenario"] == scenario])
+
+
 def summarize_comparison(rows, *, methods, scenarios, primary_case, payload_cases):
-    """Compute scenario-macro table metrics and manuscript distribution data.
+    """Primary statistics use matched executed frames, with observed coverage alongside.
 
-    CER/RDR/CSVR use every episode. Fuel uses common full-horizon, collision-free
-    and road-departure-free episodes with finite fuel values across selected methods.
-    Aggregate table values give equal
-    weight to each registered scenario category.
+    A collision/departure frame is retained when observed, even if it ends a run.
+    The paired window is the common prefix; no unobserved states are fabricated.
     """
-    if not rows:
-        raise ValueError("No comparative TruckSim episodes were supplied")
-    methods = list(methods)
-    scenarios = list(scenarios)
+    methods, scenarios, payload_cases = list(methods), list(scenarios), list(payload_cases)
+    groups = defaultdict(dict)
+    for row in rows:
+        groups[row["physical_case"], row["scenario"], int(row["seed"])][row["method"]] = row
+    observed, paired, fuel, expected = defaultdict(list), defaultdict(list), defaultdict(list), defaultdict(int)
+    for (case, scenario, seed), group in sorted(groups.items()):
+        window = min(len(group[m]["frames"]) for m in methods)
+        times = [np.array([f["time_s"] for f in group[m]["frames"][:window]]) for m in methods]
+        if any(not np.allclose(times[0], t, rtol=0, atol=1e-6) for t in times[1:]):
+            raise ValueError(f"Paired frame timestamps differ: {case}/{scenario}/{seed}")
+        for i in range(window):
+            valid_fuel = all(np.isfinite(group[m]["frames"][i][key]).all()
+                             for m in methods for key in ("fuel_l_per_truck", "distance_m_per_truck"))
+            if valid_fuel:
+                for m in methods:
+                    fuel[m, case, scenario].append(dict(group[m]["frames"][i], method=m,
+                        physical_case=case, scenario=scenario, seed=seed, payload_kg=group[m]["payload_kg"]))
+        for m in methods:
+            row = group[m]
+            key = m, case, scenario
+            records = [dict(f, method=m, physical_case=case, scenario=scenario, seed=seed,
+                            payload_kg=row["payload_kg"]) for f in row["frames"]]
+            observed[key].extend(records)
+            paired[key].extend(records[:window])
+            expected[key] += row["expected_frames"]
 
-    scenario_summary = {method: {} for method in methods}
-    paired_keys_by_case = {}
-    for physical_case in payload_cases:
-        case_rows = [row for row in rows if row["physical_case"] == physical_case]
-        paired_keys_by_case[physical_case] = {}
-        for scenario in scenarios:
-            scene_rows = [row for row in case_rows if row["scenario"] == scenario]
-            paired_keys_by_case[physical_case][scenario] = _common_fuel_keys(scene_rows, methods)
+    def metrics_for(m, case, scene_list):
+        keys = [(m, case, s) for s in scene_list]
+        p = [f for k in keys for f in paired[k]]
+        o = [f for k in keys for f in observed[k]]
+        ff = [f for k in keys for f in fuel[k]]
+        n_expected = sum(expected[k] for k in keys)
+        values = _frame_statistics(p)
+        # Zero executed frames contribute zero distance to their matched task, not a fabricated state.
+        task_count = sum(1 for (c, scene, seed) in groups if c == case and scene in scene_list)
+        values.update(travel_distance_m=float(sum(f["distance_mean_m"] for f in p) / task_count),
+                      observed_travel_distance_m=float(sum(f["distance_mean_m"] for f in o) / task_count),
+                      ade_m=None, fde_m=None, expert_samples=0)
+        values.update(_fuel_statistics(ff))
+        values.update({"expected_frames": n_expected,
+                       "observed_frame_coverage_pct": 100.0 * len(o) / n_expected,
+                       "paired_frame_coverage_pct": 100.0 * len(p) / n_expected,
+                       **{"observed_" + k: v for k, v in _frame_statistics(o).items()}})
+        return values
 
-    for method in methods:
-        for scenario in scenarios:
-            scene_rows = [
-                row for row in rows
-                if row["method"] == method
-                and row["physical_case"] == primary_case
-                and row["scenario"] == scenario
-            ]
-            if not scene_rows:
-                raise ValueError(f"Missing primary-case episodes for {method}/{scenario}")
-            common_keys = paired_keys_by_case[primary_case][scenario]
-            paired_fuel_rows = [
-                row for row in scene_rows
-                if (row["scenario"], int(row["seed"])) in common_keys
-            ]
-            scenario_summary[method][scenario] = {
-                "episodes": len(scene_rows),
-                "cer_pct": 100.0 * sum(bool(row["collision"]) for row in scene_rows) / len(scene_rows),
-                "rdr_pct": 100.0 * sum(bool(row["road_departure"]) for row in scene_rows) / len(scene_rows),
-                "csvr_pct": 100.0 * sum(bool(row["stability_violation"]) for row in scene_rows) / len(scene_rows),
-                "total_fuel_l": _mean([row["total_fuel_l"] for row in paired_fuel_rows]),
-                "per_truck_fc_l_per_100km": _mean([
-                    row["per_truck_fc_l_per_100km"] for row in paired_fuel_rows
-                ]),
-                "paired_fuel_episodes": len(paired_fuel_rows),
-                "p95_latency_ms": _p95(scene_rows),
-            }
-
-    overall = {}
-    for method in methods:
-        per_scenario = scenario_summary[method]
-        fuel_values = [per_scenario[s]["total_fuel_l"] for s in scenarios]
-        fc_values = [per_scenario[s]["per_truck_fc_l_per_100km"] for s in scenarios]
-        latency_values = [per_scenario[s]["p95_latency_ms"] for s in scenarios]
-        latency_complete = all(value is not None for value in latency_values)
-        overall[method] = {
-            "cer_pct": _mean([per_scenario[s]["cer_pct"] for s in scenarios]),
-            "rdr_pct": _mean([per_scenario[s]["rdr_pct"] for s in scenarios]),
-            "csvr_pct": _mean([per_scenario[s]["csvr_pct"] for s in scenarios]),
-            "total_fuel_l": _mean(fuel_values),
-            "per_truck_fc_l_per_100km": _mean(fc_values),
-            "p95_latency_ms": _mean(latency_values) if latency_complete else None,
-            "scenario_macro_average": True,
-            "fuel_common_valid_episodes": sum(
-                per_scenario[s]["paired_fuel_episodes"] for s in scenarios
-            ),
-            "fuel_scenarios_with_common_valid_episodes": sum(
-                per_scenario[s]["paired_fuel_episodes"] > 0 for s in scenarios
-            ),
-            "p95_scenarios_with_calls": sum(
-                per_scenario[s]["p95_latency_ms"] is not None for s in scenarios
-            ),
-        }
-
-    fuel_distribution = []
-    stability_distribution = []
-    safety_distribution = []
-    efficiency_distribution = []
-    comfort_distribution = []
-    for physical_case in payload_cases:
-        for scenario in scenarios:
-            case_scene_rows = [
-                row for row in rows
-                if row["physical_case"] == physical_case and row["scenario"] == scenario
-            ]
-            common_keys = paired_keys_by_case[physical_case][scenario]
-            for row in case_scene_rows:
-                stability_distribution.append({
-                    "method": row["method"], "scenario": scenario,
-                    "physical_case": physical_case, "seed": int(row["seed"]),
-                    "payload_kg": float(row["payload_kg"]),
-                    "max_abs_ltr": float(row["max_abs_ltr"]),
-                    "max_abs_roll_deg": float(row["max_abs_roll_deg"]),
-                })
-                safety_distribution.append({
-                    "method": row["method"], "scenario": scenario,
-                    "physical_case": physical_case, "seed": int(row["seed"]),
-                    "payload_kg": float(row["payload_kg"]),
-                    "min_clearance_m": float(row["min_clearance_m"]),
-                    "min_platoon_spacing_m": float(row["min_platoon_spacing_m"]),
-                    "min_platoon_clearance_m": float(row["min_platoon_clearance_m"]),
-                    "safety_event_count": int(bool(row["collision"]))
-                                          + int(bool(row["road_departure"]))
-                                          + int(bool(row["stability_violation"])),
-                    "collision": bool(row["collision"]),
-                    "road_departure": bool(row["road_departure"]),
-                    "stability_violation": bool(row["stability_violation"]),
-                })
-                efficiency_distribution.append({
-                    "method": row["method"], "scenario": scenario,
-                    "physical_case": physical_case, "seed": int(row["seed"]),
-                    "payload_kg": float(row["payload_kg"]),
-                    "mean_speed_mps": float(row["mean_speed_mps"]),
-                    "distance_mean_m": float(row["distance_mean_m"]),
-                })
-                comfort_distribution.append({
-                    "method": row["method"], "scenario": scenario,
-                    "physical_case": physical_case, "seed": int(row["seed"]),
-                    "payload_kg": float(row["payload_kg"]),
-                    "rms_longitudinal_jerk_mps3": float(row["rms_longitudinal_jerk_mps3"]),
-                    "rms_lateral_jerk_mps3": float(row["rms_lateral_jerk_mps3"]),
-                    "max_abs_lateral_accel_mps2": float(row["max_abs_lateral_accel_mps2"]),
-                })
-                if (scenario, int(row["seed"])) in common_keys:
-                    fuel_distribution.append({
-                        "method": row["method"], "scenario": scenario,
-                        "physical_case": physical_case, "seed": int(row["seed"]),
-                        "payload_kg": float(row["payload_kg"]),
-                        "total_fuel_l": row["total_fuel_l"],
-                        "per_truck_fc_l_per_100km": row["per_truck_fc_l_per_100km"],
-                    })
-
-    latency_distribution = {}
-    for method in methods:
-        primary_rows = [
-            row for row in rows
-            if row["method"] == method and row["physical_case"] == primary_case
-        ]
-        latency_distribution[method] = [
-            float(value) for row in primary_rows for value in row["planning_latency_ms"]
-        ]
-
+    case_scenario_metrics = {case: {m: {s: metrics_for(m, case, [s]) for s in scenarios}
+                                   for m in methods} for case in payload_cases}
+    case_overall = {case: {m: metrics_for(m, case, scenarios) for m in methods} for case in payload_cases}
+    # Equal scenario weight for frame rates (not equal episode weight). Integrated
+    # fuel, distance-normalized FC, jerk RMS and P95 use pooled paired frames.
+    for case in payload_cases:
+        for m in methods:
+            values = case_overall[case][m]
+            for key in list(values):
+                if key.endswith("fr_pct"):
+                    values[key] = _mean([case_scenario_metrics[case][m][s][key] for s in scenarios])
+    distributions = [f for frames in paired.values() for f in frames]
+    identity = ("method", "physical_case", "scenario", "seed", "payload_kg", "frame_index", "time_s")
+    def select(f, keys):
+        return {k: f[k] for k in (*identity, *keys)}
+    fuel_distribution = [dict(select(f, ()), **_fuel_statistics([f]))
+                         for frames in fuel.values() for f in frames]
+    stability_distribution = [select(f, ("max_abs_ltr", "max_abs_roll_deg", "max_abs_yaw_rate_deg_s",
+                                        "max_abs_sideslip_deg")) for f in distributions]
+    safety_distribution = [dict(select(f, ("min_clearance_m", "min_platoon_spacing_m", "min_platoon_clearance_m",
+                                            "collision", "road_departure", "stability_violation")),
+                                safety_event_count=sum(int(f[k]) for k in ("collision", "road_departure", "stability_violation")))
+                           for f in distributions]
+    efficiency_distribution = [select(f, ("mean_speed_mps", "mean_longitudinal_progress_speed_mps", "distance_mean_m")) for f in distributions]
+    comfort_distribution = [select(f, ("rms_longitudinal_jerk_mps3", "rms_lateral_jerk_mps3",
+                                        "max_abs_lateral_accel_mps2")) for f in distributions]
     return {
-        "evaluation_protocol": "fixed_horizon_scene_frame_v1",
-        "methods": methods,
-        "scenarios": scenarios,
-        "primary_physical_case": primary_case,
-        "payload_cases": list(payload_cases),
-        "scenario_metrics": scenario_summary,
-        "overall": overall,
+        "evaluation_protocol": PROTOCOL, "methods": methods, "scenarios": scenarios,
+        "primary_physical_case": primary_case, "payload_cases": payload_cases,
+        "scenario_metrics": case_scenario_metrics[primary_case], "overall": case_overall[primary_case],
+        "case_scenario_metrics": case_scenario_metrics, "case_overall": case_overall,
         "fuel_distribution": fuel_distribution,
-        "stability_distribution": stability_distribution,
-        "safety_distribution": safety_distribution,
-        "efficiency_distribution": efficiency_distribution,
-        "comfort_distribution": comfort_distribution,
-        "latency_distribution": latency_distribution,
-        "expert_deviation_distribution": {
-            "available": False,
-            "records": [],
-            "verified_runs": [],
-            "note": "No expert-deviation source has been attached yet.",
-        },
-        "paired_fuel_valid_keys": {
-            case: {
-                scenario: [list(key) for key in sorted(keys)]
-                for scenario, keys in scene_map.items()
-            }
-            for case, scene_map in paired_keys_by_case.items()
-        },
+        "stability_distribution": stability_distribution, "safety_distribution": safety_distribution,
+        "efficiency_distribution": efficiency_distribution, "comfort_distribution": comfort_distribution,
+        "latency_distribution": {m: [f["planning_latency_ms"] for s in scenarios for f in paired[m, primary_case, s]] for m in methods},
+        "expert_deviation_distribution": {"available": False, "records": [], "verified_runs": [],
+                                          "note": "No expert-deviation source has been attached yet."},
     }

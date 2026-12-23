@@ -57,14 +57,14 @@ def fuel_coverage_warnings(summary, method_labels):
                 groups.setdefault(missing, []).append(label)
         for missing, labels in groups.items():
             excluded = "; ".join(
-                s + (" (no common valid full-horizon episodes)" if scene_metrics[s]["paired_fuel_episodes"] == 0
+                s + (" (no common valid frames)" if scene_metrics[s]["paired_fuel_frames"] == 0
                      else " (no valid metric values)") for s in missing
             )
             available = len(scenarios) - len(missing)
             messages.append(
                 f"Warning: {summary['primary_physical_case']}, {method_labels[method]}, "
-                f"{' and '.join(labels)}: averaging {available}/{len(scenarios)} available scenarios; "
-                f"excluded: {excluded}." + (" No available fuel mean." if available == 0 else "")
+                f"{' and '.join(labels)}: using {available}/{len(scenarios)} available scenarios; "
+                f"excluded: {excluded}." + (" No available fuel value." if available == 0 else "")
             )
     return messages
 
@@ -72,31 +72,33 @@ def fuel_coverage_warnings(summary, method_labels):
 def write_paper_table(summary, method_labels, output_dir):
     lines = [
         r"\begin{table*}[!t]", r"\centering",
-        r"\caption{Comprehensive Closed-loop Performance Comparison of Platoon Motion Planning Methods}",
+        r"\caption{Comprehensive Performance Comparison of Platoon Motion Planning Methods}",
         r"\label{tab:planning_comparison}", r"\scriptsize",
         r"\renewcommand{\arraystretch}{1.3}", r"\setlength{\tabcolsep}{3pt}",
-        r"\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lcccccc@{}}",
+        r"\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lccccccccccc@{}}",
         r"\toprule",
-        r"& \multicolumn{3}{c}{\textbf{Safety and Stability}} & \multicolumn{2}{c}{\textbf{Fuel Economy}} & \textbf{Efficiency} \\",
-        r"\cmidrule(lr){2-4}\cmidrule(lr){5-6}\cmidrule(lr){7-7}",
-        r"\textbf{Method} & \shortstack{\textbf{CER}\\(\%)$\downarrow$} & \shortstack{\textbf{RDR}\\(\%)$\downarrow$} & \shortstack{\textbf{CSVR}\\(\%)$\downarrow$} & \shortstack{\textbf{Total Fuel}\\(L)$\downarrow$} & \shortstack{\textbf{Per-truck FC}\\(L/100\,km)$\downarrow$} & \shortstack{\textbf{P95 Latency}\\(ms)$\downarrow$} \\",
+        r"& \multicolumn{2}{c}{\textbf{Accuracy}} & \multicolumn{3}{c}{\textbf{Safety and Stability}} & \multicolumn{2}{c}{\textbf{Fuel Economy}} & \multicolumn{3}{c}{\textbf{Driving Efficiency}} & \textbf{Compute} \\",
+        r"\cmidrule(lr){2-3}\cmidrule(lr){4-6}\cmidrule(lr){7-8}\cmidrule(lr){9-11}\cmidrule(lr){12-12}",
+        r"\textbf{Method} & \shortstack{\textbf{ADE}\\(m)$\downarrow$} & \shortstack{\textbf{FDE}\\(m)$\downarrow$} & \shortstack{\textbf{CFR}\\(\%)$\downarrow$} & \shortstack{\textbf{RDFR}\\(\%)$\downarrow$} & \shortstack{\textbf{CSVFR}\\(\%)$\downarrow$} & \shortstack{\textbf{Total Fuel}\\(L)$\downarrow$} & \shortstack{\textbf{Per-truck FC}\\(L/100\,km)$\downarrow$} & \shortstack{\textbf{Avg. Velocity}\\(m/s)} & \shortstack{\textbf{Progress Speed}\\(m/s)} & \shortstack{\textbf{Travel Distance}\\(m)} & \shortstack{\textbf{P95 Latency}\\(ms)$\downarrow$} \\",
         r"\midrule",
     ]
     for method in summary["methods"]:
         row = summary["overall"][method]
         values = [
-            row["cer_pct"], row["rdr_pct"],
-            row["csvr_pct"], row["total_fuel_l"],
-            row["per_truck_fc_l_per_100km"], row["p95_latency_ms"],
+            row["ade_m"], row["fde_m"], row["cfr_pct"], row["rdfr_pct"],
+            row["csvfr_pct"], row["total_fuel_l"],
+            row["per_truck_fc_l_per_100km"], row["mean_speed_mps"],
+            row["mean_longitudinal_progress_speed_mps"], row["travel_distance_m"], row["p95_latency_ms"],
         ]
         lines.append(_latex(method_labels[method]) + " & " + " & ".join(_cell(value) for value in values) + r" \\")
     lines.extend([r"\bottomrule", r"\end{tabular*}", r"\par\smallskip",
         r"\begin{minipage}{\textwidth}\scriptsize",
         "Primary physical case: " + _latex(summary["primary_physical_case"]) + ". "
-        "CER: collision event rate; RDR: road departure rate; CSVR: chassis stability violation rate; "
-        "FC: fuel consumption. Metrics are equal-weight scenario macro averages. "
-        "Fuel uses common valid full-horizon episodes across selected methods and averages available scenarios equally. "
-        "P95 latency is the macro average of scenario P95 pure-planner compute times, excluding IPC, feature construction and control execution. "
+        "CFR: collision frame rate; RDFR: road departure frame rate; CSVFR: chassis stability violation frame rate; "
+        "FC: fuel consumption. Frame rates are equal-weight scenario macro averages on paired post-warmup frames. "
+        "Fuel is summed across common valid intervals; FC uses integrated fuel and distance per truck. "
+        "ADE/FDE are paired held-out primary-case open-loop errors. Travel distance is per truck per matched task; progress speed is signed target-route arc progress per second. "
+        "P95 pools paired pure-planner calls, excluding IPC, feature construction and control execution. See report for observed rates and frame coverage; later terminal events may be censored by pairing. "
         r"$\uparrow$/$\downarrow$: higher/lower is better. --: unavailable.",
         *[_latex(message) for message in fuel_coverage_warnings(summary, method_labels)],
         r"\end{minipage}", r"\end{table*}"])
@@ -163,15 +165,15 @@ def plot_fuel_distribution(summary, method_labels, output_dir):
     records = summary["fuel_distribution"]
     fig, axes = plt.subplots(1, 2, figsize=(7.16, 3.8))
     if not records:
-        for ax, title in zip(axes, ("(a) Total platoon fuel", "(b) Mean per-truck fuel consumption")):
-            ax.text(0.5, 0.5, "No common valid full-horizon episodes", ha="center", va="center",
+        for ax, title in zip(axes, ("(a) Platoon fuel per frame", "(b) Frame per-truck fuel consumption")):
+            ax.text(0.5, 0.5, "No common valid frames", ha="center", va="center",
                     transform=ax.transAxes)
             ax.set_title(title)
         _save_figure(fig, output_dir, "fuel_economy_distribution")
         return
     metrics = [
-        ("total_fuel_l", "Total platoon fuel (L)", "(a) Total platoon fuel"),
-        ("per_truck_fc_l_per_100km", "Per-truck fuel (L/100 km)", "(b) Mean per-truck fuel consumption"),
+        ("total_fuel_l", "Platoon fuel per frame (L)", "(a) Platoon fuel per frame"),
+        ("per_truck_fc_l_per_100km", "Frame per-truck FC (L/100 km)", "(b) Frame per-truck fuel consumption"),
     ]
     for ax, (key, ylabel, title) in zip(axes, metrics):
         _grouped_boxplot_by_payload(ax, records, cases, methods, method_labels,
@@ -186,8 +188,8 @@ def plot_chassis_stability_distribution(summary, method_labels, output_dir):
     records = summary["stability_distribution"]
     fig, axes = plt.subplots(1, 2, figsize=(7.16, 3.8))
     metrics = [
-        ("max_abs_ltr", "Maximum |LTR|", "(a) Lateral load transfer ratio"),
-        ("max_abs_roll_deg", "Maximum |roll angle| (deg)", "(b) Roll angle"),
+        ("max_abs_ltr", "Frame maximum |LTR|", "(a) Lateral load transfer ratio"),
+        ("max_abs_roll_deg", "Frame maximum |roll angle| (deg)", "(b) Roll angle"),
     ]
     for ax, (key, ylabel, title) in zip(axes, metrics):
         _grouped_boxplot_by_payload(ax, records, cases, methods, method_labels,
@@ -208,7 +210,7 @@ def plot_safety_distribution(summary, method_labels, output_dir):
     )
     _grouped_boxplot_by_payload(
         axes[1], records, cases, methods, method_labels,
-        "safety_event_count", "Safety events per episode",
+        "safety_event_count", "Violated categories per frame",
         title="(b) Safety events",
     )
     _save_figure(fig, output_dir, "safety_distribution")
@@ -219,16 +221,21 @@ def plot_efficiency_distribution(summary, method_labels, output_dir):
     methods = summary["methods"]
     cases = summary["payload_cases"]
     records = summary["efficiency_distribution"]
-    fig, axes = plt.subplots(1, 2, figsize=(7.16, 3.8))
+    fig, axes = plt.subplots(1, 3, figsize=(10.74, 3.8))
     _grouped_boxplot_by_payload(
         axes[0], records, cases, methods, method_labels,
-        "mean_speed_mps", "Episode-mean executed speed (m/s)",
+        "mean_speed_mps", "Frame mean executed speed (m/s)",
         title="(a) Executed speed efficiency",
     )
     _grouped_boxplot_by_payload(
         axes[1], records, cases, methods, method_labels,
-        "distance_mean_m", "Mean executed distance (m)",
-        title="(b) Executed distance",
+        "mean_longitudinal_progress_speed_mps", "Mean progress speed (m/s)",
+        title="(b) Longitudinal progress",
+    )
+    _grouped_boxplot_by_payload(
+        axes[2], records, cases, methods, method_labels,
+        "distance_mean_m", "Mean distance per frame (m)",
+        title="(c) Executed distance",
     )
     _save_figure(fig, output_dir, "efficiency_distribution")
 
@@ -241,12 +248,12 @@ def plot_ride_comfort_distribution(summary, method_labels, output_dir):
     fig, axes = plt.subplots(1, 2, figsize=(7.16, 3.8))
     _grouped_boxplot_by_payload(
         axes[0], records, cases, methods, method_labels,
-        "rms_longitudinal_jerk_mps3", "RMS longitudinal jerk (m/s$^3$)",
+        "rms_longitudinal_jerk_mps3", "Frame RMS longitudinal jerk (m/s$^3$)",
         title="(a) Longitudinal ride comfort",
     )
     _grouped_boxplot_by_payload(
         axes[1], records, cases, methods, method_labels,
-        "rms_lateral_jerk_mps3", "RMS lateral jerk (m/s$^3$)",
+        "rms_lateral_jerk_mps3", "Frame RMS lateral jerk (m/s$^3$)",
         title="(b) Lateral ride comfort",
     )
     _save_figure(fig, output_dir, "ride_comfort_distribution")
@@ -268,7 +275,7 @@ def plot_expert_trajectory_deviation_distribution(summary, method_labels, output
         return
 
     methods = summary["methods"]
-    records = data["records"]
+    records = [r for r in data["records"] if r["physical_case"] == summary["primary_physical_case"] and r["scenario"] in summary["scenarios"]]
     ade_map = {
         method: [row.get("ade_m") for row in records if row["method"] == method]
         for method in methods
@@ -490,20 +497,20 @@ def write_figure_notes(summary, output_dir):
         "## planning_comparison_trace / planning_comparison_baselines",
         "Local views reconstructed from saved episodes and scenario road geometry at each method's final executed state, using the same seed and primary physical case. Rows follow the preselected scenario order, independent of planner performance. Columns identify methods; final times may differ and are labeled individually. Blue identifies Ego, orange the remaining platoon, gray background traffic, and a red cross marks Ego in collision episodes. Translucent platoon silhouettes show the last second of history at 0.2-s intervals; only Ego's remaining current plan is drawn. All panels share one physical scale and one 20-m scale bar per figure. Background headings are estimated from the last saved displacement. Geometry and labels remain vector in PDF/SVG.",
         "## fuel_economy_distribution",
-        "Total platoon fuel and mean per-truck fuel consumption, using only common full-horizon, collision-free and road-departure-free episodes with valid fuel values across selected methods; scenarios are pooled within each payload case. n counts episodes per method.",
+        "Per-frame platoon fuel and instantaneous interval FC, using common valid post-warmup intervals. n counts paired frames. Main table FC integrates fuel and distance before division, rather than averaging interval ratios.",
         "## chassis_stability_distribution",
-        "Episode maxima of absolute LTR and absolute roll angle, using all episodes and pooling scenarios within payload cases.",
+        "Per-frame maxima across controlled trucks of absolute LTR and absolute roll angle, using paired post-warmup frames.",
         "## safety_distribution",
-        "Minimum rectangular footprint clearance and number of triggered event categories per episode (collision, road departure, stability violation; 0–3). Event counts use individual observations and medians, without box plots. All episodes are included.",
+        "Per-frame minimum rectangular footprint clearance and number of violated categories (collision, road departure, stability violation; 0–3) on paired post-warmup frames.",
         "## efficiency_distribution",
-        "Mean executed speed and distance use all episodes. Scenarios are pooled within payload cases.",
+        "Per-frame mean executed speed, signed target-route progress speed and interval distance on paired post-warmup frames.",
         "## ride_comfort_distribution",
-        "Episode RMS longitudinal and lateral jerk, using all episodes and pooling scenarios within payload cases.",
+        "Per-frame RMS longitudinal and lateral jerk across controlled trucks on paired post-warmup frames.",
         "## expert_trajectory_deviation_distribution",
         "ADE and FDE use the saved paired open-loop expert-deviation records, not closed-loop executed paths. n counts saved open-loop records. A no-data panel is produced when this source is unavailable.",
         "Expert source: " + summary.get("expert_deviation_distribution", {}).get("note", "Not supplied."),
         "## planning_latency_distribution",
-        "Distribution of post-warmup pure-planner compute times, excluding IPC, feature construction and control execution, at the primary physical case. n counts calls, not independent episodes. Dashed marks show pooled-call P95; the table averages scenario P95 values equally. These times are not directly comparable to the earlier full-call measurements.",
+        "Distribution of post-warmup pure-planner compute times, excluding IPC, feature construction and control execution, at the primary physical case. n counts paired calls, not independent episodes. Dashed marks and the table show pooled-call P95. These times are not directly comparable to the earlier full-call measurements.",
     ]
     (output_dir / "figure_captions.md").write_text("\n\n".join(notes) + "\n", encoding="utf-8")
     audits = {p.stem.removesuffix(".qa"): json.loads(p.read_text(encoding="utf-8"))

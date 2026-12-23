@@ -7,6 +7,7 @@ import numpy as np
 
 from evaluation.comparative_planning.metrics import summarize_comparison
 from evaluation.comparative_planning.reporting import generate_paper_outputs
+from evaluation.comparative_planning.tests.test_metrics import _frames
 
 
 METHODS = [
@@ -35,20 +36,8 @@ class ComparativeReportingTests(unittest.TestCase):
                                 "payload_kg": 0.0 if case.startswith("L0") else 4000.0,
                                 "full_horizon_completed": True,
                                 "collision": False, "road_departure": False,
-                                "stability_violation": False,
-                                "max_abs_ltr": 0.4, "max_abs_roll_deg": 4.0,
-                                "total_fuel_l": 1.0 + method_index * 0.1,
-                                "per_truck_fc_l_per_100km": 30.0 + method_index,
-                                "planning_latency_ms": [5.0 + method_index, 6.0 + method_index],
-                                "initial_state_signature": f"{case}-{scenario}-{seed}",
-                                "min_clearance_m": 4.0 - 0.1 * method_index,
-                                "min_platoon_spacing_m": 9.5,
-                                "min_platoon_clearance_m": 1.5,
-                                "mean_speed_mps": 18.0 + method_index,
-                                "distance_mean_m": 70.0 + seed,
-                                "rms_longitudinal_jerk_mps3": 0.8 + 0.02 * method_index,
-                                "rms_lateral_jerk_mps3": 0.9 + 0.01 * seed,
-                                "max_abs_lateral_accel_mps2": 1.5 + 0.1 * method_index,
+                                "frames": _frames(2, method_index, seed),
+                                "expected_frames": 2,
                             }
                             rows.append(row)
                             positions = np.array([[[170., 4.], [155., 4.], [140., 4.]],
@@ -73,14 +62,14 @@ class ComparativeReportingTests(unittest.TestCase):
                 "note": "unit-test",
                 "verified_runs": [],
                 "records": [
-                    {"method": METHODS[0], "sample_index": 0, "inference_seed": 0, "ade_m": 0.5, "fde_m": 0.9},
-                    {"method": METHODS[0], "sample_index": 1, "inference_seed": 0, "ade_m": 0.6, "fde_m": 1.0},
-                    {"method": METHODS[1], "sample_index": 0, "inference_seed": 0, "ade_m": 0.4, "fde_m": 0.8},
-                    {"method": METHODS[1], "sample_index": 1, "inference_seed": 0, "ade_m": 0.45, "fde_m": 0.85},
-                    {"method": METHODS[2], "sample_index": 0, "inference_seed": 0, "ade_m": 0.7, "fde_m": 1.1},
-                    {"method": METHODS[2], "sample_index": 1, "inference_seed": 0, "ade_m": 0.8, "fde_m": 1.2},
-                    {"method": METHODS[3], "sample_index": 0, "inference_seed": 0, "ade_m": 1.2, "fde_m": 2.1},
-                    {"method": METHODS[3], "sample_index": 1, "inference_seed": 0, "ade_m": 1.3, "fde_m": 2.2},
+                    {"method": METHODS[0], "physical_case": CASES[1], "scenario": SCENARIOS[0], "sample_index": 0, "inference_seed": 0, "ade_m": 0.5, "fde_m": 0.9},
+                    {"method": METHODS[0], "physical_case": CASES[1], "scenario": SCENARIOS[0], "sample_index": 1, "inference_seed": 0, "ade_m": 0.6, "fde_m": 1.0},
+                    {"method": METHODS[1], "physical_case": CASES[1], "scenario": SCENARIOS[0], "sample_index": 0, "inference_seed": 0, "ade_m": 0.4, "fde_m": 0.8},
+                    {"method": METHODS[1], "physical_case": CASES[1], "scenario": SCENARIOS[0], "sample_index": 1, "inference_seed": 0, "ade_m": 0.45, "fde_m": 0.85},
+                    {"method": METHODS[2], "physical_case": CASES[1], "scenario": SCENARIOS[0], "sample_index": 0, "inference_seed": 0, "ade_m": 0.7, "fde_m": 1.1},
+                    {"method": METHODS[2], "physical_case": CASES[1], "scenario": SCENARIOS[0], "sample_index": 1, "inference_seed": 0, "ade_m": 0.8, "fde_m": 1.2},
+                    {"method": METHODS[3], "physical_case": CASES[1], "scenario": SCENARIOS[0], "sample_index": 0, "inference_seed": 0, "ade_m": 1.2, "fde_m": 2.1},
+                    {"method": METHODS[3], "physical_case": CASES[1], "scenario": SCENARIOS[0], "sample_index": 1, "inference_seed": 0, "ade_m": 1.3, "fde_m": 2.2},
                 ],
             }
             method_labels = {
