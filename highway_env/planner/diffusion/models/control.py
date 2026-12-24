@@ -34,6 +34,9 @@ from highway_env.planner.diffusion.common.safety_losses import (
     road_boundary_safety_loss,
 )
 from highway_env.planner.diffusion.common.vehicle_geometry import resolve_ego_body_geometry
+from highway_env.planner.diffusion.common.control_smoothness import (
+    ControlSmoothnessConfig, control_smoothness_objective, execution_jerk_diagnostics,
+)
 
 
 @dataclass
@@ -114,6 +117,9 @@ class ControlDiffusionPlanner(nn.Module):
             [self.ctrl_cfg.max_accel_mps2, self.ctrl_cfg.max_steer_rad], dtype=torch.float32))
         self.execution_config = dict(execution_config or {'model': 'kinematic'})
         self.loss_config = dict(loss_config or {})
+        self.control_smoothness = ControlSmoothnessConfig(
+            **self.loss_config.get('control_smoothness', {})
+        )
         self.loss_config.setdefault('safety', {
             'vehicle_length_m': 8.0, 'vehicle_width_m': 2.6,
             'collision_margin_m': 0.2, 'ttc_threshold_s': 1.0,
@@ -718,6 +724,9 @@ class ControlDiffusionPlanner(nn.Module):
             delta_s = centerline_progress(selected_poses[:, -1], features['target_lane_polyline'])
             progress_loss = torch.relu(minimum_progress - delta_s).square().mean()
 
+        smoothness_loss, smoothness_metrics = control_smoothness_objective(
+            controls_all, features['mode_valid_mask'].bool(), cfg.dt, self.control_smoothness,
+        )
         total = (
             self._weight('trajectory') * trajectory_loss
             + self._weight('background_collision') * background_collision_loss
@@ -727,6 +736,7 @@ class ControlDiffusionPlanner(nn.Module):
             + self._weight('ltr') * ltr_loss
             + self._weight('fuel') * fuel_loss
             + self._weight('progress') * progress_loss
+            + smoothness_loss
         )
         output = {
             'loss': total,
@@ -771,6 +781,8 @@ class ControlDiffusionPlanner(nn.Module):
             output['states'] = pred['states'][batch_ix, selected]
         if fuel_total is not None:
             output['fuel_total_l'] = fuel_total
+        output.update(smoothness_metrics)
+        output.update(execution_jerk_diagnostics(selected_poses, cfg.dt))
         return output
 
     def _forward_train_anchor_consistent(self, features, target_dense_xy, safety_targets, *,
@@ -882,6 +894,9 @@ class ControlDiffusionPlanner(nn.Module):
             per_mode_progress = torch.relu(minimum_progress - progress).square()
             progress_loss = self._masked_mode_mean(per_mode_progress, valid_modes)
 
+        smoothness_loss, smoothness_metrics = control_smoothness_objective(
+            controls_all, valid_modes, cfg.dt, self.control_smoothness,
+        )
         total = (
             self._weight('trajectory') * trajectory_loss
             + float(self.loss_config['anchor_consistency']['weight']) * anchor_consistency_loss
@@ -892,6 +907,7 @@ class ControlDiffusionPlanner(nn.Module):
             + self._weight('ltr') * ltr_loss
             + self._relative_fuel_weight() * fuel_loss
             + self._weight('progress') * progress_loss
+            + smoothness_loss
         )
 
         per_mode_generated_ade = torch.linalg.vector_norm(
@@ -948,6 +964,8 @@ class ControlDiffusionPlanner(nn.Module):
             output['states'] = pred['states'][batch_ix, goal_selected]
         output['fuel_total_l'] = relative_fuel['generated_fuel'][batch_ix, goal_selected]
         output['anchor_fuel_total_l'] = relative_fuel['anchor_fuel'][batch_ix, goal_selected]
+        output.update(smoothness_metrics)
+        output.update(execution_jerk_diagnostics(selected_poses, cfg.dt))
         return output
 
     def infer_multimodal(self, features, generator: Optional[torch.Generator] = None,

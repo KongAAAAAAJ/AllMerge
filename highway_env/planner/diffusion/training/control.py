@@ -29,6 +29,9 @@ METRIC_KEYS = (
     'background_collision_loss', 'intertruck_collision_loss',
     'ttc_loss', 'ttc_background_loss', 'ttc_intertruck_loss',
     'road_boundary_loss', 'ltr_loss', 'fuel_loss', 'progress_loss',
+    'acceleration_rate_loss', 'steering_rate_loss', 'control_smoothness_loss',
+    'acceleration_rate_rms', 'steering_rate_rms',
+    'execution_longitudinal_jerk_rms', 'execution_lateral_jerk_rms',
     'background_collision_rate', 'intertruck_collision_rate',
     'ttc_background_violation_rate', 'ttc_intertruck_violation_rate',
     'road_violation_rate', 'background_min_gap_m',
@@ -182,7 +185,10 @@ def _atomic_save_checkpoint(checkpoint, path):
 
 def _write_history(path, history):
     with path.open('w', newline='', encoding='utf-8') as stream:
-        writer = csv.DictWriter(stream, fieldnames=list(history[0]))
+        # Preserve old history rows when resuming an unchanged legacy experiment.
+        # New diagnostic columns are blank for epochs that never recorded them.
+        fieldnames = list(dict.fromkeys(key for row in history for key in row))
+        writer = csv.DictWriter(stream, fieldnames=fieldnames)
         writer.writeheader()
         writer.writerows(history)
 
@@ -412,6 +418,11 @@ def train(cfg, *, root, output_dir, train_split=None, val_split=None,
             f'anchor_gap={val_metrics["anchor_execution_gap_m"]:.3f}m '
             f'fuel_rel={val_metrics["fuel_relative_ratio"]:.4f} '
             f'fuel_gain={val_metrics["fuel_improvement_pct"]:.2f}% '
+            f'smooth={val_metrics["control_smoothness_loss"]:.4f} '
+            f'a_rate={val_metrics["acceleration_rate_rms"]:.3f}m/s^3 '
+            f'delta_rate={val_metrics["steering_rate_rms"]:.4f}rad/s '
+            f'jerk_x={val_metrics["execution_longitudinal_jerk_rms"]:.3f} '
+            f'jerk_y={val_metrics["execution_lateral_jerk_rms"]:.3f} '
             f'expert_anchor_ADE={val_metrics["expert_anchor_ade"]:.3f}m '
             f'candidate_ADE={val_metrics["goal_selected_ade"]:.3f}m '
             f'expert_candidate_disagree={val_metrics["expert_goal_mode_disagreement"]:.3f} '

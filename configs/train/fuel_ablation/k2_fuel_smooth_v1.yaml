@@ -1,0 +1,12 @@
+# Control Smoothness Loss V1. The original fuel-ablation configuration is preserved.
+extends: k2_fuel.yaml
+
+control:
+  training:
+    output_dir: G:/all_merge/outputs/compare/k2_fuel_a1_smooth_v1
+  losses:
+    control_smoothness:
+      acceleration_rate_weight: 0.1
+      steering_rate_weight: 0.1
+      acceleration_rate_scale_mps3: 2.0
+      steering_rate_scale_radps: 0.05
