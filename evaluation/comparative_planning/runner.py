@@ -1149,10 +1149,10 @@ def _write_outputs(rows, *, output_dir, methods, scenarios, physical_cases,
         for c, method_map in summary["closed_loop_case_scenario_metrics"].items()
         for m, scene_map in method_map.items() for scene,v in scene_map.items()])
     write_csv(paper_dir / "open_loop_metrics.csv", [dict(method=m, physical_case=c, **{k:v[k] for k in
-        (*OPEN_FIELDS, "p95_latency_ms", "expert_samples", "open_loop_frames")})
+        (*OPEN_FIELDS, "non_curved_cfr_pct", "non_curved_frames", "non_curved_collision_frames", "p95_latency_ms", "expert_samples", "open_loop_frames")})
         for c, method_map in summary["case_overall"].items() for m,v in method_map.items()])
     write_csv(paper_dir / "open_loop_scenario_metrics.csv", [dict(method=m, physical_case=c, scenario=scene, **{k:v[k] for k in
-        (*OPEN_FIELDS, "p95_latency_ms", "expert_samples", "open_loop_frames")})
+        (*OPEN_FIELDS, "non_curved_cfr_pct", "non_curved_frames", "non_curved_collision_frames", "p95_latency_ms", "expert_samples", "open_loop_frames")})
         for c, method_map in summary["case_scenario_metrics"].items()
         for m, scene_map in method_map.items() for scene,v in scene_map.items()])
     (paper_dir / "comparison_summary.json").write_text(
@@ -1195,7 +1195,7 @@ def _write_outputs(rows, *, output_dir, methods, scenarios, physical_cases,
     ]
     lines.extend([
         "",
-        "Main table: CFR, center RDFR, longitudinal/lateral jerk RMS, planned mean speed and mean/P95 latency use paired independent expert-state open-loop samples, all 40 future nodes. Collision uses actual recorded background futures and predicted platoon poses. No future truth enters planning. ADE/FDE and external/internal CFR are auxiliary diagnostics. Jerk uses discrete position derivatives and excludes the first two nodes. Yaw rate, sideslip, roll and LTR are means of per-frame maximum absolute truck responses; CSVFR and fuel/FC also use matched post-warmup TruckSim execution frames. Missing open-loop results remain unavailable, never replaced with closed-loop metrics.",
+        "Main table: CFR, Non-curved CFR, Intertruck CFR, center RDFR, longitudinal/lateral jerk RMS, planned mean speed and mean/P95 latency use paired independent expert-state open-loop samples, all 40 future nodes. Collision uses actual recorded background futures and predicted platoon poses. No future truth enters planning. Non-curved CFR pools straight, merge_in and merge_out frames; Intertruck CFR uses all scenes. ADE/FDE and background CFR are auxiliary diagnostics. Jerk uses discrete position derivatives and excludes the first two nodes. Yaw rate, sideslip, roll and LTR are means of per-frame maximum absolute truck responses; CSVFR and fuel/FC also use matched post-warmup TruckSim execution frames. Missing open-loop results remain unavailable, never replaced with closed-loop metrics.",
         *fuel_warnings,
         "Open-loop rates and accuracy/efficiency use pooled paired expert samples (equal 40-node horizon); latency pools one three-truck planner call per sample. Closed-loop CSVFR is a scenario-macro average. Fuel is summed on common valid intervals; FC is integrated per truck. No unexecuted frame is imputed.",
         "Fuel mass is integrated from the TruckSim-calibrated FuelRate map using measured engine speed and the applied throttle command, then converted with the configured diesel density.",

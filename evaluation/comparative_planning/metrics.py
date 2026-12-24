@@ -248,6 +248,18 @@ def load_expert_deviation_distribution(method_open_loop_dirs, methods, *, run_ma
                 note="Paired independent final-selected trajectories; all 40 future nodes evaluated against common observed expert futures.")
 
 
+# Aggregate-only field: not part of the per-sample input CSV contract.
+NON_CURVED_SCENARIOS = frozenset(("straight", "merge_in", "merge_out"))
+
+
+def non_curved_cfr(nodes):
+    """Pooled OL frame rate on the named non-curved scene subset."""
+    subset = [r for r in nodes if r["scenario"] in NON_CURVED_SCENARIOS]
+    return dict(non_curved_cfr_pct=100*_mean([r["collision"] for r in subset]) if subset else None,
+                non_curved_frames=len(subset),
+                non_curved_collision_frames=sum(r["collision"] for r in subset) if subset else None)
+
+
 def attach_expert_deviation(summary, distribution):
     """Replace planning columns with open-loop results; retain physical CL metrics.
 
@@ -291,6 +303,7 @@ def attach_expert_deviation(summary, distribution):
                 target["closed_loop_"+k]=target[k]
         target["closed_loop_frames"] = target.pop("frames")
         target.update({k:_mean([r[k] for r in rows]) for k in OPEN_FIELDS})
+        target.update(non_curved_cfr(nodes))
         target.update(mean_latency_ms=_mean([r["planning_latency_ms"] for r in rows]),
                       p95_latency_ms=float(np.percentile([r["planning_latency_ms"] for r in rows],95)) if rows else None,
                       mean_frame_distance_m=_mean([r["distance_mean_m"] for r in nodes]),

@@ -41,7 +41,7 @@ python -m evaluation.comparative_planning.runner
 
 ## 主表调整（V4 reporting update）
 
-主表包含 CFR、Center RDFR、纵/横向 jerk RMS、Average Velocity、Yaw Rate、Sideslip、Roll、LTR、CSVFR、Total Fuel、Per-truck FC、Mean Latency 和 P95 Latency，共14项。稳定性响应取每帧三车最大绝对值后对共同有效闭环帧取均值，CSVFR 保留原分场景宏平均。仅稳定性与燃油指标来自闭环，平均耗时与 P95 取同一开环规划调用集合。Footprint RDFR、Progress Speed、Travel Distance 仍作为辅助诊断；jerk 为开环离散位置三阶差分的 RMS，排除前两个不完整节点。ADE/FDE 不再出现在主表，保留在 expert_accuracy_metrics.csv、原始开环/分工况统计、comparison_summary.json 与辅助图中。paper_metrics.csv 仅含主表列，完整主工况统计转存 paper_diagnostics.csv。背景/内部碰撞率、LTR、执行覆盖率等诊断保留。
+主表包含 CFR、Non-curved CFR、Intertruck CFR、Center RDFR、纵/横向 jerk RMS、Average Velocity、Yaw Rate、Sideslip、Roll、LTR、CSVFR、Total Fuel、Per-truck FC、Mean Latency 和 P95 Latency，共16项。稳定性响应取每帧三车最大绝对值后对共同有效闭环帧取均值，CSVFR 保留原分场景宏平均。仅稳定性与燃油指标来自闭环，平均耗时与 P95 取同一开环规划调用集合。Footprint RDFR、Progress Speed、Travel Distance 仍作为辅助诊断；jerk 为开环离散位置三阶差分的 RMS，排除前两个不完整节点。ADE/FDE 不再出现在主表，保留在 expert_accuracy_metrics.csv、原始开环/分工况统计、comparison_summary.json 与辅助图中。paper_metrics.csv 仅含主表列，完整主工况统计转存 paper_diagnostics.csv。Non-curved CFR 仅汇总 straight、merge_in、merge_out 的开环预测节点，Intertruck CFR 在所有场景中按任意编队内部矩形重叠逐帧计数。两者均以对应有效预测节点数为分母，不按场景等权平均；没有有效节点则留空。背景碰撞率、LTR、执行覆盖率等诊断保留。safety_metrics_by_payload.csv 输出各载荷的三项 CFR 及非弯道分母和碰撞帧数。
 
 仅更新已有 V4 结果的表格，不重新采集、推理或运行 TruckSim（使用新目录避免覆盖旧报告）：
 

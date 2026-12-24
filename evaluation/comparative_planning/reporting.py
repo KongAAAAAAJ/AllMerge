@@ -11,7 +11,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.lines import Line2D
-from .metrics import PAPER_PROTOCOL
+from .metrics import PAPER_PROTOCOL, non_curved_cfr
 from .paper_style import (paper_style, save_figure as _save_figure, draw_group,
                           finish_axis, method_legend, COLORS)
 
@@ -73,7 +73,9 @@ def fuel_coverage_warnings(summary, method_labels):
 # One presentation schema shared by CSV, LaTeX and Markdown. Metric
 # calculations and the V4 open/closed-loop protocol are unchanged.
 PAPER_GROUPS = (
-    ("Safety (OL)", (("cfr_pct", "CFR", "%", True),)),
+    ("Safety (OL)", (("cfr_pct", "CFR", "%", True),
+                     ("non_curved_cfr_pct", "Non-curved CFR", "%", True),
+                     ("intertruck_cfr_pct", "Intertruck CFR", "%", True))),
     ("Geometry (OL)", (("rdfr_pct", "Center RDFR", "%", True),)),
     ("Comfort (OL)", (("rms_longitudinal_jerk_mps3", "Long. jerk RMS", "m/s³", True),
                       ("rms_lateral_jerk_mps3", "Lat. jerk RMS", "m/s³", True))),
@@ -93,6 +95,24 @@ PAPER_GROUPS = (
 def _restore_table_metrics(summary):
     """Derive newly displayed columns from saved V4 samples; never use CL timing as OL."""
     case = summary["primary_physical_case"]
+    if summary.get("paper_protocol") == PAPER_PROTOCOL:
+        # Older V4 summaries retain every OL safety node. Reconstruct only the
+        # aggregate-only columns; do not use closed-loop flags or average scenes.
+        grouped = {}
+        for node in summary.get("safety_distribution", []):
+            grouped.setdefault((node["physical_case"], node["method"]), []).append(node)
+        for c, method_map in summary["case_overall"].items():
+            for m, row in method_map.items():
+                nodes = grouped.get((c,m), [])
+                if "non_curved_cfr_pct" not in row:
+                    row.update(non_curved_cfr(nodes))
+                for scene, scene_row in summary["case_scenario_metrics"][c][m].items():
+                    if "non_curved_cfr_pct" not in scene_row:
+                        scene_row.update(non_curved_cfr([n for n in nodes if n["scenario"]==scene]))
+        # After JSON round-trip, overall and case_overall are distinct objects.
+        for m, row in summary["overall"].items():
+            for key in ("non_curved_cfr_pct", "non_curved_frames", "non_curved_collision_frames"):
+                row[key] = summary["case_overall"][case][m][key]
     for method, row in summary["overall"].items():
         frames = [f for f in summary.get("stability_distribution", [])
                   if f["method"] == method and f["physical_case"] == case]
@@ -113,7 +133,7 @@ def _paper_groups(summary):
     # formal hybrid paper comparison. It has no center-based road metric.
     return tuple((group.replace("(OL)", "(CL)"), tuple(
         (key, "Footprint RDFR" if key == "rdfr_pct" else label, unit, lower)
-        for key, label, unit, lower in fields if key != "footprint_rdfr_pct"))
+        for key, label, unit, lower in fields if key not in ("footprint_rdfr_pct", "non_curved_cfr_pct", "intertruck_cfr_pct")))
         for group, fields in PAPER_GROUPS)
 
 
@@ -155,7 +175,7 @@ def write_paper_table(summary, method_labels, output_dir):
         rules.append(r"\cmidrule(lr){%d-%d}" % (column, column + len(items) - 1))
         column += len(items)
     units = {"%": r"\%", "m/s³": r"m/s$^3$", "L/100 km": r"L/100\,km"}
-    short_labels = {"Center RDFR": r"Center\\RDFR", "Footprint RDFR": r"Footprint\\RDFR",
+    short_labels = {"Non-curved CFR": r"Non-curved\\CFR", "Intertruck CFR": r"Intertruck\\CFR", "Center RDFR": r"Center\\RDFR", "Footprint RDFR": r"Footprint\\RDFR",
                     "Long. jerk RMS": r"Long. jerk\\RMS", "Lat. jerk RMS": r"Lat. jerk\\RMS",
                     "Avg. velocity": r"Avg.\\velocity", "Progress speed": r"Progress\\speed",
                     "Travel distance": r"Travel\\distance", "Total fuel": r"Total\\fuel",
@@ -182,7 +202,7 @@ def write_paper_table(summary, method_labels, output_dir):
         r"\begin{minipage}{\textwidth}\scriptsize",
         "Primary physical case: " + _latex(summary["primary_physical_case"]) + ". " +
         ("OL: independent expert-state planning; CL: native TruckSim execution. "
-         "CFR uses true background futures and planned truck rectangles. Center RDFR "
+         "CFR uses true background futures and planned truck rectangles. Non-curved CFR pools straight, merge-in and merge-out nodes only; Intertruck CFR counts any internal overlap across all scenes. All CFR denominators are eligible OL frames. Center RDFR "
          "uses planned centers. Jerk is RMS of discrete trajectory "
          "derivatives over nodes with a complete stencil (not measured ride response). "
          "Other OL metrics use common 40-node plans or one planner call per sample. "
@@ -199,13 +219,17 @@ def write_paper_table(summary, method_labels, output_dir):
             **{key:summary["overall"][m][key] for key,*_ in fields}) for m in summary["methods"]])
         write_csv(output_dir / "paper_diagnostics.csv", [dict(method=m, method_label=method_labels[m],
             **summary["overall"][m]) for m in summary["methods"]])
+        write_csv(output_dir / "safety_metrics_by_payload.csv", [dict(method=m, method_label=method_labels[m],
+            physical_case=c, **{k:v[k] for k in ("cfr_pct", "non_curved_cfr_pct", "intertruck_cfr_pct",
+                "background_cfr_pct", "open_loop_frames", "non_curved_frames", "non_curved_collision_frames")})
+            for c, method_map in summary["case_overall"].items() for m,v in method_map.items()])
         write_csv(output_dir / "expert_accuracy_metrics.csv", [dict(method=m, method_label=method_labels[m],
             physical_case=c, scenario=scene, **{k:r[k] for k in ("ade_m", "fde_m", "expert_samples")})
             for c, method_map in summary["case_overall"].items() for m, value in method_map.items()
             for scene, r in [("all", value), *summary["case_scenario_metrics"][c][m].items()]])
         (output_dir / "planning_comparison_table.md").write_text("\n".join([
             "# Main performance comparison", "", f"Primary case: {summary['primary_physical_case']}", "",
-            "OL: safety, center geometry, jerk, mean speed, mean/P95 latency. CL: stability and fuel. Stability response values are means of per-frame maximum absolute truck responses; CSVFR is the existing scenario-macro rate.", "",
+            "OL: safety, center geometry, jerk, mean speed, mean/P95 latency. CFR includes all scenes; Non-curved CFR pools straight, merge-in and merge-out frames; Intertruck CFR counts any internal overlap over all scenes. CL: stability and fuel. Stability response values are means of per-frame maximum absolute truck responses; CSVFR is the existing scenario-macro rate.", "",
             *paper_markdown_rows(summary, method_labels), "", "## Auxiliary expert trajectory accuracy", "",
             *accuracy_markdown_rows(summary, method_labels), "",
             *fuel_coverage_warnings(summary, method_labels), ""]), encoding="utf-8")
