@@ -31,13 +31,11 @@ def main(argv=None):
         write_paper_table(summary, labels, args.output_dir)
         return 0
     scenarios = (args.figure_scenarios.split(",") if args.figure_scenarios
-                 else manifest.get("representative_scenarios"))
+                 else manifest.get("representative_scenarios") or [])
+    scenarios = [s.strip() for s in scenarios if s and s.strip()]
+    if scenarios and not set(scenarios).issubset(summary["scenarios"]):
+        parser.error("Representative scenarios must be present in the saved summary.")
     seed = args.figure_seed if args.figure_seed is not None else manifest.get("figure_seed")
-    if not scenarios or seed is None:
-        parser.error("Provide --figure-scenarios and --figure-seed when the manifest has no selection.")
-    scenarios = [s.strip() for s in scenarios if s.strip()]
-    if not scenarios or not set(scenarios).issubset(summary["scenarios"]):
-        parser.error("Representative scenarios must be nonempty and present in the saved summary.")
     generate_paper_outputs(summary, labels, scenarios, seed, args.output_dir, episode_root=root)
     (args.output_dir / "replot_source.json").write_text(json.dumps({
         "summary": str(args.summary.resolve()), "episode_root": str(root.resolve()),

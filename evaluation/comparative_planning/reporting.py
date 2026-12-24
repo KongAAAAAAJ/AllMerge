@@ -11,7 +11,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.lines import Line2D
-from .metrics import PAPER_PROTOCOL, non_curved_cfr
+from .metrics import PAPER_PROTOCOL, non_curved_cfr, NON_CURVED_SCENARIOS
 from .paper_style import (paper_style, save_figure as _save_figure, draw_group,
                           finish_axis, method_legend, COLORS)
 
@@ -285,6 +285,105 @@ def _boxplot_by_method(ax, data_map, method_labels, ylabel, *, title):
         label.set_ha("right")
     finish_axis(ax, ylabel, title)
 
+
+MAIN_METRIC_FIGURES = (
+    dict(key="cfr_pct", stem="metric_cfr", title="Collision frame rate", ylabel="Collision flag (%)",
+         source="safety_distribution", field="collision", scale=100.0),
+    dict(key="non_curved_cfr_pct", stem="metric_non_curved_cfr", title="Non-curved collision frame rate", ylabel="Collision flag (%)",
+         source="safety_distribution", field="collision", scale=100.0, scenario_filter=NON_CURVED_SCENARIOS),
+    dict(key="intertruck_cfr_pct", stem="metric_intertruck_cfr", title="Intertruck collision frame rate", ylabel="Internal collision flag (%)",
+         source="safety_distribution", field="internal_collision", scale=100.0),
+    dict(key="rdfr_pct", stem="metric_center_rdfr", title="Center road-departure frame rate", ylabel="Center road-departure flag (%)",
+         source="safety_distribution", field="road_departure", scale=100.0),
+    dict(key="rms_longitudinal_jerk_mps3", stem="metric_longitudinal_jerk", title="Longitudinal jerk RMS", ylabel="Longitudinal jerk RMS (m/s$^3$)",
+         source="comfort_distribution", field="rms_longitudinal_jerk_mps3"),
+    dict(key="rms_lateral_jerk_mps3", stem="metric_lateral_jerk", title="Lateral jerk RMS", ylabel="Lateral jerk RMS (m/s$^3$)",
+         source="comfort_distribution", field="rms_lateral_jerk_mps3"),
+    dict(key="mean_speed_mps", stem="metric_average_velocity", title="Average velocity", ylabel="Planned average velocity (m/s)",
+         source="efficiency_distribution", field="mean_speed_mps"),
+    dict(key="mean_max_abs_yaw_rate_deg_s", stem="metric_yaw_rate", title="Yaw-rate response", ylabel="Frame max |yaw rate| (deg/s)",
+         source="stability_distribution", field="max_abs_yaw_rate_deg_s"),
+    dict(key="mean_max_abs_sideslip_deg", stem="metric_sideslip", title="Sideslip response", ylabel="Frame max |sideslip| (deg)",
+         source="stability_distribution", field="max_abs_sideslip_deg"),
+    dict(key="mean_max_abs_roll_deg", stem="metric_roll", title="Roll response", ylabel="Frame max |roll angle| (deg)",
+         source="stability_distribution", field="max_abs_roll_deg"),
+    dict(key="mean_max_abs_ltr", stem="metric_ltr", title="LTR response", ylabel="Frame max |LTR|",
+         source="stability_distribution", field="max_abs_ltr"),
+    dict(key="csvfr_pct", stem="metric_csvfr", title="Stability-constraint violation frame rate", ylabel="Stability violation flag (%)",
+         source="closed_loop_safety_distribution", field="stability_violation", scale=100.0),
+    dict(key="total_fuel_l", stem="metric_total_fuel", title="Total fuel support distribution", ylabel="Fuel per valid interval (L)",
+         source="fuel_distribution", field="total_fuel_l"),
+    dict(key="per_truck_fc_l_per_100km", stem="metric_per_truck_fc", title="Per-truck fuel consumption support distribution", ylabel="Fuel consumption (L/100 km)",
+         source="fuel_distribution", field="per_truck_fc_l_per_100km"),
+    dict(key="mean_latency_ms", stem="metric_mean_latency", title="Planning latency distribution for mean-latency metric", ylabel="Planning latency (ms)",
+         source="open_loop_latency_records", field="planning_latency_ms", annotate="mean"),
+    dict(key="p95_latency_ms", stem="metric_p95_latency", title="Planning latency distribution for P95-latency metric", ylabel="Planning latency (ms)",
+         source="open_loop_latency_records", field="planning_latency_ms", annotate="p95"),
+)
+
+
+def _metric_source_records(summary, source):
+    if source == "open_loop_latency_records":
+        records = summary.get("expert_deviation_distribution", {}).get("records", [])
+        return [r for r in records if r.get("planning_latency_ms") is not None]
+    return list(summary.get(source, []))
+
+
+def _metric_group_values(summary, spec, *, case, method):
+    records = _metric_source_records(summary, spec["source"])
+    values = []
+    for row in records:
+        if row.get("physical_case") != case or row.get("method") != method:
+            continue
+        scenarios = spec.get("scenario_filter")
+        if scenarios is not None and row.get("scenario") not in scenarios:
+            continue
+        value = row.get(spec["field"])
+        if value is None:
+            continue
+        value = float(value)
+        if not np.isfinite(value):
+            continue
+        value *= spec.get("scale", 1.0)
+        values.append(value)
+    return values
+
+
+def _annotate_group_stat(ax, x, values, *, mode):
+    clean = [float(v) for v in values if v is not None and np.isfinite(float(v))]
+    if not clean:
+        return
+    stat = float(np.mean(clean)) if mode == "mean" else float(np.percentile(clean, 95))
+    label = ("mean " if mode == "mean" else "P95 ") + f"{stat:.1f}"
+    ax.annotate(label, (x, stat), xytext=(0, 7), textcoords="offset points",
+                ha="center", va="bottom", fontsize=7)
+    ax.plot([x - 0.07, x + 0.07], [stat, stat], linestyle="--", linewidth=0.9,
+            color="0.35", zorder=5)
+
+
+@paper_style
+def plot_main_metric_boxplots(summary, method_labels, output_dir):
+    methods = summary["methods"]
+    cases = summary["payload_cases"]
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    offsets = np.linspace(-0.27, 0.27, len(methods)) if len(methods) > 1 else np.array([0.0])
+    for spec in MAIN_METRIC_FIGURES:
+        fig, ax = plt.subplots(figsize=(7.16, 3.8))
+        ax.set_title(spec["title"])
+        for ci, case in enumerate(cases):
+            for mi, method in enumerate(methods):
+                position = ci + offsets[mi]
+                values = _metric_group_values(summary, spec, case=case, method=method)
+                draw_group(ax, values, position, mi, group=f"{case}/{method}/{spec['key']}", points=False)
+                if spec.get("annotate"):
+                    _annotate_group_stat(ax, position, values, mode=spec["annotate"])
+        ax.set_xticks(range(len(cases)), [_payload_label(c) for c in cases])
+        ax.set_xlim(-0.55, len(cases) - 0.45)
+        ax.set_xlabel("Payload case")
+        finish_axis(ax, spec["ylabel"], spec["title"])
+        method_legend(fig, methods, method_labels)
+        _save_figure(fig, output_dir, spec["stem"])
 
 @paper_style
 def plot_fuel_distribution(summary, method_labels, output_dir):
@@ -606,56 +705,24 @@ def generate_paper_outputs(summary, method_labels, representative_scenarios,
     figures_dir = output_dir / "figures"
     figures_dir.mkdir(parents=True, exist_ok=True)
     write_paper_table(summary, method_labels, output_dir)
-    plot_planning_comparison(summary, method_labels, representative_scenarios,
-                             figure_seed, figures_dir, episode_root=episode_root)
-    plot_fuel_distribution(summary, method_labels, figures_dir)
-    plot_chassis_stability_distribution(summary, method_labels, figures_dir)
-    plot_safety_distribution(summary, method_labels, figures_dir)
-    plot_efficiency_distribution(summary, method_labels, figures_dir)
-    plot_ride_comfort_distribution(summary, method_labels, figures_dir)
-    plot_expert_trajectory_deviation_distribution(summary, method_labels, figures_dir)
-    plot_planning_latency_distribution(summary, method_labels, figures_dir)
+    plot_main_metric_boxplots(summary, method_labels, figures_dir)
     write_figure_notes(summary, output_dir)
 
 
 def write_figure_notes(summary, output_dir):
-    """Document the actual sampling units and collect per-figure audit evidence."""
+    """Document the PDF-only per-metric boxplot outputs."""
     output_dir = Path(output_dir)
     notes = [
         "# Figure captions and statistical definitions", "",
-        "Box plots show medians, the 25th–75th percentiles, and whiskers extending to the most extreme observations within 1.5 IQR. Open symbols show individual observations; n denotes finite observations. Groups with n < 10 show observations and the median only. No significance tests are implied.",
-        "Payload cases are categorical model identifiers, not interpolated payload masses. Methods have fixed colors and distinct markers. Deterministic jitter affects horizontal placement only. Nonfinite or missing values are omitted from plots and counted in the audit; saved statistics are unchanged.",
-        "## planning_comparison_trace / planning_comparison_baselines",
-        "Local views reconstructed from saved episodes and scenario road geometry at each method's final executed state, using the same seed and primary physical case. Rows follow the preselected scenario order, independent of planner performance. Columns identify methods; final times may differ and are labeled individually. Blue identifies Ego, orange the remaining platoon, gray background traffic, and a red cross marks Ego in collision episodes. Translucent platoon silhouettes show the last second of history at 0.2-s intervals; only Ego's remaining current plan is drawn. All panels share one physical scale and one 20-m scale bar per figure. Background headings are estimated from the last saved displacement. Geometry and labels remain vector in PDF/SVG.",
-        "## fuel_economy_distribution",
-        "Per-frame platoon fuel and instantaneous interval FC, using common valid post-warmup intervals. n counts paired frames. Main table FC integrates fuel and distance before division, rather than averaging interval ratios.",
-        "## chassis_stability_distribution",
-        "Per-frame maxima across controlled trucks of absolute LTR and absolute roll angle, using paired post-warmup frames.",
-        "## safety_distribution",
-        "Per-frame minimum rectangular footprint clearance and number of violated categories (collision, road departure, stability violation; 0–3) on paired post-warmup frames.",
-        "## efficiency_distribution",
-        "Per-frame mean executed speed, signed target-route progress speed and interval distance on paired post-warmup frames.",
-        "## ride_comfort_distribution",
-        "Per-frame RMS longitudinal and lateral jerk across controlled trucks on paired post-warmup frames.",
-        "## expert_trajectory_deviation_distribution",
-        "ADE and FDE use the saved paired open-loop expert-deviation records, not closed-loop executed paths. n counts saved open-loop records. A no-data panel is produced when this source is unavailable.",
-        "Expert source: " + summary.get("expert_deviation_distribution", {}).get("note", "Not supplied."),
-        "## planning_latency_distribution",
-        "Distribution of post-warmup pure-planner compute times, excluding IPC, feature construction and control execution, at the primary physical case. n counts paired calls, not independent episodes. Dashed marks and the table show pooled-call P95. These times are not directly comparable to the earlier full-call measurements.",
+        "Each main-table metric is exported as one standalone PDF box plot under figures/. Box plots show medians, the 25th–75th percentiles, and whiskers extending to the most extreme observations within 1.5 IQR. Open symbols show individual observations; n denotes finite observations. Groups with n < 10 show observations and the median only.",
+        "Payload cases are categorical labels. Methods use fixed colors and markers. Deterministic jitter affects horizontal placement only. Nonfinite or missing values are omitted. Adjacent boxes are separated by fixed offsets and reduced widths so neighboring boxes do not overlap.",
+        "Open-loop safety, center-road-departure, comfort and average-velocity metrics use saved future-node records. Closed-loop stability and fuel metrics use saved paired execution-frame records. Latency metrics use saved open-loop planner-call records. Mean-latency and P95-latency PDFs share the same planner-call distribution and annotate the relevant summary statistic for each group.",
+        "The PDF set corresponds to the current main table: CFR, Non-curved CFR, Intertruck CFR, Center RDFR, longitudinal jerk RMS, lateral jerk RMS, average velocity, yaw rate, sideslip, roll angle, LTR, CSVFR, total fuel, per-truck FC, mean latency and P95 latency.",
     ]
-    if summary.get("paper_protocol"):
-        changes = {
-            "## safety_distribution": "Open-loop future-node signed SAT separation and 0–2 violated traffic categories (collision, center road departure), using common true background futures. No stability flag in this plot.",
-            "## efficiency_distribution": "Open-loop future-node finite-difference speed, signed fixed-route progress speed and interval distance; all 40 nodes.",
-            "## ride_comfort_distribution": "Open-loop discrete trajectory derivatives; first two jerk nodes excluded because their stencil is incomplete.",
-            "## planning_latency_distribution": "Open-loop pure-planner batch compute at the primary physical case; one call per paired expert sample; pooled P95.",
-        }
-        for title, description in changes.items():
-            notes[notes.index(title)+1] = description
     (output_dir / "figure_captions.md").write_text("\n\n".join(notes) + "\n", encoding="utf-8")
     audits = {p.stem.removesuffix(".qa"): json.loads(p.read_text(encoding="utf-8"))
               for p in sorted((output_dir / "figures").glob("*.qa.json"))}
     (output_dir / "figure_quality_report.json").write_text(
         json.dumps({"figures": audits, "statistical_definitions": "figure_captions.md",
-                    "completeness": "Rendering does not validate experiment completeness; runner pairing validation is unchanged."},
+                    "completeness": "PDF-only metric boxplots regenerated from saved results."},
                    indent=2), encoding="utf-8")
