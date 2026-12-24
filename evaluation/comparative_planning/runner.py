@@ -19,7 +19,8 @@ import yaml
 
 from .metrics import (PROTOCOL, PAPER_PROTOCOL, OPEN_FIELDS, execution_frames, road_progress_coordinates, attach_expert_deviation, stability_flags, summarize_comparison,
                       load_expert_deviation_distribution)
-from .reporting import generate_paper_outputs, write_csv, fuel_coverage_warnings
+from .reporting import (generate_paper_outputs, write_csv, fuel_coverage_warnings,
+                        paper_markdown_rows, accuracy_markdown_rows)
 
 ROOT = Path(__file__).resolve().parents[2]
 METHODS = ("trace_k2_fuel", "trace_k2_vt_cpfm", "apollo_em", "transfuser_ar")
@@ -1160,17 +1161,13 @@ def _write_outputs(rows, *, output_dir, methods, scenarios, physical_cases,
     (output_dir / "run_manifest.json").write_text(
         json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8"
     )
-    paper_rows = []
     scenario_rows = []
     for method in methods:
-        row = {"method": method, "method_label": method_labels[method], **summary["overall"][method]}
-        paper_rows.append(row)
         for scenario in scenarios:
             scenario_rows.append({
                 "method": method, "method_label": method_labels[method],
                 "scenario": scenario, **summary["scenario_metrics"][method][scenario],
             })
-    write_csv(paper_dir / "paper_metrics.csv", paper_rows)
     write_csv(paper_dir / "scenario_metrics.csv", scenario_rows)
     write_csv(paper_dir / "payload_metrics.csv", [dict(method=m, physical_case=c, **v)
         for c, method_map in summary["case_overall"].items() for m, v in method_map.items()])
@@ -1192,22 +1189,13 @@ def _write_outputs(rows, *, output_dir, methods, scenarios, physical_cases,
         "Latency measures pure planner compute, excluding IPC, feature construction and control execution; it is not directly comparable to the earlier full-call latency.",
         "## Overall results",
         "",
-        "| Method | ADE OL (m) | FDE OL (m) | CFR OL (%) | Center RDFR OL (%) | CSVFR CL (%) | Total fuel CL (L) | Per-truck FC CL (L/100 km) | Average velocity OL (m/s) | Progress speed OL (m/s) | Travel distance OL (m) | P95 latency OL (ms) |",
-        "|---|" + "---:|" * 11,
+        *paper_markdown_rows(summary, method_labels),
+        "", "## Auxiliary expert trajectory accuracy", "",
+        *accuracy_markdown_rows(summary, method_labels),
     ]
-    for method in methods:
-        value = summary["overall"][method]
-        cells = [value[key] for key in (
-            "ade_m", "fde_m", "cfr_pct", "rdfr_pct", "csvfr_pct",
-            "total_fuel_l", "per_truck_fc_l_per_100km", "mean_speed_mps",
-            "mean_longitudinal_progress_speed_mps", "travel_distance_m", "p95_latency_ms",
-        )]
-        lines.append("| " + method_labels[method] + " | " + " | ".join(
-            "--" if item is None else f"{item:.3f}" for item in cells
-        ) + " |")
     lines.extend([
         "",
-        "Main table: ADE/FDE, CFR, center RDFR, planned speed/progress/distance and latency use paired independent expert-state open-loop samples, all 40 future nodes. Collision uses actual recorded background futures and predicted platoon poses. No future truth enters planning. Footprint RDFR and external/internal CFR are also saved. CSVFR and fuel/FC use matched post-warmup TruckSim execution frames. Missing open-loop results remain unavailable, never replaced with closed-loop metrics.",
+        "Main table: CFR, center RDFR, longitudinal/lateral jerk RMS, planned mean speed and mean/P95 latency use paired independent expert-state open-loop samples, all 40 future nodes. Collision uses actual recorded background futures and predicted platoon poses. No future truth enters planning. ADE/FDE and external/internal CFR are auxiliary diagnostics. Jerk uses discrete position derivatives and excludes the first two nodes. Yaw rate, sideslip, roll and LTR are means of per-frame maximum absolute truck responses; CSVFR and fuel/FC also use matched post-warmup TruckSim execution frames. Missing open-loop results remain unavailable, never replaced with closed-loop metrics.",
         *fuel_warnings,
         "Open-loop rates and accuracy/efficiency use pooled paired expert samples (equal 40-node horizon); latency pools one three-truck planner call per sample. Closed-loop CSVFR is a scenario-macro average. Fuel is summed on common valid intervals; FC is integrated per truck. No unexecuted frame is imputed.",
         "Fuel mass is integrated from the TruckSim-calibrated FuelRate map using measured engine speed and the applied throttle command, then converted with the configured diesel density.",
@@ -1215,7 +1203,7 @@ def _write_outputs(rows, *, output_dir, methods, scenarios, physical_cases,
         "TRACE online candidate scoring uses normalized fuel/progress utility with shared configured weights; each variant uses its own trained fuel objective source. Platoon selection proceeds front-to-rear using communicated post-JTP intentions.",
         "Apollo EM and TransFuser-AR use the shared Pure Pursuit/speed tracker. TRACE execution mode: " + str(manifest.get("trajectory_tracking", {}).get("trace_execution_mode", "direct_control")) + ".",
         "ADE/FDE use the final selected trajectory (post-JTP for TRACE) against the same actual expert future. Speed is the common position finite difference; travel distance is mean per truck per complete 4-s plan; progress speed uses the fixed scenario target-route arc coordinate.",
-        "Closed-loop execution retains the original collision/footprint-road-departure termination rules and coverage diagnostics. Center RDFR is the formal open-loop road metric. Open-loop plans are never truncated after predicted risk.",
+        "Closed-loop execution retains the original collision/footprint-road-departure termination rules and coverage diagnostics. Center RDFR is the formal open-loop geometry metric; footprint RDFR, progress speed and travel distance are auxiliary diagnostics. Open-loop plans are never truncated after predicted risk.",
         "The source of each main-table column is fixed by the V4 protocol. Open-loop runs: " + str(summary["expert_deviation_distribution"]["available"]) + ".",
         "",
         "## Closed-loop observed frames and coverage (primary case)",
@@ -1231,6 +1219,9 @@ def _write_outputs(rows, *, output_dir, methods, scenarios, physical_cases,
         "## Generated artifacts",
         "",
         "- `planning_comparison_table.tex`",
+        "- `paper_metrics.csv` (main table only)",
+        "- `paper_diagnostics.csv` (full primary-case statistics)",
+        "- `expert_accuracy_metrics.csv` (auxiliary ADE/FDE)",
         *[f"- `figures/planning_comparison_{suffix}.pdf`" for suffix, group in (
             ("trace", ("trace_k2_fuel", "trace_k2_vt_cpfm")),
             ("baselines", ("apollo_em", "transfuser_ar")),

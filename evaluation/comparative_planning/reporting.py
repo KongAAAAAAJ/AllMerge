@@ -11,6 +11,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.lines import Line2D
+from .metrics import PAPER_PROTOCOL
 from .paper_style import (paper_style, save_figure as _save_figure, draw_group,
                           finish_axis, method_legend, COLORS)
 
@@ -69,50 +70,145 @@ def fuel_coverage_warnings(summary, method_labels):
     return messages
 
 
+# One presentation schema shared by CSV, LaTeX and Markdown. Metric
+# calculations and the V4 open/closed-loop protocol are unchanged.
+PAPER_GROUPS = (
+    ("Safety (OL)", (("cfr_pct", "CFR", "%", True),)),
+    ("Geometry (OL)", (("rdfr_pct", "Center RDFR", "%", True),)),
+    ("Comfort (OL)", (("rms_longitudinal_jerk_mps3", "Long. jerk RMS", "m/s³", True),
+                      ("rms_lateral_jerk_mps3", "Lat. jerk RMS", "m/s³", True))),
+    ("Driving efficiency (OL)", (("mean_speed_mps", "Avg. velocity", "m/s", False),)),
+    ("Stability (CL)", (("mean_max_abs_yaw_rate_deg_s", "Yaw rate", "deg/s", False),
+                       ("mean_max_abs_sideslip_deg", "Sideslip", "deg", True),
+                       ("mean_max_abs_roll_deg", "Roll", "deg", True),
+                       ("mean_max_abs_ltr", "LTR", "1", True),
+                       ("csvfr_pct", "CSVFR", "%", True))),
+    ("Fuel (CL)", (("total_fuel_l", "Total fuel", "L", True),
+                   ("per_truck_fc_l_per_100km", "Per-truck FC", "L/100 km", True))),
+    ("Compute (OL)", (("mean_latency_ms", "Mean latency", "ms", True),
+                     ("p95_latency_ms", "P95 latency", "ms", True))),
+)
+
+
+def _restore_table_metrics(summary):
+    """Derive newly displayed columns from saved V4 samples; never use CL timing as OL."""
+    case = summary["primary_physical_case"]
+    for method, row in summary["overall"].items():
+        frames = [f for f in summary.get("stability_distribution", [])
+                  if f["method"] == method and f["physical_case"] == case]
+        for key in ("max_abs_yaw_rate_deg_s", "max_abs_sideslip_deg", "max_abs_roll_deg", "max_abs_ltr"):
+            if "mean_" + key not in row:
+                values = [f[key] for f in frames]
+                row["mean_" + key] = float(np.mean(values)) if values else None
+        if "mean_latency_ms" not in row:
+            # Both V4 and the standalone CL reference store primary-case timing here.
+            values = summary.get("latency_distribution", {}).get(method, [])
+            row["mean_latency_ms"] = float(np.mean(values)) if values else None
+
+
+def _paper_groups(summary):
+    if summary.get("paper_protocol") == PAPER_PROTOCOL:
+        return PAPER_GROUPS
+    # The separate Polynomial reference is a closed-loop diagnostic, not the
+    # formal hybrid paper comparison. It has no center-based road metric.
+    return tuple((group.replace("(OL)", "(CL)"), tuple(
+        (key, "Footprint RDFR" if key == "rdfr_pct" else label, unit, lower)
+        for key, label, unit, lower in fields if key != "footprint_rdfr_pct"))
+        for group, fields in PAPER_GROUPS)
+
+
+def _paper_fields(summary):
+    return tuple(field for _, fields in _paper_groups(summary) for field in fields)
+
+
+def paper_markdown_rows(summary, method_labels):
+    _restore_table_metrics(summary)
+    fields = _paper_fields(summary)
+    labels = [f"{label} {group[-3:-1]} ({unit})"
+              for group, items in _paper_groups(summary) for _, label, unit, _ in items]
+    return ["| Method | " + " | ".join(labels) + " |",
+            "|---|" + "---:|" * len(fields),
+            *["| " + method_labels[m] + " | " + " | ".join(
+                _cell(summary["overall"][m][key], 3) for key, *_ in fields) + " |"
+              for m in summary["methods"]]]
+
+
+def accuracy_markdown_rows(summary, method_labels):
+    return ["| Method | ADE OL (m) | FDE OL (m) | Expert samples |",
+            "|---|---:|---:|---:|",
+            *["| " + method_labels[m] + " | " + " | ".join(
+                (_cell(summary["overall"][m]["ade_m"], 3),
+                 _cell(summary["overall"][m]["fde_m"], 3),
+                 str(summary["overall"][m]["expert_samples"]))) + " |"
+              for m in summary["methods"]]]
+
+
 def write_paper_table(summary, method_labels, output_dir):
-    lines = [
-        r"\begin{table*}[!t]", r"\centering",
-        r"\caption{Comprehensive Performance Comparison of Platoon Motion Planning Methods}",
+    _restore_table_metrics(summary)
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    hybrid = summary.get("paper_protocol") == PAPER_PROTOCOL
+    groups = _paper_groups(summary)
+    fields = _paper_fields(summary)
+    rules, column = [], 2
+    for _, items in groups:
+        rules.append(r"\cmidrule(lr){%d-%d}" % (column, column + len(items) - 1))
+        column += len(items)
+    units = {"%": r"\%", "m/s³": r"m/s$^3$", "L/100 km": r"L/100\,km"}
+    short_labels = {"Center RDFR": r"Center\\RDFR", "Footprint RDFR": r"Footprint\\RDFR",
+                    "Long. jerk RMS": r"Long. jerk\\RMS", "Lat. jerk RMS": r"Lat. jerk\\RMS",
+                    "Avg. velocity": r"Avg.\\velocity", "Progress speed": r"Progress\\speed",
+                    "Travel distance": r"Travel\\distance", "Total fuel": r"Total\\fuel",
+                    "Per-truck FC": r"Per-truck\\FC", "P95 latency": r"P95\\latency",
+                    "Mean latency": r"Mean\\latency", "Yaw rate": r"Yaw\\rate"}
+    headers = [r"\shortstack{%s\\(%s)%s}" % (
+        r"\\".join(r"\textbf{%s}" % part for part in short_labels.get(label, _latex(label)).split(r"\\")),
+        units.get(unit, unit), r"$\downarrow$" if lower else "")
+        for _, label, unit, lower in fields]
+    lines = [r"\begin{table*}[!t]", r"\centering",
+        r"\caption{" + ("Open-Loop Planning and Closed-Loop Chassis/Fuel Performance" if hybrid
+                         else "Closed-Loop Execution Diagnostics") + "}",
         r"\label{tab:planning_comparison}", r"\scriptsize",
-        r"\renewcommand{\arraystretch}{1.3}", r"\setlength{\tabcolsep}{3pt}",
-        r"\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lccccccccccc@{}}",
-        r"\toprule",
-        r"& \multicolumn{2}{c}{\textbf{Accuracy}} & \multicolumn{3}{c}{\textbf{Safety and Stability}} & \multicolumn{2}{c}{\textbf{Fuel Economy}} & \multicolumn{3}{c}{\textbf{Driving Efficiency}} & \textbf{Compute} \\",
-        r"\cmidrule(lr){2-3}\cmidrule(lr){4-6}\cmidrule(lr){7-8}\cmidrule(lr){9-11}\cmidrule(lr){12-12}",
-        r"\textbf{Method} & \shortstack{\textbf{ADE}\\(m)$\downarrow$} & \shortstack{\textbf{FDE}\\(m)$\downarrow$} & \shortstack{\textbf{CFR}\\(\%)$\downarrow$} & \shortstack{\textbf{RDFR}\\(\%)$\downarrow$} & \shortstack{\textbf{CSVFR}\\(\%)$\downarrow$} & \shortstack{\textbf{Total Fuel}\\(L)$\downarrow$} & \shortstack{\textbf{Per-truck FC}\\(L/100\,km)$\downarrow$} & \shortstack{\textbf{Avg. Velocity}\\(m/s)} & \shortstack{\textbf{Progress Speed}\\(m/s)} & \shortstack{\textbf{Travel Distance}\\(m)} & \shortstack{\textbf{P95 Latency}\\(ms)$\downarrow$} \\",
-        r"\midrule",
-    ]
-    hybrid = summary.get("paper_protocol") == "open_loop_planning_closed_loop_physics_v4"
-    if hybrid:
-        lines[2] = r"\caption{Open-Loop Planning and Closed-Loop Chassis/Fuel Performance}"
-        lines[9] = r"& \multicolumn{2}{c}{\textbf{Accuracy (OL)}} & \multicolumn{2}{c}{\textbf{Safety (OL)}} & \textbf{Stability (CL)} & \multicolumn{2}{c}{\textbf{Fuel (CL)}} & \multicolumn{3}{c}{\textbf{Efficiency (OL)}} & \textbf{Compute (OL)} \\"
-        lines[10] = r"\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-6}\cmidrule(lr){7-8}\cmidrule(lr){9-11}\cmidrule(lr){12-12}"
-        lines[11] = lines[11].replace(r"\textbf{RDFR}",r"\textbf{Center RDFR}")
+        r"\renewcommand{\arraystretch}{1.3}", r"\setlength{\tabcolsep}{2pt}",
+        r"\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}l" + "c" * len(fields) + "@{}}",
+        r"\toprule", " & " + " & ".join(r"\multicolumn{%d}{c}{\textbf{%s}}" % (len(items), name)
+                                         for name, items in groups) + r" \\",
+        "".join(rules), r"\textbf{Method} & " + " & ".join(headers) + r" \\", r"\midrule"]
     for method in summary["methods"]:
         row = summary["overall"][method]
-        values = [
-            row["ade_m"], row["fde_m"], row["cfr_pct"], row["rdfr_pct"],
-            row["csvfr_pct"], row["total_fuel_l"],
-            row["per_truck_fc_l_per_100km"], row["mean_speed_mps"],
-            row["mean_longitudinal_progress_speed_mps"], row["travel_distance_m"], row["p95_latency_ms"],
-        ]
-        lines.append(_latex(method_labels[method]) + " & " + " & ".join(_cell(value) for value in values) + r" \\")
+        lines.append(_latex(method_labels[method]) + " & " + " & ".join(
+            _cell(row[key], 3) for key, *_ in fields) + r" \\")
     lines.extend([r"\bottomrule", r"\end{tabular*}", r"\par\smallskip",
         r"\begin{minipage}{\textwidth}\scriptsize",
         "Primary physical case: " + _latex(summary["primary_physical_case"]) + ". " +
-        ("OL: independent open-loop expert-state planning; CL: native TruckSim execution. "
-         "CFR uses true background futures and planned truck rectangles; Center RDFR uses planned vehicle centers. "
-         "ADE/FDE, safety, efficiency and P95 use common full 40-node plans; CSVFR is the CL scenario-macro rate. "
-         "Fuel is summed over common CL intervals and FC uses integrated per-truck fuel/distance. "
-         "See closed-loop tables for observed rates and coverage. " if hybrid else
-         "Closed-loop diagnostic table: scenario-macro frame rates on paired post-warmup frames; "
-         "fuel summed across common valid intervals; FC uses integrated per-truck fuel/distance. ") +
-        r"$\uparrow$/$\downarrow$: higher/lower is better. --: unavailable.",
+        ("OL: independent expert-state planning; CL: native TruckSim execution. "
+         "CFR uses true background futures and planned truck rectangles. Center RDFR "
+         "uses planned centers. Jerk is RMS of discrete trajectory "
+         "derivatives over nodes with a complete stencil (not measured ride response). "
+         "Other OL metrics use common 40-node plans or one planner call per sample. "
+         "Yaw rate, sideslip, roll and LTR are means of the per-frame maximum absolute truck response on paired CL frames. "
+         "CSVFR is the CL scenario-macro rate for any of the four violations. Mean and P95 latency use OL planner calls. " if hybrid else
+         "Closed-loop diagnostic table: scenario-macro rates on paired post-warmup frames. ") +
+        "Fuel is summed on common valid CL intervals; FC uses integrated per-truck fuel/distance. " +
+        r"$\downarrow$: lower is better; speed and yaw rate are task-dependent. --: unavailable.",
         *[_latex(message) for message in fuel_coverage_warnings(summary, method_labels)],
         r"\end{minipage}", r"\end{table*}"])
-    Path(output_dir, "planning_comparison_table.tex").write_text(
-        "\n".join(lines) + "\n", encoding="utf-8"
-    )
+    (output_dir / "planning_comparison_table.tex").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    if hybrid:
+        write_csv(output_dir / "paper_metrics.csv", [dict(method=m, method_label=method_labels[m],
+            **{key:summary["overall"][m][key] for key,*_ in fields}) for m in summary["methods"]])
+        write_csv(output_dir / "paper_diagnostics.csv", [dict(method=m, method_label=method_labels[m],
+            **summary["overall"][m]) for m in summary["methods"]])
+        write_csv(output_dir / "expert_accuracy_metrics.csv", [dict(method=m, method_label=method_labels[m],
+            physical_case=c, scenario=scene, **{k:r[k] for k in ("ade_m", "fde_m", "expert_samples")})
+            for c, method_map in summary["case_overall"].items() for m, value in method_map.items()
+            for scene, r in [("all", value), *summary["case_scenario_metrics"][c][m].items()]])
+        (output_dir / "planning_comparison_table.md").write_text("\n".join([
+            "# Main performance comparison", "", f"Primary case: {summary['primary_physical_case']}", "",
+            "OL: safety, center geometry, jerk, mean speed, mean/P95 latency. CL: stability and fuel. Stability response values are means of per-frame maximum absolute truck responses; CSVFR is the existing scenario-macro rate.", "",
+            *paper_markdown_rows(summary, method_labels), "", "## Auxiliary expert trajectory accuracy", "",
+            *accuracy_markdown_rows(summary, method_labels), "",
+            *fuel_coverage_warnings(summary, method_labels), ""]), encoding="utf-8")
 
 
 def _payload_label(physical_case):

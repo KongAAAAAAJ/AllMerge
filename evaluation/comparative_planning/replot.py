@@ -5,7 +5,7 @@ import argparse
 import json
 from pathlib import Path
 
-from .reporting import generate_paper_outputs
+from .reporting import generate_paper_outputs, write_paper_table
 from .metrics import PROTOCOL, PAPER_PROTOCOL
 
 
@@ -13,6 +13,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--summary", required=True, type=Path)
     parser.add_argument("--output-dir", required=True, type=Path)
+    parser.add_argument("--tables-only", action="store_true", help="Regenerate tables from a saved V4 summary; no episode files or plots required")
     parser.add_argument("--episode-root", type=Path, help="Evaluation root containing episodes/")
     parser.add_argument("--manifest", type=Path, help="Defaults to run_manifest.json beside evaluation root")
     parser.add_argument("--figure-scenarios", help="Comma-separated representative scenarios")
@@ -26,6 +27,9 @@ def main(argv=None):
     manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
     labels = {m: manifest.get("methods", {}).get(m, {}).get("label", m)
               for m in summary["methods"]}
+    if args.tables_only:
+        write_paper_table(summary, labels, args.output_dir)
+        return 0
     scenarios = (args.figure_scenarios.split(",") if args.figure_scenarios
                  else manifest.get("representative_scenarios"))
     seed = args.figure_seed if args.figure_seed is not None else manifest.get("figure_seed")

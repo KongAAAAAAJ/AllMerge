@@ -120,6 +120,8 @@ def _frame_statistics(frames):
                    "mean_frame_distance_m": _mean([f["distance_mean_m"] for f in frames]),
                    "mean_longitudinal_progress_speed_mps": _mean([f["mean_longitudinal_progress_speed_mps"] for f in frames]),
                    "mean_max_abs_ltr": _mean([f["max_abs_ltr"] for f in frames]),
+                   **{ "mean_" + k: _mean([f[k] for f in frames]) for k in ("max_abs_yaw_rate_deg_s", "max_abs_sideslip_deg", "max_abs_roll_deg")},
+                   "mean_latency_ms": _mean([f["planning_latency_ms"] for f in frames]),
                    "p95_max_abs_ltr": float(np.percentile([f["max_abs_ltr"] for f in frames], 95)) if n else None})
     for axis in ("longitudinal", "lateral"):
         key = f"rms_{axis}_jerk_mps3"
@@ -282,14 +284,15 @@ def attach_expert_deviation(summary, distribution):
     # OL sample metrics are pooled across the same paired expert samples; all
     # samples contain the same 40 nodes and number of controlled vehicles.
     # Keep CL diagnostics with explicit names in the mixed table.
-    fields=(*OPEN_FIELDS,"p95_latency_ms","mean_frame_distance_m","rms_longitudinal_jerk_mps3","rms_lateral_jerk_mps3")
+    fields=(*OPEN_FIELDS,"mean_latency_ms","p95_latency_ms","mean_frame_distance_m","rms_longitudinal_jerk_mps3","rms_lateral_jerk_mps3")
     def update(target,rows,nodes):
         for k in (*fields,"collision_frames","road_departure_frames"):
             if k in target:
                 target["closed_loop_"+k]=target[k]
         target["closed_loop_frames"] = target.pop("frames")
         target.update({k:_mean([r[k] for r in rows]) for k in OPEN_FIELDS})
-        target.update(p95_latency_ms=float(np.percentile([r["planning_latency_ms"] for r in rows],95)) if rows else None,
+        target.update(mean_latency_ms=_mean([r["planning_latency_ms"] for r in rows]),
+                      p95_latency_ms=float(np.percentile([r["planning_latency_ms"] for r in rows],95)) if rows else None,
                       mean_frame_distance_m=_mean([r["distance_mean_m"] for r in nodes]),
                       collision_frames=sum(r["collision"] for r in nodes) if nodes else None,
                       road_departure_frames=sum(r["road_departure"] for r in nodes) if nodes else None,

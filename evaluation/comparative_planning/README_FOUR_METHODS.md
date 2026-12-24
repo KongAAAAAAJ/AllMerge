@@ -4,8 +4,8 @@
 
 ## 正式指标
 
-- 开环：同一独立专家测试集中同步的三车初始状态，每种方法独立规划未来 40 个 0.1 s 节点。ADE/FDE 对比真实专家执行轨迹；CFR 使用规划车 OBB 对共同真实背景车未来 OBB 及其他受控车规划 OBB，逐节点统计；RDFR 使用车辆中心与完整道路区域并集；Footprint RDFR 仅辅助。碰撞/越界不截断预测节点。Average Velocity 统一由位置差计算，Progress Speed 使用固定目标道路弧长，Travel Distance 为每个样本单车平均 4 s 累计距离。Latency 是同步后的三车规划运行时调用墙钟耗时，含算法内部计算及 JTP，排除外部特征构造、指标计算与执行。
-- 闭环：主表只取真实 CSVFR、累计燃油与 FC；共同执行时间窗口及实际覆盖率保留，原车身越界终止不变。FuelRate Map + 实测 RPM + 实际施加油门保持不变。闭环 CFR/RDFR/效率及场景图作为诊断保留。
+- 开环：同一独立专家测试集中同步的三车初始状态，每种方法独立规划未来 40 个 0.1 s 节点。辅助 ADE/FDE 对比真实专家执行轨迹；CFR 使用规划车 OBB 对共同真实背景车未来 OBB 及其他受控车规划 OBB，逐节点统计；RDFR 使用车辆中心与完整道路区域并集；Footprint RDFR 仅作为辅助几何诊断。碰撞/越界不截断预测节点。Average Velocity 统一由位置差计算，Progress Speed 使用固定目标道路弧长，Travel Distance 为每个样本单车平均 4 s 累计距离。Latency 是同步后的三车规划运行时调用墙钟耗时，含算法内部计算及 JTP，排除外部特征构造、指标计算与执行。
+- 闭环：主表取实际横摆角速度、质心侧偏角、侧倾角、LTR、CSVFR、累计燃油与 FC；共同执行时间窗口及实际覆盖率保留，原车身越界终止不变。FuelRate Map + 实测 RPM + 实际施加油门保持不变。闭环 CFR/RDFR/效率及场景图作为诊断保留。
 - 原始专家数据不保存背景车完整未来真值，故新增独立测试集采集，不重写训练集。测试采集核对 config 中 source_training_dataset 的实际 seed；如实际训练数据源不同，必须先修改路径。默认每个场景/载荷尝试 10 个独立专家 episode，时长 12 s，按完整未来窗口选择，每个 episode 间隔 5 帧、至多 8 个同步规划样本；保留采集失败覆盖记录。所有方法完全共享相同测试样本。真实未来只供评价，不供推理。冻结背景真值并不模拟其他车辆对被评估方法的反应。
 - TRACE 原 Cartesian CV 已替换为共享 Frenet CV：当前观测匹配道路中心线，保持横向偏置，沿弧长推进，更新航向；连接车道按道路拓扑与几何连续性确定；预览范围以外使用端点切线延伸。无未来真值泄漏，受控车协同意图接口不变。训练 Background Collision/TTC 也使用该预测，Loss 权重及公式未改变。现有权重未重新训练。Apollo、AR 原算法保持不变。
 
@@ -38,3 +38,17 @@ python -m evaluation.comparative_planning.runner
 ## 验证限制
 
 32 项选定单元/统计测试通过。完整 Apollo QP 和 Gymnasium 场景测试受环境依赖缺失限制；本环境没有真实训练 checkpoint 和 Windows TruckSim，未执行真实测试集采集及四模型端到端推理。先在本地运行小规模验证。Frenet 道路匹配及预览末端外推仍需在本地实测。
+
+## 主表调整（V4 reporting update）
+
+主表包含 CFR、Center RDFR、纵/横向 jerk RMS、Average Velocity、Yaw Rate、Sideslip、Roll、LTR、CSVFR、Total Fuel、Per-truck FC、Mean Latency 和 P95 Latency，共14项。稳定性响应取每帧三车最大绝对值后对共同有效闭环帧取均值，CSVFR 保留原分场景宏平均。仅稳定性与燃油指标来自闭环，平均耗时与 P95 取同一开环规划调用集合。Footprint RDFR、Progress Speed、Travel Distance 仍作为辅助诊断；jerk 为开环离散位置三阶差分的 RMS，排除前两个不完整节点。ADE/FDE 不再出现在主表，保留在 expert_accuracy_metrics.csv、原始开环/分工况统计、comparison_summary.json 与辅助图中。paper_metrics.csv 仅含主表列，完整主工况统计转存 paper_diagnostics.csv。背景/内部碰撞率、LTR、执行覆盖率等诊断保留。
+
+仅更新已有 V4 结果的表格，不重新采集、推理或运行 TruckSim（使用新目录避免覆盖旧报告）：
+
+```bat
+python -m evaluation.comparative_planning.replot --tables-only ^
+  --summary G:/all_merge/outputs/compare/evaluation_v4/paper_results/comparison_summary.json ^
+  --output-dir G:/all_merge/outputs/compare/evaluation_v4/paper_tables_updated
+```
+
+完整报告仍可通过原 runner --aggregate-only 生成。原评价协议、数据和模型不变。
