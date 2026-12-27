@@ -7,6 +7,7 @@ import torch
 from ..common.candidate_scoring import score_candidate_modes
 from ..common.fuel import compute_fuel_objective
 from ..projection.types import JTPResult
+from ..common.stage_timing import stage
 
 
 def local_to_world(poses, origins):
@@ -42,6 +43,7 @@ def _row(values, index):
     return {k: v[index:index+1] if torch.is_tensor(v) else v for k, v in values.items()}
 
 
+@stage('risk_ms')
 def _risk(runtime, controls, prediction, features, context, obstacles):
     features = {**features, 'mode_valid_mask': torch.ones(
         controls.shape[:2], dtype=torch.bool, device=controls.device)}
@@ -54,6 +56,16 @@ def _risk(runtime, controls, prediction, features, context, obstacles):
     return {name: score['candidate_'+name][0, 0].item() for name in
             ('safe_mask', 'violation_count', 'collision_margin_violation', 'ttc_violation',
              'road_violation', 'stability_violation', 'min_gap_m')}
+
+
+@stage('jtp_latency_ms')
+def _project(runtime, controls, context):
+    return runtime.jtp_projector.project(controls, context)
+
+
+@stage('jtp_latency_ms')
+def _apply(runtime, prediction, projection, context, dt):
+    runtime._apply_jtp_result(prediction, projection, context, dt_s=dt)
 
 
 def plan_platoon(runtime, features, context, inputs, generator):
@@ -96,11 +108,11 @@ def plan_platoon(runtime, features, context, inputs, generator):
         if runtime.jtp_enabled:
             if runtime.device.type == 'cuda': torch.cuda.synchronize(runtime.device)
             start = time.perf_counter()
-            projected = runtime.jtp_projector.project(selected['control'], ctx)
+            projected = _project(runtime, selected['control'], ctx)
             if runtime.device.type == 'cuda': torch.cuda.synchronize(runtime.device)
             projection_ms += (time.perf_counter()-start)*1000
             projections.append(projected)
-            runtime._apply_jtp_result(selected, projected, ctx, dt_s=cfg.dt)
+            _apply(runtime, selected, projected, ctx, cfg.dt)
             world[index] = projected.trajectories[0]
         else:
             world[index] = local_to_world(selected['pose'], origins[index:index+1])[0]
@@ -128,7 +140,7 @@ def plan_platoon(runtime, features, context, inputs, generator):
             max(r.iterations for r in projections),
             dict(per_vehicle=per_vehicle, status_by_vehicle=statuses,
                  final_metrics=dict(max_violation=max(d['final_metrics']['max_violation'] for d in per_vehicle))))
-        runtime._apply_jtp_result(output, projected_batch, context, dt_s=cfg.dt)
+        _apply(runtime, output, projected_batch, context, cfg.dt)
     final_controls = output['control']
     final_prediction = model._all_predictions(final_controls[:, None], features, context)
     parameters = model._fuel_parameters() if model._fuel_source()=='vt_cpfm' else None

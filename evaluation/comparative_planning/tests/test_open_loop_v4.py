@@ -101,8 +101,9 @@ def test_closed_only_never_substitutes_planning_columns():
     old=summary['overall'][METHODS[0]].copy()
     attach_expert_deviation(summary,load_expert_deviation_distribution({},METHODS))
     new=summary['overall'][METHODS[0]]
-    for key in ('ade_m','cfr_pct','rdfr_pct','mean_speed_mps','travel_distance_m','p95_latency_ms'):
+    for key in ('ade_m','cfr_pct','rdfr_pct','mean_speed_mps','travel_distance_m','mean_total_latency_ms'):
         assert new[key] is None
+    assert 'p95_latency_ms' not in new
     assert new['total_fuel_l']==old['total_fuel_l'] and new['csvfr_pct']==old['csvfr_pct']
     assert new['closed_loop_cfr_pct']==old['cfr_pct']
 

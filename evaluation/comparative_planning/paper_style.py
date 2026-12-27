@@ -37,7 +37,8 @@ def finite(values):
     return clean, len(values) - len(clean)
 
 
-def draw_group(ax, values, position, index, *, group, discrete=False, points=True, max_points=None):
+def draw_group(ax, values, position, index, *, group, discrete=False, points=True, max_points=None,
+               mean_only=False):
     clean, omitted = finite(values)
     shown = clean
     if max_points is not None and clean.size > max_points:
@@ -48,7 +49,9 @@ def draw_group(ax, values, position, index, *, group, discrete=False, points=Tru
     ax.figure._paper_groups.append({
         "group": group, "panel": ax.get_title(), "n": len(clean), "omitted": omitted,
         "plotted_points": len(shown),
-        "p95": float(np.percentile(clean, 95)) if len(clean) else None,
+        ("mean" if mean_only else "p95"): (
+            float(np.mean(clean) if mean_only else np.percentile(clean, 95)) if len(clean) else None
+        ),
     })
     if clean.size:
         ax.boxplot([clean], positions=[position], widths=.17, whis=1.5,

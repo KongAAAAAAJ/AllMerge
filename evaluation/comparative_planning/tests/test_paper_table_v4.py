@@ -15,8 +15,9 @@ def test_main_table_and_auxiliary_accuracy_are_separate(tmp_path):
     values = dict(cfr_pct=.123, rdfr_pct=.234, footprint_rdfr_pct=.345,
                   rms_longitudinal_jerk_mps3=2.1, rms_lateral_jerk_mps3=3.2,
                   mean_speed_mps=24., mean_longitudinal_progress_speed_mps=23.5,
-                  travel_distance_m=96., mean_latency_ms=90., p95_latency_ms=95., ade_m=.42, fde_m=.84,
-                  expert_samples=10, mean_latency_without_jtp_ms=30., p95_latency_without_jtp_ms=35.)
+                  travel_distance_m=96., mean_total_latency_ms=90., ade_m=.42, fde_m=.84,
+                  expert_samples=10, mean_anchor_generation_ms=30., mean_jtp_latency_ms=35.,
+                  mean_diffusion_latency_ms=10., mean_koopman_latency_ms=5.)
     summary['overall'][METHODS[0]].update(values)
     write_paper_table(summary, dict(zip(METHODS, ['A', 'B'])), tmp_path)
     def read(name):
@@ -24,7 +25,8 @@ def test_main_table_and_auxiliary_accuracy_are_separate(tmp_path):
             return list(csv.DictReader(stream))
     main = read('paper_metrics.csv')
     assert list(main[0]) == ['method', 'method_label', *[field[0] for _, fields in PAPER_GROUPS for field in fields]]
-    assert len(main[0]) == 20
+    assert len(main[0]) == 21
+    assert not any('p95' in k or 'without_jtp' in k for k in main[0])
     assert 'ade_m' not in main[0] and 'fde_m' not in main[0]
     for key in main[0].keys() & values.keys():
         assert float(main[0][key]) == values[key]
@@ -41,8 +43,9 @@ def test_main_table_and_auxiliary_accuracy_are_separate(tmp_path):
     assert 'Footprint' not in tex and 'jerk' in tex
     assert 'footprint_rdfr_pct' not in main[0] and 'travel_distance_m' not in main[0]
     assert 'mean_longitudinal_progress_speed_mps' not in main[0]
-    assert float(main[0]['mean_latency_ms']) == 90.
-    assert main[1]['mean_latency_ms'] == ''
+    assert float(main[0]['mean_total_latency_ms']) == 90.
+    assert main[1]['mean_total_latency_ms'] == ''
+    assert 'P95' not in tex and '90.00 & 30.00 & 35.00 & 10.00 & 5.00' in tex
     assert all(float(main[0][k]) == summary['overall'][METHODS[0]][k] for k in ('mean_max_abs_yaw_rate_deg_s','mean_max_abs_sideslip_deg','mean_max_abs_roll_deg','mean_max_abs_ltr'))
     markdown = (tmp_path/'planning_comparison_table.md').read_text()
     main_md, aux_md = markdown.split('## Auxiliary expert trajectory accuracy')
@@ -56,13 +59,13 @@ def test_replot_saved_v4_missing_new_fields(tmp_path):
     attach_expert_deviation(summary, load_expert_deviation_distribution({}, METHODS))
     method = METHODS[0]
     row = summary['overall'][method]
-    row.pop('mean_latency_ms')
+    row.pop('mean_total_latency_ms')
     row.pop('mean_max_abs_yaw_rate_deg_s')
     summary['latency_distribution'][method] = [10., 20., 90.]
     frames = [f for f in summary['stability_distribution'] if f['method'] == method and f['physical_case'] == CASES[1]]
     for f in frames: f['max_abs_yaw_rate_deg_s'] = 7.
     write_paper_table(summary, dict(zip(METHODS, ['A', 'B'])), tmp_path)
-    assert row['mean_latency_ms'] == 40.
+    assert row['mean_total_latency_ms'] is None
     assert row['mean_max_abs_yaw_rate_deg_s'] == 7.
 
 

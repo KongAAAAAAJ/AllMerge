@@ -12,6 +12,7 @@ import numpy as np
 from .open_loop_data import PROTOCOL as DATA_PROTOCOL
 from .metrics import road_progress_coordinates, OPEN_LOOP_PROTOCOL
 from .reporting import write_csv
+from . import single_latency
 
 PROTOCOL = OPEN_LOOP_PROTOCOL
 H, DT = 40, .1
@@ -169,13 +170,32 @@ def predict(runtime,method,features,origins,dimensions,env,targets,seed, *, retu
 
 
 def planning_timing(total_ms, jtp_ms):
-    """Subtract synchronized projection time from the same planner call."""
+    """Legacy comparison for profile_latency only, never used in formal OL metrics."""
     if not np.isfinite([total_ms, jtp_ms]).all() or min(total_ms, jtp_ms) < 0:
         raise ValueError('Invalid planning/JTP latency')
     remaining = total_ms - jtp_ms
     if remaining < -max(1e-6, total_ms * 1e-6):
         raise ValueError('JTP latency exceeds complete planning latency')
     return dict(jtp_latency_ms=jtp_ms, planning_latency_without_jtp_ms=max(0., remaining))
+
+
+def time_lead(runtime, method, features, origins, dims, env, targets, seed):
+    """Time one lead-truck call while retaining the other vehicles as observations."""
+    from highway_env.planner.diffusion.common.stage_timing import collect_stages
+    trace = method.startswith('trace_')
+    single = {k: v[:1] for k, v in features.items()}
+    observed = SimpleNamespace(**vars(env))
+    observed.controlled_vehicles = env.controlled_vehicles[:1]
+    observed.background_vehicles = env.controlled_vehicles[1:] + env.background_vehicles
+    with collect_stages(getattr(runtime, 'device', None)) as times:
+        _, elapsed = predict(runtime, method, single, origins[:1], dims, observed, targets[:1], seed)
+    row = dict(runtime_ms=elapsed, risk_ms=times['risk_ms'], selection_ms=times['selection_ms'],
+               total_latency_ms=elapsed - times['risk_ms'] - times['selection_ms'])
+    if trace:
+        if not {'risk_ms', 'selection_ms', *single_latency.MODULES}.issubset(times):
+            raise RuntimeError(f'Incomplete TRACE timing: {list(times)}')
+        row.update(times)
+    return single_latency.validate(row, trace)
 
 
 def samples(root,manifest,scenarios,cases,stride,cap):
@@ -278,10 +298,14 @@ def main(argv=None):
         records=[];frames=[];predictions=[]
         for identity,features,origins,dims,env,targets,reference,bg,route in samples(root,dataset_manifest,scenarios,cases,stride,cap):
             # Future arrays are used strictly after the planner call returns.
-            poses,latency,timing=predict(runtime,method,features,origins,dims,env,targets,seed,return_timing=True)
+            if not records:
+                for _ in range(single_latency.WARMUP):
+                    time_lead(runtime,method,features,origins,dims,env,targets,seed)
+            timing=time_lead(runtime,method,features,origins,dims,env,targets,seed)
+            poses,_=predict(runtime,method,features,origins,dims,env,targets,seed)
             metric,nodes=evaluate_plan(poses,reference,bg,dims,origins,lambda points: points_on_drivable_road(env,points),route)
             key=dict(identity,inference_seed=seed)
-            records.append(dict(key,**metric,planning_latency_ms=latency,**timing))
+            records.append(dict(key,**metric,**timing))
             frames.extend(dict(key,**node) for node in nodes)
             predictions.append(poses.astype(np.float32))
             if len(records)%20==0:
@@ -298,8 +322,9 @@ def main(argv=None):
             collision_truth='actual synchronized background future, predicted controlled trajectories',
             road_definition='center of each planned vehicle in full drivable road union',
             sample_unit='one synchronized platoon frame',intent_reset='independent planning per sample',
-            latency_without_jtp_definition='Per-call total minus synchronized JTP projection; includes anchors, inference, selection and other runtime processing',
-            latency_definition='wall-clock runtime call per three-truck batch, CUDA synchronized, excludes feature construction and evaluation')
+            latency_protocol=single_latency.PROTOCOL, latency_batch_size=1, latency_warmup=single_latency.WARMUP,
+            latency_definition='Lead truck synchronized runtime minus risk diagnostics and candidate scoring. JTP includes projection and application. Diffusion includes encoding and DDIM. Koopman excludes JTP internals.',
+            latency_means=single_latency.summarize(records))
         (dest/'manifest.json').write_text(json.dumps(manifest,indent=2),encoding='utf-8')
         del runtime
     if not args.no_plots:

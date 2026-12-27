@@ -11,6 +11,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.lines import Line2D
+from . import single_latency
 from .metrics import PAPER_PROTOCOL, non_curved_cfr, NON_CURVED_SCENARIOS
 from .paper_style import (paper_style, save_figure as _save_figure, draw_group,
                           finish_axis, method_legend, COLORS)
@@ -87,22 +88,19 @@ PAPER_GROUPS = (
                        ("csvfr_pct", "CSVFR", "%", True))),
     ("Fuel (CL)", (("total_fuel_l", "Total fuel", "L", True),
                    ("per_truck_fc_l_per_100km", "Per-truck FC", "L/100 km", True))),
-    ("Compute (OL)", (("mean_latency_ms", "Mean latency", "ms", True),
-                     ("p95_latency_ms", "P95 latency", "ms", True),
-                     ("mean_latency_without_jtp_ms", "Mean latency w/o JTP", "ms", True),
-                     ("p95_latency_without_jtp_ms", "P95 latency w/o JTP", "ms", True))),
+    ("Compute (OL)", tuple((key, label, "ms", True) for key,label in zip(
+        single_latency.MEANS, ("Total Latency", "Anchor Generation", "JTP", "Diffusion", "Koopman")))),
 )
 
 
 def _restore_table_metrics(summary):
-    from .metrics import latency_without_jtp_summary
+    """Never infer single-vehicle timing from old batch or closed-loop values."""
     records = summary.get('expert_deviation_distribution', {}).get('records', [])
     for method, row in summary['overall'].items():
-        timing = latency_without_jtp_summary([r for r in records if r['method'] == method
-            and r['physical_case'] == summary['primary_physical_case']])
+        timing = single_latency.summarize([r for r in records if r['method'] == method
+            and r['physical_case'] == summary['primary_physical_case'] and r.get('scenario') in summary['scenarios']])
         for key, value in timing.items():
             row.setdefault(key, value)
-    """Derive newly displayed columns from saved V4 samples; never use CL timing as OL."""
     case = summary["primary_physical_case"]
     if summary.get("paper_protocol") == PAPER_PROTOCOL:
         # Older V4 summaries retain every OL safety node. Reconstruct only the
@@ -129,10 +127,6 @@ def _restore_table_metrics(summary):
             if "mean_" + key not in row:
                 values = [f[key] for f in frames]
                 row["mean_" + key] = float(np.mean(values)) if values else None
-        if "mean_latency_ms" not in row:
-            # Both V4 and the standalone CL reference store primary-case timing here.
-            values = summary.get("latency_distribution", {}).get(method, [])
-            row["mean_latency_ms"] = float(np.mean(values)) if values else None
 
 
 def _paper_groups(summary):
@@ -143,7 +137,9 @@ def _paper_groups(summary):
     return tuple((group.replace("(OL)", "(CL)"), tuple(
         (key, "Footprint RDFR" if key == "rdfr_pct" else label, unit, lower)
         for key, label, unit, lower in fields if key not in ("footprint_rdfr_pct", "non_curved_cfr_pct", "intertruck_cfr_pct")))
-        for group, fields in PAPER_GROUPS)
+        for group, fields in PAPER_GROUPS[:-1]) + (
+            ("Compute (CL)", (("mean_latency_ms", "Mean latency", "ms", True),
+                              ("p95_latency_ms", "P95 latency", "ms", True))),)
 
 
 def _paper_fields(summary):
@@ -158,7 +154,7 @@ def paper_markdown_rows(summary, method_labels):
     return ["| Method | " + " | ".join(labels) + " |",
             "|---|" + "---:|" * len(fields),
             *["| " + method_labels[m] + " | " + " | ".join(
-                _cell(summary["overall"][m][key], 3) for key, *_ in fields) + " |"
+                _cell(summary["overall"][m][key], 2 if key in single_latency.MEANS else 3) for key, *_ in fields) + " |"
               for m in summary["methods"]]]
 
 
@@ -184,13 +180,12 @@ def write_paper_table(summary, method_labels, output_dir):
         rules.append(r"\cmidrule(lr){%d-%d}" % (column, column + len(items) - 1))
         column += len(items)
     units = {"%": r"\%", "m/s³": r"m/s$^3$", "L/100 km": r"L/100\,km"}
-    short_labels = {"Mean latency w/o JTP": r"Mean latency\\w/o JTP", "P95 latency w/o JTP": r"P95 latency\\w/o JTP",
+    short_labels = {"Total Latency": r"Total\\Latency", "Anchor Generation": r"Anchor\\Generation",
                     "Non-curved CFR": r"Non-curved\\CFR", "Intertruck CFR": r"Intertruck\\CFR", "Center RDFR": r"Center\\RDFR", "Footprint RDFR": r"Footprint\\RDFR",
                     "Long. jerk RMS": r"Long. jerk\\RMS", "Lat. jerk RMS": r"Lat. jerk\\RMS",
                     "Avg. velocity": r"Avg.\\velocity", "Progress speed": r"Progress\\speed",
                     "Travel distance": r"Travel\\distance", "Total fuel": r"Total\\fuel",
-                    "Per-truck FC": r"Per-truck\\FC", "P95 latency": r"P95\\latency",
-                    "Mean latency": r"Mean\\latency", "Yaw rate": r"Yaw\\rate"}
+                    "Per-truck FC": r"Per-truck\\FC", "Yaw rate": r"Yaw\\rate"}
     headers = [r"\shortstack{%s\\(%s)%s}" % (
         r"\\".join(r"\textbf{%s}" % part for part in short_labels.get(label, _latex(label)).split(r"\\")),
         units.get(unit, unit), r"$\downarrow$" if lower else "")
@@ -207,7 +202,7 @@ def write_paper_table(summary, method_labels, output_dir):
     for method in summary["methods"]:
         row = summary["overall"][method]
         lines.append(_latex(method_labels[method]) + " & " + " & ".join(
-            _cell(row[key], 3) for key, *_ in fields) + r" \\")
+            _cell(row[key], 2 if key in single_latency.MEANS else 3) for key, *_ in fields) + r" \\")
     lines.extend([r"\bottomrule", r"\end{tabular*}", r"\par\smallskip",
         r"\begin{minipage}{\textwidth}\scriptsize",
         "Primary physical case: " + _latex(summary["primary_physical_case"]) + ". " +
@@ -217,7 +212,7 @@ def write_paper_table(summary, method_labels, output_dir):
          "derivatives over nodes with a complete stencil (not measured ride response). "
          "Other OL metrics use common 40-node plans or one planner call per sample. "
          "Yaw rate, sideslip, roll and LTR are means of the per-frame maximum absolute truck response on paired CL frames. "
-         "CSVFR is the CL scenario-macro rate for any of the four violations. Mean and P95 latency use OL planner calls. " if hybrid else
+         "CSVFR is the CL scenario-macro rate for any of the four violations. Compute reports single-vehicle means. Total excludes risk diagnostics and candidate scoring. JTP includes projection and application. Diffusion includes scene encoding. Koopman excludes JTP internals. " if hybrid else
          "Closed-loop diagnostic table: scenario-macro rates on paired post-warmup frames. ") +
         "Fuel is summed on common valid CL intervals; FC uses integrated per-truck fuel/distance. " +
         r"$\downarrow$: lower is better; speed and yaw rate are task-dependent. --: unavailable.",
@@ -239,7 +234,7 @@ def write_paper_table(summary, method_labels, output_dir):
             for scene, r in [("all", value), *summary["case_scenario_metrics"][c][m].items()]])
         (output_dir / "planning_comparison_table.md").write_text("\n".join([
             "# Main performance comparison", "", f"Primary case: {summary['primary_physical_case']}", "",
-            "OL: safety, center geometry, jerk, mean speed, mean/P95 latency. CFR includes all scenes; Non-curved CFR pools straight, merge-in and merge-out frames; Intertruck CFR counts any internal overlap over all scenes. CL: stability and fuel. Stability response values are means of per-frame maximum absolute truck responses; CSVFR is the existing scenario-macro rate.", "",
+            "OL: safety, center geometry, jerk, mean speed, single-vehicle mean latency excluding risk diagnostics and candidate scoring. CFR includes all scenes; Non-curved CFR pools straight, merge-in and merge-out frames; Intertruck CFR counts any internal overlap over all scenes. CL: stability and fuel. Stability response values are means of per-frame maximum absolute truck responses; CSVFR is the existing scenario-macro rate.", "",
             *paper_markdown_rows(summary, method_labels), "", "## Auxiliary expert trajectory accuracy", "",
             *accuracy_markdown_rows(summary, method_labels), "",
             *fuel_coverage_warnings(summary, method_labels), ""]), encoding="utf-8")
@@ -325,30 +320,21 @@ MAIN_METRIC_FIGURES = (
          source="fuel_distribution", field="total_fuel_l"),
     dict(key="per_truck_fc_l_per_100km", stem="metric_per_truck_fc", title="Per-truck fuel consumption support distribution", ylabel="Fuel consumption (L/100 km)",
          source="fuel_distribution", field="per_truck_fc_l_per_100km"),
-    dict(key="mean_latency_ms", stem="metric_mean_latency", title="Planning latency distribution for mean-latency metric", ylabel="Planning latency (ms)",
-         source="open_loop_latency_records", field="planning_latency_ms", annotate="mean"),
-    dict(key="mean_latency_without_jtp_ms", stem="metric_mean_latency_without_jtp", title="Mean planning latency without JTP", ylabel="Planning latency w/o JTP (ms)",
-         source="open_loop_latency_records", field="planning_latency_without_jtp_ms", annotate="mean"),
-    dict(key="p95_latency_without_jtp_ms", stem="metric_p95_latency_without_jtp", title="P95 planning latency without JTP", ylabel="Planning latency w/o JTP (ms)",
-         source="open_loop_latency_records", field="planning_latency_without_jtp_ms", annotate="p95"),
-    dict(key="p95_latency_ms", stem="metric_p95_latency", title="Planning latency distribution for P95-latency metric", ylabel="Planning latency (ms)",
-         source="open_loop_latency_records", field="planning_latency_ms", annotate="p95"),
+    *(dict(key=key, stem="metric_"+key[5:-3], title=label, ylabel=label+" (ms)",
+           source="open_loop_latency_records", field=key[5:], annotate="mean")
+      for key,label,_,_ in PAPER_GROUPS[-1][1]),
 )
 
 
 def _metric_source_records(summary, source):
     if source == "open_loop_latency_records":
         records = summary.get("expert_deviation_distribution", {}).get("records", [])
-        return [r for r in records if r.get("planning_latency_ms") is not None]
+        return [r for r in records if r.get("total_latency_ms") is not None and r["scenario"] in summary["scenarios"]]
     return list(summary.get(source, []))
 
 
 def _metric_group_values(summary, spec, *, case, method):
     records = _metric_source_records(summary, spec["source"])
-    if spec['field'] == 'planning_latency_without_jtp_ms':
-        group = [r for r in records if r.get('physical_case') == case and r.get('method') == method]
-        if any(r.get(spec['field']) is None for r in group):
-            return []
     values = []
     for row in records:
         if row.get("physical_case") != case or row.get("method") != method:
@@ -382,10 +368,6 @@ _PANEL_LABELS = {
     "yaw_rate": ("Yaw rate", "Max |yaw rate| (deg/s)"),
     "total_fuel": ("Total fuel", "Fuel per interval (L)"),
     "per_truck_fc": ("Per-truck FC", "FC (L/100 km)"),
-    "mean_latency": ("Mean latency", "Planning latency (ms)"),
-    "p95_latency": ("P95 latency", "Planning latency (ms)"),
-    "mean_latency_without_jtp": ("Mean latency w/o JTP", "Planning latency (ms)"),
-    "p95_latency_without_jtp": ("P95 latency w/o JTP", "Planning latency (ms)"),
 }
 
 
@@ -396,14 +378,16 @@ def plot_main_metric_boxplots(summary, method_labels, output_dir):
     output_dir.mkdir(parents=True, exist_ok=True)
     labels = {m: _short_method_label(method_labels[m]).replace("Apollo EM (adapted)", "Apollo EM")
               for m in methods}
-    offsets = (np.arange(len(methods)) - (len(methods)-1)/2) * .205
     for stem, keys in METRIC_PANELS.items():
+        timing = _METRICS[keys[0]]["key"] in single_latency.MEANS
+        visible = [m for m in methods if not timing or keys[0] == "total_latency" or m.startswith("trace_")]
+        offsets = (np.arange(len(visible)) - (len(visible)-1)/2) * .205
         cols = 2 if len(keys) == 4 else len(keys)
         rows = len(keys) // cols
         # Lay out the original fuel pair first to preserve its physical dimensions.
         base_cols = min(cols, 2)
         fig, axes = plt.subplots(rows, base_cols, squeeze=False,
-                                 figsize=(4.25*base_cols, 3.65*rows+.6))
+                                 figsize=((8.5 if timing else 4.25*base_cols), 3.65*rows+.6))
         for i, key in enumerate(keys):
             if i == axes.size:
                 fig.tight_layout(rect=(0, .38/fig.get_figheight(), 1, 1), pad=.45)
@@ -419,10 +403,15 @@ def plot_main_metric_boxplots(summary, method_labels, output_dir):
             title, ylabel = _PANEL_LABELS.get(key, (spec["title"], spec["ylabel"]))
             finish_axis(ax, ylabel, title)
             for ci, case in enumerate(cases):
-                for mi, method in enumerate(methods):
+                for mi, method in enumerate(visible):
                     values = _metric_group_values(summary, spec, case=case, method=method)
                     draw_group(ax, values, ci + offsets[mi], mi, group=f"{case}/{method}/{spec['key']}",
-                               max_points=800 if key == "average_velocity" else None)
+                               max_points=800 if key == "average_velocity" else None, mean_only=timing)
+                    if timing and values:
+                        ax.text(ci + offsets[mi], .98, f"{np.mean(values):.2f}",
+                                transform=ax.get_xaxis_transform(), ha="center", va="top", fontsize=8)
+            if timing:
+                ax.margins(y=.16)
             if not ax.has_data():
                 ax.text(.5, .5, "Data unavailable", transform=ax.transAxes, ha="center")
             ax.set_xticks(range(len(cases)), [_payload_label(c) for c in cases])
@@ -431,7 +420,8 @@ def plot_main_metric_boxplots(summary, method_labels, output_dir):
             if cols > 1:
                 xlabel = (xlabel + "\n" if xlabel else "") + f"({chr(97+i)})"
             ax.set_xlabel(xlabel)
-        method_legend(fig, methods, labels)
+        if visible:
+            method_legend(fig, visible, labels)
         if cols == base_cols:
             fig.tight_layout(rect=(0, .15 if cols == 1 else .38/fig.get_figheight(), 1, 1), pad=.45)
         _save_figure(fig, output_dir, stem, tight_layout=False)
@@ -591,11 +581,10 @@ def plot_planning_latency_distribution(summary, method_labels, output_dir):
     ax.set_title("Planning latency")
     for i, method in enumerate(summary["methods"]):
         values = draw_group(ax, summary["latency_distribution"][method], i, i,
-                            group=method, points=False)
+                            group=method, points=False, mean_only=True)
         if len(values):
-            p95 = float(np.percentile(values, 95))
-            ax.plot([i - 0.22, i + 0.22], [p95, p95], color=COLORS[i % 4], linestyle="--")
-            ax.annotate(f"P95 {p95:.1f}", (i, p95), xytext=(0, 8),
+            mean = float(np.mean(values))
+            ax.annotate(f"Mean {mean:.2f}", (i, mean), xytext=(0, 8),
                         textcoords="offset points", ha="center", fontsize=8)
     ax.set_xticks(range(len(summary["methods"])),
                   [_short_method_label(method_labels[m]) for m in summary["methods"]])
@@ -779,8 +768,7 @@ def write_figure_notes(summary, output_dir):
         "# Figure captions and statistical definitions", "",
         "Stability panels show frame maxima of absolute LTR, roll, sideslip and yaw rate. Fuel and speed panels show total fuel per valid interval, per-truck FC and planned average velocity (m/s). Red lines indicate medians and green lines means. Boxes span quartiles with 1.5 IQR whiskers. All statistics use all finite observations. Both average velocity plots show the same random sample of up to 800 points per method and payload case, drawn without replacement (seed 42). Other panels show all finite observations.",
         "Payload cases are categorical labels. Methods use fixed colors and markers. Deterministic jitter affects horizontal placement only. Nonfinite or missing values are omitted. Adjacent boxes are separated by fixed offsets and reduced widths so neighboring boxes do not overlap.",
-        "Open-loop safety, center-road-departure, comfort and average-velocity metrics use saved future-node records. Closed-loop stability and fuel metrics use saved paired execution-frame records. Latency metrics use saved open-loop planner-call records. Mean-latency and P95-latency PDFs share the same planner-call distribution with summary statistics reported in the table.",
-        "The PDF set corresponds to the current main table: CFR, Non-curved CFR, Intertruck CFR, Center RDFR, longitudinal jerk RMS, lateral jerk RMS, average velocity, yaw rate, sideslip, roll angle, LTR, CSVFR, total fuel, per-truck FC, mean/P95 latency and mean/P95 latency w/o JTP. The latter subtract synchronized JTP projection time per OL planner call before aggregation; anchors, inference, selection and other runtime processing remain included. Legacy or mixed timing groups are unavailable.",
+        "Single-vehicle latency figures show mean milliseconds for the lead truck. Total excludes risk diagnostics and candidate scoring. Anchor generation, JTP, diffusion and Koopman apply to TRACE. Uninstrumented legacy batch calls cannot supply single-vehicle measurements.",
     ]
     (output_dir / "figure_captions.md").write_text("\n\n".join(notes) + "\n", encoding="utf-8")
     audits = {p.stem.removesuffix(".qa"): json.loads(p.read_text(encoding="utf-8"))

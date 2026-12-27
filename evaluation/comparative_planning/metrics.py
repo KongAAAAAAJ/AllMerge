@@ -7,6 +7,7 @@ from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
+from . import single_latency
 
 
 PROTOCOL = "paired_execution_frame_v4"
@@ -169,6 +170,9 @@ def load_expert_deviation_distribution(method_open_loop_dirs, methods, *, run_ma
     for method in methods:
         directory = Path(method_open_loop_dirs[method]).resolve()
         manifest = json.loads((directory/"manifest.json").read_text(encoding="utf-8"))
+        version = manifest.get('latency_protocol')
+        if version is not None and (version != single_latency.PROTOCOL or manifest.get('latency_batch_size') != 1):
+            raise ValueError(f'Unsupported open-loop timing protocol: {method}')
         if (manifest["protocol"] != OPEN_LOOP_PROTOCOL or manifest["method"] != method
                 or manifest["horizon_steps"] != 40 or manifest["dt_s"] != .1
                 or manifest["trajectory_source"] != "trucksim_closed_loop"
@@ -228,8 +232,8 @@ def load_expert_deviation_distribution(method_open_loop_dirs, methods, *, run_ma
             if [f["future_step"] for f in nodes] != list(range(1,41)):
                 raise ValueError(f"Expected 40 distinct future nodes: {method}/{key}")
             record = dict(zip(identity,key),method=method,
-                          **{k:float(row[k]) for k in (*OPEN_FIELDS,"planning_latency_ms")})
-            if not all(np.isfinite(record[k]) for k in (*OPEN_FIELDS,"planning_latency_ms")):
+                          **{k:float(row[k]) for k in OPEN_FIELDS})
+            if not all(np.isfinite(record[k]) for k in OPEN_FIELDS):
                 raise ValueError(f"Nonfinite open-loop sample metric: {method}")
             checks = {"cfr_pct":"collision", "rdfr_pct":"road_departure",
                       "footprint_rdfr_pct":"footprint_road_departure", "background_cfr_pct":"background_collision",
@@ -240,19 +244,10 @@ def load_expert_deviation_distribution(method_open_loop_dirs, methods, *, run_ma
                             travel_distance_m=sum(f["distance_mean_m"] for f in nodes))
             if any(not np.isclose(record[k],v,atol=1e-6) for k,v in expected.items()):
                 raise ValueError(f"Sample/frame aggregation mismatch: {method}/{key}")
-            timing_fields = ('jtp_latency_ms', 'planning_latency_without_jtp_ms')
-            present = [row.get(k) not in (None, '') for k in timing_fields]
-            if any(present) and not all(present):
-                raise ValueError(f'Incomplete planning timing: {method}')
-            if all(present):
-                jtp, remaining = (float(row[k]) for k in timing_fields)
-                total = record['planning_latency_ms']
-                if (not np.isfinite([jtp, remaining]).all() or min(total, jtp, remaining) < 0
-                        or not np.isclose(total, jtp + remaining, rtol=1e-6, atol=1e-6)):
-                    raise ValueError(f'Invalid planning timing: {method}')
-                record.update(zip(timing_fields, (jtp, remaining)))
+            if version == single_latency.PROTOCOL:
+                record.update(single_latency.validate(row,method.startswith('trace_')))
             records.append(record); frames.extend(nodes)
-        verified.append(dict(method=method,directory=str(directory),dataset=manifest["dataset"],split="test",
+        verified.append(dict(method=method,latency_protocol=version,directory=str(directory),dataset=manifest["dataset"],split="test",
                              samples_per_seed=int(manifest["samples_per_seed"]),seeds=manifest["seeds"],
                              background_prediction=manifest["background_prediction"]))
     return dict(available=True,records=records,frames=frames,verified_runs=verified,
@@ -270,12 +265,6 @@ def non_curved_cfr(nodes):
                 non_curved_frames=len(subset),
                 non_curved_collision_frames=sum(r["collision"] for r in subset) if subset else None)
 
-
-def latency_without_jtp_summary(rows):
-    values = [r.get('planning_latency_without_jtp_ms') for r in rows]
-    complete = bool(values) and all(v is not None and np.isfinite(v) and v >= 0 for v in values)
-    return dict(mean_latency_without_jtp_ms=float(np.mean(values)) if complete else None,
-                p95_latency_without_jtp_ms=float(np.percentile(values, 95)) if complete else None)
 
 
 def attach_expert_deviation(summary, distribution):
@@ -309,8 +298,9 @@ def attach_expert_deviation(summary, distribution):
         "road_departure","background_collision","internal_collision","footprint_road_departure","safety_event_count"))
     summary["efficiency_distribution"] = columns(("mean_speed_mps","mean_longitudinal_progress_speed_mps","distance_mean_m"))
     summary["comfort_distribution"] = columns(("rms_longitudinal_jerk_mps3","rms_lateral_jerk_mps3","max_abs_lateral_accel_mps2"))
-    summary["latency_distribution"] = {m:[r["planning_latency_ms"] for r in selected_records
-        if r["method"]==m and r["physical_case"]==summary["primary_physical_case"]] for m in summary["methods"]}
+    summary["latency_distribution"] = {m:[r["total_latency_ms"] for r in selected_records
+        if r["method"]==m and r["physical_case"]==summary["primary_physical_case"]
+        and r.get("total_latency_ms") is not None] for m in summary["methods"]}
     # OL sample metrics are pooled across the same paired expert samples; all
     # samples contain the same 40 nodes and number of controlled vehicles.
     # Keep CL diagnostics with explicit names in the mixed table.
@@ -322,10 +312,10 @@ def attach_expert_deviation(summary, distribution):
         target["closed_loop_frames"] = target.pop("frames")
         target.update({k:_mean([r[k] for r in rows]) for k in OPEN_FIELDS})
         target.update(non_curved_cfr(nodes))
-        target.update(latency_without_jtp_summary(rows))
-        target.update(mean_latency_ms=_mean([r["planning_latency_ms"] for r in rows]),
-                      p95_latency_ms=float(np.percentile([r["planning_latency_ms"] for r in rows],95)) if rows else None,
-                      mean_frame_distance_m=_mean([r["distance_mean_m"] for r in nodes]),
+        target.pop("mean_latency_ms", None)
+        target.pop("p95_latency_ms", None)
+        target.update(single_latency.summarize(rows))
+        target.update(mean_frame_distance_m=_mean([r["distance_mean_m"] for r in nodes]),
                       collision_frames=sum(r["collision"] for r in nodes) if nodes else None,
                       road_departure_frames=sum(r["road_departure"] for r in nodes) if nodes else None,
                       expert_samples=len(rows),open_loop_frames=len(nodes))

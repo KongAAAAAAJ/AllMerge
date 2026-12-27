@@ -17,6 +17,7 @@ import numpy as np
 import torch
 import yaml
 
+from . import single_latency
 from .metrics import (PROTOCOL, PAPER_PROTOCOL, OPEN_FIELDS, execution_frames, road_progress_coordinates, attach_expert_deviation, stability_flags, summarize_comparison,
                       load_expert_deviation_distribution)
 from .reporting import (generate_paper_outputs, write_csv, fuel_coverage_warnings,
@@ -1149,10 +1150,10 @@ def _write_outputs(rows, *, output_dir, methods, scenarios, physical_cases,
         for c, method_map in summary["closed_loop_case_scenario_metrics"].items()
         for m, scene_map in method_map.items() for scene,v in scene_map.items()])
     write_csv(paper_dir / "open_loop_metrics.csv", [dict(method=m, physical_case=c, **{k:v[k] for k in
-        (*OPEN_FIELDS, "non_curved_cfr_pct", "non_curved_frames", "non_curved_collision_frames", "mean_latency_ms", "p95_latency_ms", "mean_latency_without_jtp_ms", "p95_latency_without_jtp_ms", "expert_samples", "open_loop_frames")})
+        (*OPEN_FIELDS, "non_curved_cfr_pct", "non_curved_frames", "non_curved_collision_frames", *single_latency.MEANS, "expert_samples", "open_loop_frames")})
         for c, method_map in summary["case_overall"].items() for m,v in method_map.items()])
     write_csv(paper_dir / "open_loop_scenario_metrics.csv", [dict(method=m, physical_case=c, scenario=scene, **{k:v[k] for k in
-        (*OPEN_FIELDS, "non_curved_cfr_pct", "non_curved_frames", "non_curved_collision_frames", "mean_latency_ms", "p95_latency_ms", "mean_latency_without_jtp_ms", "p95_latency_without_jtp_ms", "expert_samples", "open_loop_frames")})
+        (*OPEN_FIELDS, "non_curved_cfr_pct", "non_curved_frames", "non_curved_collision_frames", *single_latency.MEANS, "expert_samples", "open_loop_frames")})
         for c, method_map in summary["case_scenario_metrics"].items()
         for m, scene_map in method_map.items() for scene,v in scene_map.items()])
     (paper_dir / "comparison_summary.json").write_text(
@@ -1186,7 +1187,7 @@ def _write_outputs(rows, *, output_dir, methods, scenarios, physical_cases,
         f"Payload cases: {', '.join(physical_cases)}.",
         f"TRACE JTP enabled: {manifest.get('jtp_enabled', 'not specified')}.",
         "",
-        "Latency measures pure planner compute, excluding IPC, feature construction and control execution; it is not directly comparable to the earlier full-call latency.",
+        "OL compute reports mean lead-vehicle runtime excluding risk diagnostics and candidate scoring. The full response also requires these operations.",
         "## Overall results",
         "",
         *paper_markdown_rows(summary, method_labels),
@@ -1195,9 +1196,9 @@ def _write_outputs(rows, *, output_dir, methods, scenarios, physical_cases,
     ]
     lines.extend([
         "",
-        "Main table: CFR, Non-curved CFR, Intertruck CFR, center RDFR, longitudinal/lateral jerk RMS, planned mean speed and mean/P95 latency use paired independent expert-state open-loop samples, all 40 future nodes. Collision uses actual recorded background futures and predicted platoon poses. No future truth enters planning. Non-curved CFR pools straight, merge_in and merge_out frames; Intertruck CFR uses all scenes. ADE/FDE and background CFR are auxiliary diagnostics. Jerk uses discrete position derivatives and excludes the first two nodes. Yaw rate, sideslip, roll and LTR are means of per-frame maximum absolute truck responses; CSVFR and fuel/FC also use matched post-warmup TruckSim execution frames. Missing open-loop results remain unavailable, never replaced with closed-loop metrics.",
+        "Main table: CFR, Non-curved CFR, Intertruck CFR, center RDFR, longitudinal/lateral jerk RMS, planned mean speed and single-vehicle timing means use paired independent expert-state open-loop samples, all 40 future nodes. Collision uses actual recorded background futures and predicted platoon poses. No future truth enters planning. Non-curved CFR pools straight, merge_in and merge_out frames; Intertruck CFR uses all scenes. ADE/FDE and background CFR are auxiliary diagnostics. Jerk uses discrete position derivatives and excludes the first two nodes. Yaw rate, sideslip, roll and LTR are means of per-frame maximum absolute truck responses; CSVFR and fuel/FC also use matched post-warmup TruckSim execution frames. Missing open-loop results remain unavailable, never replaced with closed-loop metrics.",
         *fuel_warnings,
-        "Open-loop rates and accuracy/efficiency use pooled paired expert samples (equal 40-node horizon); latency pools one three-truck planner call per sample. Closed-loop CSVFR is a scenario-macro average. Fuel is summed on common valid intervals; FC is integrated per truck. No unexecuted frame is imputed.",
+        "Open-loop rates and accuracy/efficiency use pooled paired expert samples (equal 40-node horizon); latency pools one independent lead-truck call per sample. Closed-loop CSVFR is a scenario-macro average. Fuel is summed on common valid intervals; FC is integrated per truck. No unexecuted frame is imputed.",
         "Fuel mass is integrated from the TruckSim-calibrated FuelRate map using measured engine speed and the applied throttle command, then converted with the configured diesel density.",
         "The common Polynomial warmup is excluded from all method metrics.",
         "TRACE online candidate scoring uses normalized fuel/progress utility with shared configured weights; each variant uses its own trained fuel objective source. Platoon selection proceeds front-to-rear using communicated post-JTP intentions.",

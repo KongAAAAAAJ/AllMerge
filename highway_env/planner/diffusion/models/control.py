@@ -23,6 +23,7 @@ import torch.nn as nn
 from highway_env.planner.diffusion.config.model import build_structured_diffusion_config
 from highway_env.planner.diffusion.models.schedule import TruncatedDDIMSchedule
 from highway_env.planner.diffusion.common.encoders import StructuredSceneEncoder
+from highway_env.planner.diffusion.common.stage_timing import stage
 from highway_env.planner.diffusion.common.tensor_adapter import PlannerTensorAdapter
 from .blocks import CrossAttentionBlock, SinusoidalTimeEmbedding
 from highway_env.planner.diffusion.common.execution import VehicleExecution
@@ -202,6 +203,7 @@ class ControlDiffusionPlanner(nn.Module):
             cfg['jtp_config_source'] = str(jtp_path)
         self.loss_config['candidate_scoring'] = cfg
 
+    @stage('selection_ms')
     def _select_candidate_mode(self, controls_all, prediction, features, context=None, *,
                                platoon_prediction=None):
         """Shared target-point-independent selector for train, inference and evaluation."""
@@ -229,6 +231,7 @@ class ControlDiffusionPlanner(nn.Module):
                 setattr(self.adapter, attr, val.to(device))
         return self.scene_encoder(features)
 
+    @stage('anchor_generation_ms')
     def _prepare_anchors(self, features, context=None):
         """Generate current-scene anchors and retain road geometry for scoring."""
         prepared = (self.anchor_manager.select(features, context)
@@ -242,6 +245,7 @@ class ControlDiffusionPlanner(nn.Module):
             if key in features and key not in prepared:
                 prepared[key] = features[key]
         return prepared
+    @stage('diffusion_latency_ms')
     def _sample_controls(self, features, *, generator=None, num_steps=None):
         """Control-space DDIM initialized from current-scene control anchors.
 
@@ -415,6 +419,7 @@ class ControlDiffusionPlanner(nn.Module):
             'anchor_fuel': anchor,
         }
 
+    @stage('koopman_latency_ms')
     def _all_predictions(self, controls, features, context=None):
         return self.vehicle_model(controls, features, context)
 
