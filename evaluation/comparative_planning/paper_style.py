@@ -3,24 +3,23 @@ from __future__ import annotations
 
 import functools
 import json
-import textwrap
 import warnings
 from pathlib import Path
 
 import matplotlib
-from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
 from matplotlib.text import Text
 import numpy as np
 
-COLORS = ("#0072B2", "#D55E00", "#009E73", "#CC79A7")
+COLORS = ("#0072BD", "#D95319", "#EDB120", "#49A56B")
 MARKERS = ("o", "s", "^", "D")
 STYLE = {
     "font.family": "serif", "font.serif": ["Times New Roman", "DejaVu Serif"],
-    "font.size": 9, "axes.labelsize": 9, "axes.titlesize": 9,
-    "xtick.labelsize": 8, "ytick.labelsize": 8, "legend.fontsize": 8,
+    "font.size": 16, "axes.labelsize": 16, "axes.titlesize": 16,
+    "xtick.labelsize": 15, "ytick.labelsize": 15, "legend.fontsize": 15,
     "axes.linewidth": 0.6, "lines.linewidth": 1.0,
     "pdf.fonttype": 42, "ps.fonttype": 42, "svg.fonttype": "none",
-    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.spines.top": True, "axes.spines.right": True,
 }
 
 
@@ -38,51 +37,51 @@ def finite(values):
     return clean, len(values) - len(clean)
 
 
-def draw_group(ax, values, position, index, *, group, discrete=False, points=True):
+def draw_group(ax, values, position, index, *, group, discrete=False, points=True, max_points=None):
     clean, omitted = finite(values)
-    color, marker = COLORS[index % 4], MARKERS[index % 4]
+    shown = clean
+    if max_points is not None and clean.size > max_points:
+        shown = np.random.default_rng(42).choice(clean, max_points, replace=False)
+    color = COLORS[index % 4]
     if not hasattr(ax.figure, "_paper_groups"):
         ax.figure._paper_groups = []
     ax.figure._paper_groups.append({
         "group": group, "panel": ax.get_title(), "n": len(clean), "omitted": omitted,
+        "plotted_points": len(shown),
         "p95": float(np.percentile(clean, 95)) if len(clean) else None,
     })
-    if len(clean):
-        if len(clean) >= 10 and not discrete:
-            ax.boxplot([clean], positions=[position], widths=0.14, whis=1.5,
-                       patch_artist=True, showfliers=not points,
-                       boxprops={"facecolor": color, "alpha": 0.25, "edgecolor": color},
-                       medianprops={"color": "black", "linewidth": 1.0},
-                       whiskerprops={"color": color}, capprops={"color": color},
-                       flierprops={"marker": marker, "markersize": 2, "markeredgecolor": color})
-        else:
-            ax.plot([position - 0.08, position + 0.08], [np.median(clean)] * 2,
-                    color="black", linewidth=1.2, zorder=4)
-        if points or len(clean) < 10:
-            jitter = np.random.default_rng(0).uniform(-0.035, 0.035, len(clean))
-            ax.scatter(position + jitter, clean, s=9, marker=marker, edgecolors=color,
-                       facecolors="none", linewidths=0.5, alpha=0.7, zorder=3)
-    ax.text(position, 1.02, f"n={len(clean)}", ha="center", va="bottom",
-            transform=ax.get_xaxis_transform(), fontsize=8)
+    if clean.size:
+        ax.boxplot([clean], positions=[position], widths=.17, whis=1.5,
+                   patch_artist=True, showfliers=False, manage_ticks=False,
+                   showmeans=True, meanline=True,
+                   boxprops=dict(facecolor=color, alpha=.6, edgecolor="black"),
+                   medianprops=dict(color="#C00000", linewidth=1.5, zorder=5),
+                   meanprops=dict(color="#009000", linestyle="-", linewidth=1.4, zorder=4))
+        if shown is not clean:
+            # Keep the same y limits even when the sample omits the extremes.
+            ax.update_datalim([(position, clean.min()), (position, clean.max())])
+        jitter = np.random.default_rng(0).normal(0, .033, shown.size).clip(-.085, .085)
+        density = min(1., np.sqrt(100 / clean.size))
+        ax.scatter(position + jitter, shown, s=max(3., 8*density), color=color,
+                   linewidths=0, alpha=max(.24, .5*density), zorder=3)
     return clean
 
 
 def finish_axis(ax, ylabel, title):
     ax.set_ylabel(ylabel)
-    ax.set_title(textwrap.fill(title, 36), pad=25)
-    ax.set_ylim(bottom=0)
-    ax.grid(axis="y", alpha=0.18, linewidth=0.5)
+    ax.set_title(title)
+    ax.locator_params(axis="y", nbins=4)
+    ax.grid(axis="y", color=".9", linewidth=.6)
     ax.set_axisbelow(True)
 
 
 def method_legend(fig, methods, labels):
     if fig.legends:
         return
-    handles = [Line2D([], [], marker=MARKERS[i % 4], color=COLORS[i % 4],
-                      linestyle="none", markerfacecolor="none",
-                      label=textwrap.fill(labels[m], 36)) for i, m in enumerate(methods)]
-    fig.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, 1),
-               ncol=min(2, len(methods)), frameon=False)
+    handles = [Patch(facecolor=COLORS[i % 4], edgecolor="black",
+                     alpha=.6, label=labels[m]) for i, m in enumerate(methods)]
+    fig.legend(handles=handles, loc="lower center", ncol=len(methods) if fig.get_figwidth() > 6 else 2,
+               columnspacing=.85, handletextpad=.4, fontsize=12, frameon=False)
 
 
 def save_figure(fig, output_dir, stem, *, tight_layout=True):

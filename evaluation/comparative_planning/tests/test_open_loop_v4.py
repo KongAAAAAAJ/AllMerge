@@ -118,8 +118,12 @@ def test_trace_planner_uses_projected_pose_and_resets_intent():
             assert self.reset_called and kwargs['jtp_inputs']=={'ready':True}
             assert set(features)=={'koopman_control_hist_si'}
             out=np.zeros((3,41,3));out[:,:,0]=np.arange(41)
-            return {'pose':out,'trajectory_dense_nominal':np.full((3,40,2),999.)}
+            return {'pose':out,'trajectory_dense_nominal':np.full((3,40,2),999.),'jtp_latency_ms':0.}
     r=Runtime();orig=np.array([[10.,0.,0.],[0.,10.,math.pi/2],[0.,0.,0.]])
     poses,lat=predict(r,'trace_k2_fuel',{'koopman_control_hist_si':np.zeros((3,4,2))},orig,np.tile([8.,2.6],(3,1)),SimpleNamespace(time=.4),[],0)
     assert lat>=0. and poses[0,-1,0]==50.
     np.testing.assert_allclose(poses[1,-1,:2],[0.,50.],atol=1e-6)
+    timed_poses,total,timing=predict(r,'trace_k2_fuel',{'koopman_control_hist_si':np.zeros((3,4,2))},orig,np.tile([8.,2.6],(3,1)),SimpleNamespace(time=.4),[],0,return_timing=True)
+    np.testing.assert_allclose(timed_poses,poses)
+    assert timing['planning_latency_without_jtp_ms']==total
+    assert timing['jtp_latency_ms']==0.

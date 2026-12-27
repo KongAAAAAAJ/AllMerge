@@ -240,6 +240,17 @@ def load_expert_deviation_distribution(method_open_loop_dirs, methods, *, run_ma
                             travel_distance_m=sum(f["distance_mean_m"] for f in nodes))
             if any(not np.isclose(record[k],v,atol=1e-6) for k,v in expected.items()):
                 raise ValueError(f"Sample/frame aggregation mismatch: {method}/{key}")
+            timing_fields = ('jtp_latency_ms', 'planning_latency_without_jtp_ms')
+            present = [row.get(k) not in (None, '') for k in timing_fields]
+            if any(present) and not all(present):
+                raise ValueError(f'Incomplete planning timing: {method}')
+            if all(present):
+                jtp, remaining = (float(row[k]) for k in timing_fields)
+                total = record['planning_latency_ms']
+                if (not np.isfinite([jtp, remaining]).all() or min(total, jtp, remaining) < 0
+                        or not np.isclose(total, jtp + remaining, rtol=1e-6, atol=1e-6)):
+                    raise ValueError(f'Invalid planning timing: {method}')
+                record.update(zip(timing_fields, (jtp, remaining)))
             records.append(record); frames.extend(nodes)
         verified.append(dict(method=method,directory=str(directory),dataset=manifest["dataset"],split="test",
                              samples_per_seed=int(manifest["samples_per_seed"]),seeds=manifest["seeds"],
@@ -258,6 +269,13 @@ def non_curved_cfr(nodes):
     return dict(non_curved_cfr_pct=100*_mean([r["collision"] for r in subset]) if subset else None,
                 non_curved_frames=len(subset),
                 non_curved_collision_frames=sum(r["collision"] for r in subset) if subset else None)
+
+
+def latency_without_jtp_summary(rows):
+    values = [r.get('planning_latency_without_jtp_ms') for r in rows]
+    complete = bool(values) and all(v is not None and np.isfinite(v) and v >= 0 for v in values)
+    return dict(mean_latency_without_jtp_ms=float(np.mean(values)) if complete else None,
+                p95_latency_without_jtp_ms=float(np.percentile(values, 95)) if complete else None)
 
 
 def attach_expert_deviation(summary, distribution):
@@ -304,6 +322,7 @@ def attach_expert_deviation(summary, distribution):
         target["closed_loop_frames"] = target.pop("frames")
         target.update({k:_mean([r[k] for r in rows]) for k in OPEN_FIELDS})
         target.update(non_curved_cfr(nodes))
+        target.update(latency_without_jtp_summary(rows))
         target.update(mean_latency_ms=_mean([r["planning_latency_ms"] for r in rows]),
                       p95_latency_ms=float(np.percentile([r["planning_latency_ms"] for r in rows],95)) if rows else None,
                       mean_frame_distance_m=_mean([r["distance_mean_m"] for r in nodes]),

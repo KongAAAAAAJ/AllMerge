@@ -5,7 +5,7 @@ import argparse
 import json
 from pathlib import Path
 
-from .reporting import generate_paper_outputs, write_paper_table
+from .reporting import generate_paper_outputs, plot_planning_comparison, write_paper_table
 from .metrics import PROTOCOL, PAPER_PROTOCOL
 
 
@@ -13,7 +13,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--summary", required=True, type=Path)
     parser.add_argument("--output-dir", required=True, type=Path)
-    parser.add_argument("--tables-only", action="store_true", help="Regenerate tables from a saved V4 summary; no episode files or plots required")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--tables-only", action="store_true", help="Regenerate tables from a saved V4 summary; no episode files or plots required")
+    mode.add_argument("--scenes-only", action="store_true", help="Render only closed-loop comparison PDFs and individual PNG panels")
     parser.add_argument("--episode-root", type=Path, help="Evaluation root containing episodes/")
     parser.add_argument("--manifest", type=Path, help="Defaults to run_manifest.json beside evaluation root")
     parser.add_argument("--figure-scenarios", help="Comma-separated representative scenarios")
@@ -36,6 +38,12 @@ def main(argv=None):
     if scenarios and not set(scenarios).issubset(summary["scenarios"]):
         parser.error("Representative scenarios must be present in the saved summary.")
     seed = args.figure_seed if args.figure_seed is not None else manifest.get("figure_seed")
+    if args.scenes_only:
+        if not scenarios or seed is None:
+            parser.error("Provide --figure-scenarios and --figure-seed or a run manifest containing both.")
+        plot_planning_comparison(summary, labels, scenarios, seed, args.output_dir / "figures",
+                                 episode_root=root)
+        return 0
     generate_paper_outputs(summary, labels, scenarios, seed, args.output_dir, episode_root=root)
     (args.output_dir / "replot_source.json").write_text(json.dumps({
         "summary": str(args.summary.resolve()), "episode_root": str(root.resolve()),

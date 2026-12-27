@@ -4,11 +4,11 @@ evaluation:
     trace_k2_fuel:
       label: "TRACE (K2-Fuel)"
       config: configs/train/fuel_ablation/k2_fuel.yaml
-      checkpoint: G:/all_merge/outputs/compare/k2_fuel_a1/best.pt
+      checkpoint: G:/all_merge/outputs/compare/k2_fuel_a1_smooth/best.pt
     trace_k2_vt_cpfm:
       label: "TRACE (K2+VT-CPFM)"
       config: configs/train/fuel_ablation/k2_vt_cpfm.yaml
-      checkpoint: G:/all_merge/outputs/compare/k2_vt_cpfm_a1/best.pt
+      checkpoint: G:/all_merge/outputs/compare/k2_vt_cpfm_a1_smooth/best.pt
     apollo_em:
       label: "Apollo EM (adapted)"
       config: evaluation/comparative_planning/apollo_em/config.yaml

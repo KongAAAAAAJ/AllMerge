@@ -118,7 +118,7 @@ def _as_numpy(value):
     return value.detach().cpu().numpy() if hasattr(value,'detach') else np.asarray(value)
 
 
-def predict(runtime,method,features,origins,dimensions,env,targets,seed):
+def predict(runtime,method,features,origins,dimensions,env,targets,seed, *, return_timing=False):
     """No expert future is passed into any planner. Reset planner-owned intent."""
     def sync():
         if method != 'apollo_em' and runtime.device.type == 'cuda':
@@ -161,7 +161,21 @@ def predict(runtime,method,features,origins,dimensions,env,targets,seed):
         raise ValueError(method)
     if poses.shape!=(len(origins),H,3) or not np.isfinite(poses).all() or not np.isfinite(elapsed) or elapsed<0:
         raise ValueError(f'Invalid complete selected trajectory/latency: {method}')
-    return poses,elapsed
+    if not return_timing:
+        return poses,elapsed
+    jtp_ms = float(result['jtp_latency_ms']) if method.startswith('trace_') else 0.0
+    timing = planning_timing(elapsed, jtp_ms)
+    return poses,elapsed,timing
+
+
+def planning_timing(total_ms, jtp_ms):
+    """Subtract synchronized projection time from the same planner call."""
+    if not np.isfinite([total_ms, jtp_ms]).all() or min(total_ms, jtp_ms) < 0:
+        raise ValueError('Invalid planning/JTP latency')
+    remaining = total_ms - jtp_ms
+    if remaining < -max(1e-6, total_ms * 1e-6):
+        raise ValueError('JTP latency exceeds complete planning latency')
+    return dict(jtp_latency_ms=jtp_ms, planning_latency_without_jtp_ms=max(0., remaining))
 
 
 def samples(root,manifest,scenarios,cases,stride,cap):
@@ -214,20 +228,23 @@ def samples(root,manifest,scenarios,cases,stride,cap):
 
 def main(argv=None):
     from .runner import ROOT,METHODS,load_evaluation_config,resolve_path,sha256_file,_method_specs
-    from .inference_worker import _create_runtime
-    from .apollo_em.adapter import ApolloEMRuntime
-    from .apollo_em.geometry import points_on_drivable_road
-    from highway_env.planner.diffusion.common.background_prediction import PREDICTION_PROTOCOL
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--eval-config',default='evaluation/comparative_planning/config.yaml')
     p.add_argument('--dataset-root');p.add_argument('--output-dir')
     p.add_argument('--physical-cases');p.add_argument('--scenarios')
     p.add_argument('--samples-per-episode',type=int);p.add_argument('--stride',type=int)
     p.add_argument('--checkpoint-k2-fuel');p.add_argument('--checkpoint-k2-vt-cpfm');p.add_argument('--checkpoint-transfuser-ar')
-    p.add_argument('--check-only',action='store_true')
+    mode=p.add_mutually_exclusive_group()
+    mode.add_argument('--check-only',action='store_true')
+    mode.add_argument('--plot-only',action='store_true',help='Plot saved four-method results without inference')
+    mode.add_argument('--no-plots',action='store_true',help='Skip automatic open-loop figures')
     args=p.parse_args(argv);os.chdir(ROOT)
     _,cfg=load_evaluation_config(args.eval_config);oc=cfg['open_loop']
     root=resolve_path(args.dataset_root or oc['dataset_root']);out=resolve_path(args.output_dir or oc['results_dir'])
+    from .open_loop_visualization import plot_results
+    if args.plot_only:
+        plot_results(out, root if args.dataset_root else None)
+        return 0
     dataset_manifest=json.loads((root/'manifest.json').read_text(encoding='utf-8'))
     if dataset_manifest['protocol']!=DATA_PROTOCOL or dataset_manifest['split']!='test' or dataset_manifest['seed_overlap_count']!=0:
         raise ValueError('Expected dedicated independent expert test dataset with actual actor truth')
@@ -250,6 +267,10 @@ def main(argv=None):
     if out.exists():
         raise FileExistsError(f'Use a new open-loop output directory: {out}')
     out.mkdir(parents=True)
+    from .inference_worker import _create_runtime
+    from .apollo_em.adapter import ApolloEMRuntime
+    from .apollo_em.geometry import points_on_drivable_road
+    from highway_env.planner.diffusion.common.background_prediction import PREDICTION_PROTOCOL
     for method in METHODS:
         spec=specs[method]; dest=out/method;dest.mkdir()
         runtime=(ApolloEMRuntime(spec['config']) if method=='apollo_em' else
@@ -257,10 +278,10 @@ def main(argv=None):
         records=[];frames=[];predictions=[]
         for identity,features,origins,dims,env,targets,reference,bg,route in samples(root,dataset_manifest,scenarios,cases,stride,cap):
             # Future arrays are used strictly after the planner call returns.
-            poses,latency=predict(runtime,method,features,origins,dims,env,targets,seed)
+            poses,latency,timing=predict(runtime,method,features,origins,dims,env,targets,seed,return_timing=True)
             metric,nodes=evaluate_plan(poses,reference,bg,dims,origins,lambda points: points_on_drivable_road(env,points),route)
             key=dict(identity,inference_seed=seed)
-            records.append(dict(key,**metric,planning_latency_ms=latency))
+            records.append(dict(key,**metric,planning_latency_ms=latency,**timing))
             frames.extend(dict(key,**node) for node in nodes)
             predictions.append(poses.astype(np.float32))
             if len(records)%20==0:
@@ -277,9 +298,12 @@ def main(argv=None):
             collision_truth='actual synchronized background future, predicted controlled trajectories',
             road_definition='center of each planned vehicle in full drivable road union',
             sample_unit='one synchronized platoon frame',intent_reset='independent planning per sample',
+            latency_without_jtp_definition='Per-call total minus synchronized JTP projection; includes anchors, inference, selection and other runtime processing',
             latency_definition='wall-clock runtime call per three-truck batch, CUDA synchronized, excludes feature construction and evaluation')
         (dest/'manifest.json').write_text(json.dumps(manifest,indent=2),encoding='utf-8')
         del runtime
+    if not args.no_plots:
+        plot_results(out, root)
     print(f'[OPEN LOOP DONE] {out}');return 0
 
 if __name__=='__main__':

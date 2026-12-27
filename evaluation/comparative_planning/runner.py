@@ -20,7 +20,7 @@ import yaml
 from .metrics import (PROTOCOL, PAPER_PROTOCOL, OPEN_FIELDS, execution_frames, road_progress_coordinates, attach_expert_deviation, stability_flags, summarize_comparison,
                       load_expert_deviation_distribution)
 from .reporting import (generate_paper_outputs, write_csv, fuel_coverage_warnings,
-                        paper_markdown_rows, accuracy_markdown_rows, MAIN_METRIC_FIGURES)
+                        paper_markdown_rows, accuracy_markdown_rows, METRIC_PANELS)
 
 ROOT = Path(__file__).resolve().parents[2]
 METHODS = ("trace_k2_fuel", "trace_k2_vt_cpfm", "apollo_em", "transfuser_ar")
@@ -1149,10 +1149,10 @@ def _write_outputs(rows, *, output_dir, methods, scenarios, physical_cases,
         for c, method_map in summary["closed_loop_case_scenario_metrics"].items()
         for m, scene_map in method_map.items() for scene,v in scene_map.items()])
     write_csv(paper_dir / "open_loop_metrics.csv", [dict(method=m, physical_case=c, **{k:v[k] for k in
-        (*OPEN_FIELDS, "non_curved_cfr_pct", "non_curved_frames", "non_curved_collision_frames", "p95_latency_ms", "expert_samples", "open_loop_frames")})
+        (*OPEN_FIELDS, "non_curved_cfr_pct", "non_curved_frames", "non_curved_collision_frames", "mean_latency_ms", "p95_latency_ms", "mean_latency_without_jtp_ms", "p95_latency_without_jtp_ms", "expert_samples", "open_loop_frames")})
         for c, method_map in summary["case_overall"].items() for m,v in method_map.items()])
     write_csv(paper_dir / "open_loop_scenario_metrics.csv", [dict(method=m, physical_case=c, scenario=scene, **{k:v[k] for k in
-        (*OPEN_FIELDS, "non_curved_cfr_pct", "non_curved_frames", "non_curved_collision_frames", "p95_latency_ms", "expert_samples", "open_loop_frames")})
+        (*OPEN_FIELDS, "non_curved_cfr_pct", "non_curved_frames", "non_curved_collision_frames", "mean_latency_ms", "p95_latency_ms", "mean_latency_without_jtp_ms", "p95_latency_without_jtp_ms", "expert_samples", "open_loop_frames")})
         for c, method_map in summary["case_scenario_metrics"].items()
         for m, scene_map in method_map.items() for scene,v in scene_map.items()])
     (paper_dir / "comparison_summary.json").write_text(
@@ -1222,7 +1222,7 @@ def _write_outputs(rows, *, output_dir, methods, scenarios, physical_cases,
         "- `paper_metrics.csv` (main table only)",
         "- `paper_diagnostics.csv` (full primary-case statistics)",
         "- `expert_accuracy_metrics.csv` (auxiliary ADE/FDE)",
-        *[f"- `figures/{spec['stem']}.pdf`" for spec in MAIN_METRIC_FIGURES],
+        *[f"- `figures/{stem}.pdf`" for stem in METRIC_PANELS],
     ])
     (paper_dir / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"[COMPARATIVE EVALUATION DONE] {paper_dir}", flush=True)

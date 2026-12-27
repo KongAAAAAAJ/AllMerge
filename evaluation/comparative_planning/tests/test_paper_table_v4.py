@@ -16,7 +16,7 @@ def test_main_table_and_auxiliary_accuracy_are_separate(tmp_path):
                   rms_longitudinal_jerk_mps3=2.1, rms_lateral_jerk_mps3=3.2,
                   mean_speed_mps=24., mean_longitudinal_progress_speed_mps=23.5,
                   travel_distance_m=96., mean_latency_ms=90., p95_latency_ms=95., ade_m=.42, fde_m=.84,
-                  expert_samples=10)
+                  expert_samples=10, mean_latency_without_jtp_ms=30., p95_latency_without_jtp_ms=35.)
     summary['overall'][METHODS[0]].update(values)
     write_paper_table(summary, dict(zip(METHODS, ['A', 'B'])), tmp_path)
     def read(name):
@@ -24,7 +24,7 @@ def test_main_table_and_auxiliary_accuracy_are_separate(tmp_path):
             return list(csv.DictReader(stream))
     main = read('paper_metrics.csv')
     assert list(main[0]) == ['method', 'method_label', *[field[0] for _, fields in PAPER_GROUPS for field in fields]]
-    assert len(main[0]) == 18
+    assert len(main[0]) == 20
     assert 'ade_m' not in main[0] and 'fde_m' not in main[0]
     for key in main[0].keys() & values.keys():
         assert float(main[0][key]) == values[key]

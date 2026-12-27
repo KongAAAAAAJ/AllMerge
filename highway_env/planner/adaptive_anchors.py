@@ -216,7 +216,12 @@ class AdaptiveCandidateBuilder:
         x = np.full(count, -self.base.reference_offset, dtype=np.float64)
         y = np.zeros(count, dtype=np.float64)
         psi = np.zeros(count, dtype=np.float64)
-        velocity = np.full(count, max(float(initial_speed), 0.0), dtype=np.float64)
+        if np.ndim(initial_speed) == 0:
+            velocity = np.full(count, max(float(initial_speed), 0.0), dtype=np.float64)
+        else:
+            velocity = np.maximum(np.asarray(initial_speed, dtype=np.float64), 0.)
+            if velocity.shape != (count,):
+                raise ValueError("Expected one initial speed per control sequence")
         dense = np.zeros((count, self.control_steps, 2), dtype=np.float32)
         for step in range(self.control_steps):
             acceleration = controls[:, step, 0].astype(np.float64, copy=False)

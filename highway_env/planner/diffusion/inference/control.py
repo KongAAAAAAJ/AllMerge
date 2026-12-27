@@ -172,6 +172,9 @@ class ControlDiffusionRuntime:
                      else torch.long if key.endswith("_slot") else torch.float32)
             features[key] = torch.as_tensor(value, device=self.device, dtype=dtype)
         generator = None
+        if anchor_kind == 'a1' and isinstance(numpy_features['ego_state'], np.ndarray):
+            # Retain host inputs only until online anchor construction.
+            features['_a1_host'] = (numpy_features['ego_state'], road_geometry)
         if self.deterministic_seed is not None:
             generator = torch.Generator(device=self.device)
             generator.manual_seed(int(self.deterministic_seed))

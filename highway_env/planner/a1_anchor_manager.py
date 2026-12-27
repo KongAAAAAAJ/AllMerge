@@ -110,6 +110,27 @@ class A1AnchorManager:
             raise KeyError("Online A1 generation requires ego_state")
 
         started = time.perf_counter()
+        if '_a1_host' in features and 'a2_candidate_controls' not in features:
+            from .a1_batch import build
+            state, roads = features['_a1_host']
+            ego = np.asarray(state, dtype=np.float32)
+            geometry = {k: self._numpy(roads[k]) for k in A1_ROAD_GEOMETRY_KEYS}
+            controls, trajectories, dense, _ = build(self.builder, ego, geometry)
+            if not np.isfinite(controls).all() or not np.isfinite(trajectories).all():
+                raise ValueError('Online A1 generated nonfinite controls or trajectories')
+            selected = {k:v for k,v in features.items() if k not in A1_ROAD_GEOMETRY_KEYS
+                        and k != '_a1_host' and not k.startswith('a2_candidate_')}
+            target = features['ego_state']
+            packed = torch.as_tensor(np.concatenate((controls, trajectories, dense), axis=2),
+                                     device=target.device, dtype=target.dtype)
+            c, t, d = packed.split((40,8,41), dim=2)
+            selected.update(coarse_controls=c.contiguous(), coarse_trajectories=t.contiguous(),
+                            a1_dense_trajectories=d.contiguous(),
+                            mode_valid_mask=torch.ones(c.shape[:2], device=c.device, dtype=torch.bool))
+            self.last_valid_counts = [self.num_selected]*len(ego)
+            self.last_invalid_reasons = [['valid']*self.num_selected for _ in ego]
+            self.last_latency_ms = (time.perf_counter()-started)*1000.
+            return selected
         ego = self._numpy(features["ego_state"])
         batch_size = int(ego.shape[0])
         built = []
