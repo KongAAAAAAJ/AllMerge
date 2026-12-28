@@ -68,7 +68,7 @@ def _apply(runtime, prediction, projection, context, dt):
     runtime._apply_jtp_result(prediction, projection, context, dt_s=dt)
 
 
-def plan_platoon(runtime, features, context, inputs, generator):
+def plan_platoon(runtime, features, context, inputs, generator, *, capture=None):
     model, cfg = runtime.model, runtime.model.ctrl_cfg
     now, ids = float(inputs['time_s']), tuple(inputs['vehicle_ids'])
     if runtime._intent_ids != ids:
@@ -87,10 +87,15 @@ def plan_platoon(runtime, features, context, inputs, generator):
         features, generator=generator, num_steps=runtime.inference_steps, context=context)
     selections, projections, diagnostics = [], [], []
     projection_ms = 0.
+    if capture is not None:
+        references = []
     for index in range(len(ids)):
         f, ctx, pred = _row(features, index), _row(context, index), _row(predictions, index)
         controls = candidates[index:index+1]
         obstacles = communicated_obstacles(world, dimensions, origins, index)
+        if capture is not None:
+            # Independent local tensor from before the in-place update of world.
+            references.append(obstacles['poses'][0])
         selection = model._select_candidate_mode(controls, pred, f, ctx,
                                                   platoon_prediction=obstacles)
         selected = model.selected_prediction(f, controls, pred, selection)
@@ -125,6 +130,9 @@ def plan_platoon(runtime, features, context, inputs, generator):
                                        final_prediction, f, ctx, obstacles)
         selections.append(selection); diagnostics.append(row)
     combined_selection = {k: torch.cat([r[k] for r in selections]) for k in selections[0]}
+    if capture is not None:
+        capture.update(combined_selection, reference_local=torch.stack(references),
+                       anchor_controls=features['coarse_controls'], prepared=features)
     output = model.selected_prediction(features, candidates, predictions, combined_selection)
     nominal_control = output['control'].clone()
     nominal_dense = output['trajectory_dense'].clone()

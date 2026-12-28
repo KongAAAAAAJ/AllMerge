@@ -33,28 +33,14 @@ def test_scene_frame_rectangular_gap():
 def test_apollo_only_reports_without_trace(tmp_path):
     rows = [dict(r, method='apollo_em') for r in _rows() if r['method'] == METHODS[0]]
     labels = {'apollo_em': 'Apollo EM Planner'}
-    for row in rows:
-        episode = tmp_path / 'episodes' / row['method'] / row['physical_case'] / row['scenario'] / f"seed_{row['seed']:03d}.json"
-        episode.parent.mkdir(parents=True, exist_ok=True)
-        row['evaluation_duration_s'] = 5.0
-        row['vehicle_dimensions'] = [{'length_m': 8., 'width_m': 2.6}] * 3
-        episode.write_text(json.dumps(row))
-        pos = np.array([[[170.,4.],[155.,4.],[140.,4.]], [[172.,4.],[157.,4.],[142.,4.]]])
-        np.savez(episode.with_suffix('.npz'), time_s=[0.,.1], position_m=pos,
-                 heading_rad=np.zeros((2,3)), background_positions=np.array([[[190.,0.]],[[192.,0.]]]),
-                 planned_xy_world=pos[:1,:,None,:]+np.arange(40)[None,None,:,None]*[1.,0.], plan_time_s=[0.])
     runner._write_outputs(rows, output_dir=tmp_path, methods=['apollo_em'], scenarios=SCENARIOS,
                           physical_cases=CASES, primary_case=CASES[1],
-                          representative_scenarios=SCENARIOS, figure_seed=0,
                           method_labels=labels, manifest={})
     summary = json.loads((tmp_path / 'paper_results/comparison_summary.json').read_text())
     assert summary['methods'] == ['apollo_em']
     assert 'ngcr_pct' not in summary['overall']['apollo_em']
     assert 'pgct_s' not in summary['overall']['apollo_em']
-    assert json.loads((tmp_path / 'run_manifest.json').read_text())['representative_scenarios'] == SCENARIOS
     assert 'NGCR' not in (tmp_path / 'paper_results/planning_comparison_table.tex').read_text()
-    assert (tmp_path / 'paper_results/figures/planning_comparison_baselines.pdf').is_file()
-    assert not (tmp_path / 'paper_results/figures/planning_comparison_trace.pdf').exists()
 
 
 def test_fuel_pair_includes_observed_terminal_collision_interval():

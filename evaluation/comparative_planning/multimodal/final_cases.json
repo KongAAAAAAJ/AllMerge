@@ -1,0 +1,6 @@
+[
+  {"scenario":"straight",  "physical_case":"L0_MU08-Fuel", "vehicle_index":0, "archive_index":214},
+  {"scenario":"curved",    "physical_case":"L4_MU08-Fuel", "vehicle_index":0, "archive_index":586},
+  {"scenario":"merge_in",  "physical_case":"L0_MU08-Fuel", "vehicle_index":0, "archive_index":724},
+  {"scenario":"merge_out", "physical_case":"L8_MU08-Fuel", "vehicle_index":2, "archive_index":1405}
+]

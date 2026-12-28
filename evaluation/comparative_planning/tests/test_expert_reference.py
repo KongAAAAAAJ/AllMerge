@@ -34,8 +34,8 @@ def test_expert_report_keeps_own_and_common_fuel_samples_separate(tmp_path):
 
 def test_parent_automatically_includes_expert_with_selected_method(monkeypatch,tmp_path):
     _,cfg=runner.load_evaluation_config('evaluation/comparative_planning/config.yaml')
-    args=SimpleNamespace(scenarios='merge_in',figure_scenarios=None,physical_cases='L4_MU08-Fuel',
-        episodes=1,seed_start=0,figure_seed=0,output_dir=str(tmp_path),warmup_steps=4,
+    args=SimpleNamespace(scenarios='merge_in',physical_cases='L4_MU08-Fuel',
+        episodes=1,seed_start=0,output_dir=str(tmp_path),warmup_steps=4,
         duration=5.,check_only=True,jtp=True)
     seen=[]
     monkeypatch.setattr(runner,'_run_check',lambda config,specs,*rest:seen.extend(specs))

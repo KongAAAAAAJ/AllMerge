@@ -143,7 +143,8 @@ class ControlDiffusionRuntime:
         return prediction
 
     @torch.no_grad()
-    def infer(self, numpy_features, *, jtp_inputs=None, a1_road_geometry=None, platoon_inputs=None):
+    def infer(self, numpy_features, *, jtp_inputs=None, a1_road_geometry=None, platoon_inputs=None,
+              collect_candidate_diagnostics=False):
         anchor_manager = getattr(self.model, "anchor_manager", None)
         anchor_kind = getattr(anchor_manager, "runtime_kind", None)
         adapter_input = dict(numpy_features)
@@ -191,8 +192,9 @@ class ControlDiffusionRuntime:
                     'JTP is enabled but synchronized live K2 context is not ready. '
                     'The environment must warm up five 10-Hz state samples before inference.'
                 )
+        capture = {} if collect_candidate_diagnostics else None
         prediction, nominal_control, nominal_dense, projected, platoon_diagnostics = plan_platoon(
-            self, features, context, platoon_inputs, generator)
+            self, features, context, platoon_inputs, generator, capture=capture)
         if self.device.type == 'cuda':
             torch.cuda.synchronize(self.device)
         self.last_diffusion_latency_ms = (time.perf_counter()-total_start)*1000-self.last_jtp_latency_ms
@@ -220,6 +222,12 @@ class ControlDiffusionRuntime:
 
         result = {k: v.detach().cpu().numpy() if torch.is_tensor(v) else v
                   for k, v in prediction.items()}
+        if capture is not None:
+            # Execute the same anchors after timing, without sampling or selecting again.
+            anchors = capture['anchor_controls']
+            anchor_pred = self.model._all_predictions(anchors, capture.pop('prepared'), context)
+            capture['anchor_poses'] = anchor_pred['poses']
+            result['candidate_diagnostics'] = {k: v.detach().cpu().numpy() for k, v in capture.items()}
         result['control_nominal'] = nominal_control.cpu().numpy()
         result['platoon_diagnostics'] = platoon_diagnostics
         result['online_candidate_scoring'] = {

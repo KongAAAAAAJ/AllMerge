@@ -7,7 +7,7 @@
 - 开环：同一独立专家测试集中同步的三车初始状态，每种方法独立规划未来 40 个 0.1 s 节点。辅助 ADE/FDE 对比真实专家执行轨迹；CFR 使用规划车 OBB 对共同真实背景车未来 OBB 及其他受控车规划 OBB，逐节点统计；RDFR 使用车辆中心与完整道路区域并集；Footprint RDFR 仅作为辅助几何诊断。碰撞/越界不截断预测节点。Average Velocity 统一由位置差计算，Progress Speed 使用固定目标道路弧长，Travel Distance 为每个样本单车平均 4 s 累计距离。
 - 开环耗时按头车单独调用计量，每种方法预热 10 次后，每个样本计时一次。总耗时等于同步后的规划调用时间减去风险评价与诊断、候选轨迹评分时间。两项后处理仍执行。TRACE 的 JTP 耗时包含投影和结果应用，扩散生成包含场景编码和 DDIM，Koopman 推理排除 JTP 内部调用。总耗时还包含其他规划开销。Apollo EM 和 TransFuser-AR 只报告总耗时。
 - 每种方法的 `manifest.json` 中，`latency_means` 保存本次全部样本的平均耗时（ms）。`samples.csv` 保留逐样本计时，含核对总耗时所需的 `runtime_ms`、`risk_ms` 和 `selection_ms`。旧版三车计时无法换算成单车指标，重绘时相应列留空。
-- 闭环：主表取实际横摆角速度、质心侧偏角、侧倾角、LTR、CSVFR、累计燃油与 FC；共同执行时间窗口及实际覆盖率保留，原车身越界终止不变。FuelRate Map + 实测 RPM + 实际施加油门保持不变。闭环 CFR/RDFR/效率及场景图作为诊断保留。
+- 闭环主表取实际横摆角速度、质心侧偏角、侧倾角、LTR、CSVFR、累计燃油与 FC。保留共同执行时间窗口、实际覆盖率、车身越界终止和实测 RPM 与油门燃油映射。闭环 CFR、RDFR 和效率作为诊断保留。
 - 原始专家数据不保存背景车完整未来真值，故新增独立测试集采集，不重写训练集。测试采集核对 config 中 source_training_dataset 的实际 seed；如实际训练数据源不同，必须先修改路径。默认每个场景/载荷尝试 10 个独立专家 episode，时长 12 s，按完整未来窗口选择，每个 episode 间隔 5 帧、至多 8 个同步规划样本；保留采集失败覆盖记录。所有方法完全共享相同测试样本。真实未来只供评价，不供推理。冻结背景真值并不模拟其他车辆对被评估方法的反应。
 - TRACE 原 Cartesian CV 已替换为共享 Frenet CV：当前观测匹配道路中心线，保持横向偏置，沿弧长推进，更新航向；连接车道按道路拓扑与几何连续性确定；预览范围以外使用端点切线延伸。无未来真值泄漏，受控车协同意图接口不变。训练 Background Collision/TTC 也使用该预测，Loss 权重及公式未改变。现有权重未重新训练。Apollo、AR 原算法保持不变。
 
@@ -35,7 +35,7 @@ python -m evaluation.comparative_planning.runner
 
 ## 输出
 
-测试集 episodes/ + truth/ + manifest.json；开环每方法 manifest.json、samples.csv、frames.csv、predictions.npz；闭环 episodes/、frames.csv、run_manifest.json；paper_results 下 paper_metrics.csv、open_loop_metrics.csv、closed_loop_metrics.csv、scenario/payload 表、comparison_summary.json、LaTeX、报告和图。开环统计图使用预测节点/样本；代表性场景图仍是闭环执行诊断。
+固定测试集包含 episodes/、truth/ 和 manifest.json。开环每方法保存 manifest.json、samples.csv、frames.csv 和 predictions.npz。闭环保存 episodes/、frames.csv 和 run_manifest.json。paper_results 汇总指标表、comparison_summary.json、LaTeX、报告和箱型图。典型场景图使用[独立 TRACE 多模态评估](multimodal/README.md)生成。
 
 ## 验证限制
 

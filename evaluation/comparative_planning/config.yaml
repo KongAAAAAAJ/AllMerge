@@ -1,5 +1,48 @@
 # Four-method V4: paired expert-state planning + native TruckSim physics.
 evaluation:
+  multimodal_v6:
+    source_dir: G:/all_merge/outputs/compare/multimodal_v2
+    output_dir: G:/all_merge/outputs/compare/multimodal_v6
+    physical_cases: [L0_MU08-Fuel, L4_MU08-Fuel, L8_MU08-Fuel]
+    # Overrides to the V5 quality and repeat-view defaults.
+    selection:
+      target_alternatives: 32
+      minimum_alternatives: 30
+      relaxed_episode_limit: 5
+      relaxed_frame_gap: 2
+  multimodal_v5:
+    source_dir: G:/all_merge/outputs/compare/multimodal_v2
+    output_dir: G:/all_merge/outputs/compare/multimodal_v5
+    selection:
+      max_cases_per_scenario: 20
+      max_cases_per_episode: 3
+      min_feasible: 5
+      grade_a: 8
+      grade_b: 6
+      feasibility_weight: 0.55
+      min_percentile: 0.15
+      min_frame_gap: 4
+      min_lateral_delta_m: 0.1
+      min_velocity_delta_mps: 0.3
+      min_feasible_delta: 2
+  multimodal_v4:
+    source_dir: G:/all_merge/outputs/compare/multimodal_v2
+    output_dir: G:/all_merge/outputs/compare/multimodal_v4
+  multimodal_v3:
+    source_dir: G:/all_merge/outputs/compare/multimodal_v2
+    output_dir: G:/all_merge/outputs/compare/multimodal_v3
+  multimodal_v2:
+    source_dir: G:/all_merge/outputs/compare/multimodal_v1
+    output_dir: G:/all_merge/outputs/compare/multimodal_v2
+    cases_per_scenario: 1
+    extra_cases_per_scenario: 4
+    navigation: {terminal_steps: 5, use_lane_successors: true}
+    diversity:
+      distinct_trajectory_m: 0.5
+      distinct_velocity_mps: 0.5
+      sensitivity_thresholds: [[0.25, 0.25], [0.5, 0.5], [1.0, 1.0]]
+    selection: {follower_quality_ratio: 0.95, unique_episodes: true}
+    visualization: {width_mm: 180, height_mm: 205, time_marker_interval_s: 1, projection_display_threshold_m: 0.2}
   methods:
     trace_k2_fuel:
       label: "TRACE (K2-Fuel)"
@@ -28,7 +71,16 @@ evaluation:
   duration_s: 5.0
   warmup_steps: 4
   group_action: 3
-  figure_seed: 0
+  multimodal:
+    method: trace_k2_fuel
+    physical_cases: [L4_MU08-Fuel]
+    scenarios: [straight, curved, merge_in, merge_out]
+    cases_per_scenario: 1
+    frame_stride: 1
+    samples_per_episode: null
+    distinct_trajectory_m: 0.5
+    distinct_velocity_mps: 0.5
+    output_dir: G:/all_merge/outputs/compare/multimodal_v1
   fuel_density_kg_per_l: 0.835
   copy_dlls: true
 

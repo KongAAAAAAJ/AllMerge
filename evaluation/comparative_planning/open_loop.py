@@ -119,6 +119,20 @@ def _as_numpy(value):
     return value.detach().cpu().numpy() if hasattr(value,'detach') else np.asarray(value)
 
 
+def prepare_trace(runtime, features, origins, dimensions, env, seed):
+    """Reset independent intent and prepare observed-only runtime arguments."""
+    runtime._control_delegate.reset()
+    runtime._control_delegate.deterministic_seed=int(seed)
+    anchor = runtime.model.anchor_manager
+    for name in vars(anchor):
+        if name.startswith('last_'):
+            setattr(anchor,name,None)
+    return dict(jtp_inputs={'ready':True},a1_road_geometry=features,
+            platoon_inputs=dict(time_s=env.time,vehicle_ids=list(range(len(origins))),
+                                dimensions=dimensions[:len(origins)],pose0=origins,
+                                current_controls=features['koopman_control_hist_si'][:,-1]))
+
+
 def predict(runtime,method,features,origins,dimensions,env,targets,seed, *, return_timing=False):
     """No expert future is passed into any planner. Reset planner-owned intent."""
     def sync():
@@ -126,17 +140,9 @@ def predict(runtime,method,features,origins,dimensions,env,targets,seed, *, retu
             import torch
             torch.cuda.synchronize(runtime.device)
     if method.startswith('trace_'):
-        runtime._control_delegate.reset()
-        runtime._control_delegate.deterministic_seed=int(seed)
-        anchor = runtime.model.anchor_manager
-        for name in vars(anchor):
-            if name.startswith('last_'):
-                setattr(anchor,name,None)
+        inputs = prepare_trace(runtime, features, origins, dimensions, env, seed)
         sync(); start=time.perf_counter()
-        result=runtime.infer(features,jtp_inputs={'ready':True},a1_road_geometry=features,
-            platoon_inputs=dict(time_s=env.time,vehicle_ids=list(range(len(origins))),
-                                dimensions=dimensions[:len(origins)],pose0=origins,
-                                current_controls=features['koopman_control_hist_si'][:,-1]))
+        result=runtime.infer(features, **inputs)
         sync(); elapsed=(time.perf_counter()-start)*1000
         poses=local_to_world(_as_numpy(result['pose'])[:,1:],origins)
     elif method=='transfuser_ar':
@@ -198,7 +204,7 @@ def time_lead(runtime, method, features, origins, dims, env, targets, seed):
     return single_latency.validate(row, trace)
 
 
-def samples(root,manifest,scenarios,cases,stride,cap):
+def samples(root,manifest,scenarios,cases,stride,cap, *, include_ltr=False):
     """One synchronized platoon frame per sample, not three unrelated ego rows."""
     from data_pipeline.raw_expert_dataset import RawExpertDataset
     from .runner import sha256_file
@@ -219,6 +225,8 @@ def samples(root,manifest,scenarios,cases,stride,cap):
                 raise ValueError('Expert platoon/grid mismatch')
             keys=(*RawExpertDataset.FEATURE_KEYS,*RawExpertDataset.ROAD_KEYS,*RawExpertDataset.CONTEXT_KEYS)
             features_all={k:data[k] for k in keys}
+            if include_ltr:
+                features_all['koopman_ltr0'] = data['koopman_ltr0']
             frame_ids=data['frame_index']; ego_ids=data['ego_index']
             targets_all=data['road_target_lane_index']; truth_local=data['trucksim_future_poses']
             for k in sorted(np.unique(frame_ids))[::stride][:cap]:
@@ -256,19 +264,24 @@ def main(argv=None):
     p.add_argument('--checkpoint-k2-fuel');p.add_argument('--checkpoint-k2-vt-cpfm');p.add_argument('--checkpoint-transfuser-ar')
     mode=p.add_mutually_exclusive_group()
     mode.add_argument('--check-only',action='store_true')
-    mode.add_argument('--plot-only',action='store_true',help='Plot saved four-method results without inference')
-    mode.add_argument('--no-plots',action='store_true',help='Skip automatic open-loop figures')
+    mode.add_argument('--latency-plot-only',action='store_true',
+                      help='Only draw the TRACE latency violin from saved single-vehicle samples')
     args=p.parse_args(argv);os.chdir(ROOT)
     _,cfg=load_evaluation_config(args.eval_config);oc=cfg['open_loop']
     root=resolve_path(args.dataset_root or oc['dataset_root']);out=resolve_path(args.output_dir or oc['results_dir'])
-    from .open_loop_visualization import plot_results
-    if args.plot_only:
-        plot_results(out, root if args.dataset_root else None)
+    scenarios=args.scenarios.split(',') if args.scenarios else cfg['scenarios']
+
+    def plot_latency():
+        from .open_loop_visualization import plot_trace_latency, TRACE_METHODS
+        plot_trace_latency(out, cfg['primary_physical_case'], scenarios,
+                           {m: cfg['methods'][m]['label'] for m in TRACE_METHODS})
+
+    if args.latency_plot_only:
+        plot_latency()
         return 0
     dataset_manifest=json.loads((root/'manifest.json').read_text(encoding='utf-8'))
     if dataset_manifest['protocol']!=DATA_PROTOCOL or dataset_manifest['split']!='test' or dataset_manifest['seed_overlap_count']!=0:
         raise ValueError('Expected dedicated independent expert test dataset with actual actor truth')
-    scenarios=args.scenarios.split(',') if args.scenarios else cfg['scenarios']
     cases=args.physical_cases.split(',') if args.physical_cases else cfg['payload_physical_cases']
     stride=args.stride if args.stride is not None else int(oc['frame_stride'])
     cap=args.samples_per_episode if args.samples_per_episode is not None else int(oc['samples_per_episode'])
@@ -327,8 +340,7 @@ def main(argv=None):
             latency_means=single_latency.summarize(records))
         (dest/'manifest.json').write_text(json.dumps(manifest,indent=2),encoding='utf-8')
         del runtime
-    if not args.no_plots:
-        plot_results(out, root)
+    plot_latency()
     print(f'[OPEN LOOP DONE] {out}');return 0
 
 if __name__=='__main__':

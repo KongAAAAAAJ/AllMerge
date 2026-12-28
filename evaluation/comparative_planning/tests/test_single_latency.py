@@ -85,7 +85,7 @@ def test_saved_samples_to_paper_outputs(tmp_path, monkeypatch):
     monkeypatch.setattr(reporting, 'plot_main_metric_boxplots', lambda *args: None)
     runner._write_outputs([r for r in _rows() if r['physical_case'] == CASES[1]], output_dir=tmp_path,
                           methods=METHODS, scenarios=SCENARIOS, physical_cases=[CASES[1]], primary_case=CASES[1],
-                          representative_scenarios=[], figure_seed=0, method_labels=dict(zip(METHODS, METHODS)),
+                          method_labels=dict(zip(METHODS, METHODS)),
                           manifest=manifest, expert_open_loop_dirs=dirs)
     paper = tmp_path / 'paper_results'
     summary = json.loads((paper / 'comparison_summary.json').read_text(encoding='utf-8'))

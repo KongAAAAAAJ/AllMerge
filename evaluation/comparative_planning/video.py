@@ -121,10 +121,6 @@ def make_platoon_viewer(env):
             ys = [self.sim_surface.pos2pix(*p)[1] for p in np.concatenate(points)]
             return max(0, min(ys) - 70), min(HEIGHT, max(ys) + 90)
 
-        def scene_image(self, frame):
-            top, bottom = self.crop_bounds()
-            return frame[top:bottom]
-
     viewer = PlatoonViewer(env)
     # SDL's dummy driver can draw offscreen surfaces; the default viewer disables it.
     viewer.enabled = True

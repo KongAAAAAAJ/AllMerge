@@ -10,7 +10,6 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
-from matplotlib.lines import Line2D
 from . import single_latency
 from .metrics import PAPER_PROTOCOL, non_curved_cfr, NON_CURVED_SCENARIOS
 from .paper_style import (paper_style, save_figure as _save_figure, draw_group,
@@ -314,7 +313,7 @@ MAIN_METRIC_FIGURES = (
          source="stability_distribution", field="max_abs_roll_deg"),
     dict(key="mean_max_abs_ltr", stem="metric_ltr", title="LTR response", ylabel="Frame max |LTR|",
          source="stability_distribution", field="max_abs_ltr"),
-    dict(key="csvfr_pct", stem="metric_csvfr", title="Stability-constraint violation frame rate", ylabel="Stability violation flag (%)",
+    dict(key="csvfr_pct", stem="metric_csvfr", title="Stability-constraint\nviolation frame rate", ylabel="Stability violation flag (%)",
          source="closed_loop_safety_distribution", field="stability_violation", scale=100.0),
     dict(key="total_fuel_l", stem="metric_total_fuel", title="Total fuel support distribution", ylabel="Fuel per valid interval (L)",
          source="fuel_distribution", field="total_fuel_l"),
@@ -595,169 +594,13 @@ def plot_planning_latency_distribution(summary, method_labels, output_dir):
     _save_figure(fig, output_dir, "planning_latency_distribution")
 
 
-def _scene_vehicle(position, heading, length, width):
-    corners = np.array([[-1, -1], [-1, 1], [1, 1], [1, -1]]) * [length / 2, width / 2]
-    c, s = np.cos(heading), np.sin(heading)
-    return corners @ np.array([[c, s], [-s, c]]) + position
-
-
-@paper_style
-def plot_planning_comparison(summary, method_labels, representative_scenarios,
-                             figure_seed, output_dir, *, episode_root=None):
-    from matplotlib.patches import Patch, Polygon
-    from matplotlib.transforms import blended_transform_factory
-    from highway_env.envs.scenarios.straight_lane_change_env import StraightLaneChangeEnv
-    from highway_env.envs.scenarios.curved_lane_change_env import CurvedLaneChangeEnv
-    from highway_env.envs.scenarios.merge_in_env import MergeInEnv
-    from highway_env.envs.scenarios.merge_out_env import MergeOutEnv
-    from highway_env.road.lane import LineType
-    from highway_env.vehicle.kinematics import Vehicle
-
-    classes = dict(straight=StraightLaneChangeEnv, curved=CurvedLaneChangeEnv,
-                   merge_in=MergeInEnv, merge_out=MergeOutEnv)
-    groups = (("trace_k2_fuel", "trace_k2_vt_cpfm", "trace"),
-              ("apollo_em", "transfuser_ar", "baselines"))
-    root = Path(episode_root) if episode_root is not None else Path(output_dir).parents[1]
-    panels_dir = Path(output_dir) / "planning_comparison_panels"
-    panels_dir.mkdir(parents=True, exist_ok=True)
-    scenes, roads, spans = {}, {}, {}
-    for scenario in representative_scenarios:
-        # Construct only roads, without initializing vehicles, planners or TruckSim.
-        env = classes[scenario].__new__(classes[scenario])
-        env.config = classes[scenario].default_config()
-        env.np_random = np.random.default_rng(figure_seed)
-        env._create_road()
-        roads[scenario] = env.road.network
-        spans[scenario] = []
-        for method in summary["methods"]:
-            path = root / "episodes" / method / summary["primary_physical_case"] / scenario / f"seed_{figure_seed:03d}.json"
-            episode = json.loads(path.read_text(encoding="utf-8"))
-            with np.load(path.with_suffix(".npz")) as saved:
-                data = {key: saved[key] for key in ("time_s", "position_m", "heading_rad",
-                        "background_positions", "planned_xy_world", "plan_time_s")}
-            times = data["time_s"]
-            plan_index = np.searchsorted(data["plan_time_s"], times[-1], side="right") - 1
-            elapsed = int(round((times[-1] - data["plan_time_s"][plan_index]) / .1))
-            future = data["planned_xy_world"][plan_index, 0, elapsed:]
-            history = np.flatnonzero(times >= times[-1] - 1.)
-            footprints = [_scene_vehicle(data["position_m"][i, j], data["heading_rad"][i, j],
-                          dim["length_m"], dim["width_m"])
-                          for i in history for j, dim in enumerate(episode["vehicle_dimensions"])]
-            points = np.concatenate(footprints + [future])
-            low, high = points.min(axis=0) - 10., points.max(axis=0) + 10.
-            spans[scenario].append(high - low)
-            scenes[scenario, method] = episode, data, history, future, (low + high) / 2
-    width = max(span[0] for row in spans.values() for span in row)
-    row_heights = {scenario: max(span[1] for span in row) for scenario, row in spans.items()}
-    for left, right, suffix in groups:
-        methods = [m for m in (left, right) if m in summary["methods"]]
-        if not methods:
-            continue
-        panel_width = 3.37
-        panel_heights = {scenario: panel_width * row_heights[scenario] / width
-                         for scenario in representative_scenarios}
-        figure_height = (.16 + .22 + .42 + .10 * (len(representative_scenarios) - 1)
-                         + sum(.30 + height for height in panel_heights.values()))
-        fig = plt.figure(figsize=(7.16, figure_height))
-        top = figure_height - .08
-        for col, method in enumerate(methods):
-            header = fig.add_axes([(.12 + col * (panel_width + .18)) / 7.16,
-                                   (top - .22) / figure_height,
-                                   panel_width / 7.16, .22 / figure_height])
-            header.set_axis_off()
-            label = method_labels[method] + (" (Ours)" if method == "trace_k2_fuel" else "")
-            header.text(.5, .5, label, ha="center", va="center", fontsize=9)
-        top -= .22
-        for row, scenario in enumerate(representative_scenarios):
-            heading = fig.add_axes([.12 / 7.16, (top - .14) / figure_height,
-                                    6.92 / 7.16, .14 / figure_height])
-            heading.set_axis_off()
-            heading.text(.5, .5, SCENARIO_LABELS[scenario], ha="center", va="center", fontsize=8)
-            top -= .30
-            panel_height = panel_heights[scenario]
-            for col, method in enumerate(methods):
-                ax = fig.add_axes([(.12 + col * (panel_width + .18)) / 7.16,
-                                   (top - panel_height) / figure_height,
-                                   panel_width / 7.16, panel_height / figure_height])
-                episode, data, history, future, center = scenes[scenario, method]
-                extent = np.array([width, row_heights[scenario]])
-                for lane in roads[scenario].lanes_dict().values():
-                    longitudinal = np.linspace(0., lane.length, max(2, int(np.ceil(lane.length)) + 1))
-                    edges = [np.array([lane.position(s, sign * lane.width_at(s) / 2)
-                                      for s in longitudinal]) for sign in (-1, 1)]
-                    ax.add_patch(Polygon(np.concatenate([edges[0], edges[1][::-1]]),
-                                         color="0.96", linewidth=0, zorder=0))
-                    for edge, line_type in zip(edges, lane.line_types):
-                        if line_type != LineType.NONE:
-                            ax.plot(*edge.T, color="0.68", linewidth=.45,
-                                    linestyle=(0, (5, 4)) if line_type == LineType.STRIPED else "-", zorder=1)
-                colors = ["#0072B2"] + ["#D55E00"] * (len(episode["vehicle_dimensions"]) - 1)
-                for i in history[:-1:2]:
-                    for j, dim in enumerate(episode["vehicle_dimensions"]):
-                        ax.add_patch(Polygon(_scene_vehicle(data["position_m"][i, j],
-                            data["heading_rad"][i, j], dim["length_m"], dim["width_m"]),
-                            facecolor=colors[j], alpha=.12, linewidth=0, zorder=2))
-                ax.plot(*future.T, color="#0072B2", linewidth=1.5, alpha=.8, zorder=3)
-                background = data["background_positions"]
-                for j, position in enumerate(background[-1]):
-                    delta = position - background[-2, j]
-                    heading_rad = np.arctan2(delta[1], delta[0])
-                    ax.add_patch(Polygon(_scene_vehicle(position, heading_rad, Vehicle.LENGTH, Vehicle.WIDTH),
-                                         facecolor="0.57", edgecolor="0.35", linewidth=.25, zorder=4))
-                for j, dim in enumerate(episode["vehicle_dimensions"]):
-                    ax.add_patch(Polygon(_scene_vehicle(data["position_m"][-1, j],
-                        data["heading_rad"][-1, j], dim["length_m"], dim["width_m"]),
-                        facecolor=colors[j], edgecolor="0.25", linewidth=.3, zorder=5))
-                if episode["collision"]:
-                    ax.plot(*data["position_m"][-1, 0], marker="x", color="#C82D2D", markersize=6, zorder=6)
-                ax.set_xlim(center[0] - extent[0] / 2, center[0] + extent[0] / 2)
-                ax.set_ylim(center[1] + extent[1] / 2, center[1] - extent[1] / 2)
-                ax.set_aspect("equal")
-                ax.set_axis_off()
-                status = ("Collision" if episode["collision"] else
-                          "Road departure" if episode["road_departure"] else
-                          "Full horizon" if episode["full_horizon_completed"] else "Incomplete")
-                filename = (f"{method}__{scenario}__seed_{figure_seed:03d}__"
-                            f"t_{episode['evaluation_duration_s']:.1f}s__"
-                            f"{status.lower().replace(' ', '_')}.png")
-                fig.canvas.draw()
-                bounds = ax.get_window_extent().transformed(fig.dpi_scale_trans.inverted())
-                fig.savefig(panels_dir / filename, dpi=600, facecolor="white",
-                            bbox_inches=bounds, pad_inches=0)
-                ax.set_title(f"({chr(97 + 2 * row + col)}) t={episode['evaluation_duration_s']:.1f} s | {status}", fontsize=7, pad=2)
-            top -= panel_height + .10
-        footer = fig.add_axes([.12 / 7.16, .08 / figure_height,
-                               6.92 / 7.16, .42 / figure_height])
-        footer.set_axis_off()
-        footer.legend(handles=[Patch(color="#0072B2", label="Ego"),
-                               Patch(color="#D55E00", label="Platoon"),
-                               Patch(color="0.57", label="Traffic"),
-                               Line2D([], [], color="#0072B2", linewidth=1.5, label="Ego plan"),
-                               Line2D([], [], marker="x", color="#C82D2D", linestyle="none", label="Collision")],
-                      loc="upper center", ncol=5, frameon=False, fontsize=8)
-        # Data coordinates keep the common 20-m bar exact after layout.
-        transform = blended_transform_factory(ax.transData, footer.transAxes)
-        footer.plot([center[0] - 10, center[0] + 10], [.15, .15],
-                    transform=transform, color="0.25", linewidth=1, clip_on=False)
-        footer.text(center[0], .3, "20 m (all panels)", transform=transform,
-                    ha="center", va="bottom", fontsize=7)
-        for axes in fig.axes:
-            axes.set_xticks([])
-            axes.set_yticks([])
-        _save_figure(fig, output_dir, "planning_comparison_" + suffix, tight_layout=False)
-
-
-def generate_paper_outputs(summary, method_labels, representative_scenarios,
-                           figure_seed, output_dir, *, episode_root=None):
+def generate_paper_outputs(summary, method_labels, output_dir):
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     figures_dir = output_dir / "figures"
     figures_dir.mkdir(parents=True, exist_ok=True)
     write_paper_table(summary, method_labels, output_dir)
     plot_main_metric_boxplots(summary, method_labels, figures_dir)
-    if representative_scenarios and figure_seed is not None:
-        plot_planning_comparison(summary, method_labels, representative_scenarios,
-                                 figure_seed, figures_dir, episode_root=episode_root)
     write_figure_notes(summary, output_dir)
 
 

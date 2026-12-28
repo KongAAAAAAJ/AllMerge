@@ -67,12 +67,14 @@ class DiffusionPlannerRuntime(TrajectoryDiffusionRuntime):
 
         super().__init__(runtime_config)
 
-    def infer(self, numpy_features, *, jtp_inputs=None, a1_road_geometry=None, platoon_inputs=None):
+    def infer(self, numpy_features, *, jtp_inputs=None, a1_road_geometry=None, platoon_inputs=None,
+              collect_candidate_diagnostics=False):
         if hasattr(self, '_control_delegate'):
             result = self._control_delegate.infer(
                 numpy_features, jtp_inputs=jtp_inputs,
                 a1_road_geometry=a1_road_geometry,
                 platoon_inputs=platoon_inputs,
+                collect_candidate_diagnostics=collect_candidate_diagnostics,
             )
             self.last_latency_ms = self._control_delegate.last_latency_ms
             return result

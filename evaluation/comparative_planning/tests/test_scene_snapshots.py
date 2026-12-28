@@ -1,18 +1,13 @@
-import json
 import numpy as np
 import pytest
-from PIL import Image
 
-from evaluation.comparative_planning.reporting import (
-    plot_planning_comparison,
-)
 from evaluation.comparative_planning.video import make_platoon_viewer, EGO_COLOR
 from evaluation.comparative_planning.tests.test_video import scene
 
 
-def test_native_scene_history_future_and_png_without_encoder(scene, tmp_path, monkeypatch):
+def test_native_video_history_and_future(scene, monkeypatch):
     from evaluation.comparative_planning import video
-    monkeypatch.setattr(video, 'check_video_dependencies', lambda: pytest.fail('PNG must not load encoder'))
+    monkeypatch.setattr(video, 'check_video_dependencies', lambda: pytest.fail('Viewer must not load encoder'))
     scene.time = 0.0
     viewer = scene.viewer = make_platoon_viewer(scene)
     assert viewer.future().shape == (0, 2)
@@ -34,42 +29,9 @@ def test_native_scene_history_future_and_png_without_encoder(scene, tmp_path, mo
     assert len(viewer.history) == 11
     assert all(isinstance(pose[0], np.ndarray) for poses in viewer.history for pose in poses)
     assert viewer.sim_surface.scaling > 1
-    crop = viewer.scene_image(frame)
-    assert 0 < crop.shape[0] < 720
-    assert crop.shape[1] == 1280
-    Image.fromarray(crop).save(tmp_path / 'scene.png')
     # The far end of the actual plan is paler than its near end.
     near, far = viewer.future()[2], viewer.future()[-3]
     x1, y1 = viewer.sim_surface.pos2pix(*near)
     x2, y2 = viewer.sim_surface.pos2pix(*far)
     assert np.linalg.norm(frame[y2, x2].astype(float) - 255) < np.linalg.norm(frame[y1, x1].astype(float) - 255)
     assert viewer.color(scene.controlled_vehicles[0]) == EGO_COLOR
-
-
-def test_two_native_groups_use_same_scenes_seed_and_final_times(tmp_path):
-    methods = ['trace_k2_fuel', 'trace_k2_vt_cpfm', 'apollo_em', 'transfuser_ar']
-    scenarios = ['straight', 'merge_in', 'merge_out']
-    for method_index, method in enumerate(methods):
-        for scenario in scenarios:
-            folder = tmp_path / 'episodes' / method / 'L4' / scenario
-            folder.mkdir(parents=True)
-            path = folder / 'seed_003.png'
-            Image.new('RGB', (1280, 240), 'white').save(path)
-            (folder / 'seed_003.json').write_text(json.dumps({
-                'scene_image_path': str(path), 'evaluation_duration_s': 1.2 + method_index,
-                'full_horizon_completed': True, 'collision': False, 'road_departure': False,
-            }))
-    figures = tmp_path / 'figures'
-    figures.mkdir()
-    summary = {'methods': methods, 'primary_physical_case': 'L4'}
-    labels = dict(zip(methods, ['TRACE-F', 'TRACE-VT', 'Apollo EM', 'TransFuser-AR']))
-    plot_planning_comparison(summary, labels, scenarios, 3, figures, episode_root=tmp_path)
-    for suffix in ['trace', 'baselines']:
-        audit = json.loads((figures / f'planning_comparison_{suffix}.qa.json').read_text())
-        assert audit['size_inches'][0] == 7.16
-        assert audit['issues'] == []
-        assert (figures / f'planning_comparison_{suffix}_grayscale.png').is_file()
-    assert not (figures / 'planning_comparison.pdf').exists()
-    (tmp_path / 'episodes/trace_k2_fuel/L4/straight/seed_003.png').unlink()
-    with pytest.raises(FileNotFoundError):
-        plot_planning_comparison(summary, labels, scenarios, 3, figures, episode_root=tmp_path)

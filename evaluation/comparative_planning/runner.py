@@ -394,7 +394,7 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
                     checkpoint_path, koopman_config, jtp_config, output_dir,
                     platoon_size, duration_s, warmup_steps, group_action,
                     fuel_density_kg_per_l, copy_dlls,
-                    trajectory_tracking_config=None, save_video=False, save_scene=False,
+                    trajectory_tracking_config=None, save_video=False,
                     jtp_enabled=True, runtime_connection=None, runtime_metadata=None):
     from data_pipeline.expert_collection.trucksim import (
         load_collection_config, physical_cases,
@@ -445,11 +445,11 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
     seeded_env_cls = _seeded_one_shot(env_cls, seed)
     env = None
     video = None
-    if save_video or save_scene:
+    if save_video:
         overrides.update(offscreen_rendering=True, screen_width=1280, screen_height=720,
                          real_time_rendering=False)
     try:
-        env = seeded_env_cls(config=overrides, render_mode="rgb_array" if save_video or save_scene else None)
+        env = seeded_env_cls(config=overrides, render_mode="rgb_array" if save_video else None)
         vehicles = list(env.controlled_vehicles)
         if not math.isclose(float(env.config["policy_frequency"]), 10.0, abs_tol=1e-8):
             raise ValueError("Comparative evaluation requires a 10-Hz environment policy frequency")
@@ -564,7 +564,7 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
                 raise RuntimeError(f"{method} did not publish common planner scene features")
             goals_world = _target_points_world(features, origins, headings_at_plan)
             planned_xy.append(trajectory.copy())
-            if save_video or save_scene:
+            if save_video:
                 env.viewer.plan_time = float(env.time)
             target_points.append(goals_world.astype(np.float32))
             plan_times.append(max(
@@ -644,17 +644,15 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
         road_departure_frames = [road_departure]
 
         # Common Polynomial warmup is excluded from method metrics.
-        if save_video or save_scene:
-            from .video import make_platoon_viewer
-            env.viewer = make_platoon_viewer(env)
         if save_video:
-            from .video import EpisodeVideo
+            from .video import EpisodeVideo, make_platoon_viewer
+            env.viewer = make_platoon_viewer(env)
             video = EpisodeVideo(env, Path(output_dir) / f"seed_{int(seed):03d}.mp4")
             video.capture()
         warmup_terminated = False
         for _ in range(int(warmup_steps)):
             _, _, terminated, truncated, _ = env.step(int(group_action))
-            if save_video or save_scene:
+            if save_video:
                 env.viewer.record_state()
             if video is not None:
                 video.capture()
@@ -695,7 +693,7 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
         capture_plan = not warmup_terminated
         for _ in range(0 if warmup_terminated else max_total_steps - int(warmup_steps)):
             _, _, terminated, truncated, _ = env.step(int(group_action))
-            if save_video or save_scene:
+            if save_video:
                 env.viewer.record_state()
             if video is not None:
                 video.capture()
@@ -858,16 +856,6 @@ def _episode_worker(*, method, scenario, seed, physical_case_id, config_path,
             "episode_npz": str(episode_npz.resolve()),
         }
         episode_json = episode_dir / f"seed_{int(seed):03d}.json"
-        result["scene_image_path"] = None
-        if save_scene:
-            from PIL import Image
-            image_path = episode_json.with_suffix(".png")
-            try:
-                frame = env.render()
-                Image.fromarray(env.viewer.scene_image(frame)).save(image_path)
-            finally:
-                env.enable_auto_render = False
-            result["scene_image_path"] = str(image_path.resolve())
         result.update(video.finish() if video is not None else {
             "video_path": None, "video_fps": None, "video_frame_count": 0,
         })
@@ -1115,7 +1103,7 @@ def _load_rows(output_dir, methods, physical_cases, scenarios, seeds):
 
 
 def _write_outputs(rows, *, output_dir, methods, scenarios, physical_cases,
-                   primary_case, representative_scenarios, figure_seed,
+                   primary_case,
                    method_labels, manifest, expert_open_loop_dirs=None):
     output_dir = Path(output_dir)
     paper_dir = output_dir / "paper_results"
@@ -1135,8 +1123,6 @@ def _write_outputs(rows, *, output_dir, methods, scenarios, physical_cases,
         frame["paired_frame"] = key in paired_keys
         frame["paired_fuel_frame"] = key in fuel_keys
     write_csv(output_dir / "frames.csv", frame_rows)
-    manifest.update(representative_scenarios=representative_scenarios,
-                    figure_selection="Preselected scenarios in supplied order, independent of planner performance")
     fuel_warnings = fuel_coverage_warnings(summary, method_labels)
     for message in fuel_warnings:
         print(f"[WARNING] {message}", flush=True)
@@ -1175,10 +1161,7 @@ def _write_outputs(rows, *, output_dir, methods, scenarios, physical_cases,
     write_csv(paper_dir / "payload_scenario_metrics.csv", [dict(method=m, physical_case=c, scenario=s, **v)
         for c, method_map in summary["case_scenario_metrics"].items()
         for m, scene_map in method_map.items() for s, v in scene_map.items()])
-    generate_paper_outputs(
-        summary, method_labels, representative_scenarios,
-        int(figure_seed), paper_dir,
-    )
+    generate_paper_outputs(summary, method_labels, paper_dir)
     lines = [
         "# Comparative Platoon Motion Planning Evaluation",
         "",
@@ -1304,18 +1287,10 @@ def _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs):
     method_specs = {**method_specs, EXPERT_METHOD: _expert_spec()}
     methods = tuple(method_specs)
     scenarios = [item.strip() for item in (args.scenarios or ",".join(eval_cfg["scenarios"])).split(",") if item.strip()]
-    representative_scenarios = [
-        item.strip() for item in (args.figure_scenarios or ",".join(scenarios)).split(",") if item.strip()
-    ]
-    if not set(representative_scenarios).issubset(set(scenarios)):
-        raise ValueError("Representative figure scenarios must be included in the evaluation scenarios")
     physical_cases = [item.strip() for item in (args.physical_cases or ",".join(eval_cfg["payload_physical_cases"])).split(",") if item.strip()]
     episodes = int(args.episodes if args.episodes is not None else eval_cfg["episodes_per_scenario"])
     seed_start = int(args.seed_start if args.seed_start is not None else eval_cfg["seed_start"])
     seeds = list(range(seed_start, seed_start + episodes))
-    figure_seed = int(args.figure_seed if args.figure_seed is not None else eval_cfg["figure_seed"])
-    if figure_seed not in seeds:
-        raise ValueError("figure_seed must be included in the evaluation seeds")
     output_dir = resolve_path(args.output_dir or eval_cfg["output_dir"])
     primary_case = eval_cfg["primary_physical_case"]
     if primary_case not in physical_cases:
@@ -1392,7 +1367,7 @@ def _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs):
                         fuel_density_kg_per_l=float(eval_cfg["fuel_density_kg_per_l"]),
                         copy_dlls=bool(eval_cfg.get("copy_dlls", True)),
                         trajectory_tracking_config=tracking_cfg, save_video=args.save_video,
-                        save_scene=case == primary_case and seed == figure_seed, jtp_enabled=args.jtp,
+                        jtp_enabled=args.jtp,
                     ), connection, metadata)
         rows = _load_rows(output_dir, methods, physical_cases, scenarios, seeds)
 
@@ -1476,8 +1451,6 @@ def _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs):
         "fuel_rate_map_sha256": sha256_file(fuel_map_path),
         "engine_torque_map": str(engine_map_path),
         "engine_torque_map_sha256": sha256_file(engine_map_path),
-        "representative_scenarios": representative_scenarios,
-        "figure_seed": figure_seed,
         "copy_independent_trucksim_dlls": bool(eval_cfg.get("copy_dlls", True)),
         "physical_case_settings": {
             case: {
@@ -1500,8 +1473,7 @@ def _parent_run(args, eval_cfg, method_specs, expert_open_loop_dirs):
             [r for r in rows if r['method'] != EXPERT_METHOD],
             output_dir=output_dir, methods=comparison_methods, scenarios=scenarios,
             physical_cases=physical_cases, primary_case=primary_case,
-            representative_scenarios=representative_scenarios,
-            figure_seed=figure_seed, method_labels=method_labels, manifest=manifest,
+            method_labels=method_labels, manifest=manifest,
             expert_open_loop_dirs=expert_open_loop_dirs,
         )
     _write_expert_reference(rows,output_dir=output_dir,methods=methods,scenarios=scenarios,
@@ -1529,8 +1501,6 @@ def main(argv=None):
     parser.add_argument("--duration", type=float)
     parser.add_argument("--warmup-steps", type=int)
     parser.add_argument("--group-action", type=int)
-    parser.add_argument("--figure-seed", type=int)
-    parser.add_argument("--figure-scenarios")
     parser.add_argument("--output-dir")
     parser.add_argument("--check-only", action="store_true")
     parser.add_argument("--aggregate-only", action="store_true")

@@ -154,7 +154,7 @@ def test_cli_preserves_video_and_jtp_flags(monkeypatch, enabled):
     monkeypatch.setattr(runner, '_method_specs', lambda *args: {})
     monkeypatch.setattr(runner, '_parent_run', parent)
     monkeypatch.setattr(runner.os, 'chdir', lambda path: None)
-    runner.main(['--methods', 'trace_k2_fuel'] + (['--save-video'] if enabled else ['--no-jtp']))
+    runner.main(['--closed-loop-only', '--methods', 'trace_k2_fuel'] + (['--save-video'] if enabled else ['--no-jtp']))
     args = parent.call_args.args[0]
     assert args.save_video is enabled
     assert args.jtp is enabled

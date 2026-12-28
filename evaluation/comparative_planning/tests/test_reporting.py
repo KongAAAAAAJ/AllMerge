@@ -1,12 +1,9 @@
-import json
 import tempfile
 import unittest
 from pathlib import Path
 
-import numpy as np
-
 from evaluation.comparative_planning.metrics import summarize_comparison
-from evaluation.comparative_planning.reporting import generate_paper_outputs
+from evaluation.comparative_planning.reporting import METRIC_PANELS, generate_paper_outputs
 from evaluation.comparative_planning.tests.test_metrics import _frames
 
 
@@ -26,8 +23,6 @@ class ComparativeReportingTests(unittest.TestCase):
                 for scenario in SCENARIOS:
                     for seed in (0, 1):
                         for method_index, method in enumerate(METHODS):
-                            episode_dir = root / "episodes" / method / case / scenario
-                            episode_dir.mkdir(parents=True, exist_ok=True)
                             row = {
                                 "vehicle_dimensions": [{"length_m": 8., "width_m": 2.6}] * 3,
                                 "evaluation_duration_s": 3.0 + seed,
@@ -40,18 +35,6 @@ class ComparativeReportingTests(unittest.TestCase):
                                 "expected_frames": 2,
                             }
                             rows.append(row)
-                            positions = np.array([[[170., 4.], [155., 4.], [140., 4.]],
-                                                  [[172., 4.], [157., 4.], [142., 4.]]])
-                            np.savez(episode_dir / f"seed_{seed:03d}.npz",
-                                     time_s=[0., .1], position_m=positions,
-                                     heading_rad=np.zeros((2, 3)),
-                                     background_positions=np.array([[[190., 0.]], [[192., 0.]]]),
-                                     planned_xy_world=(positions[:1, :, None, :]
-                                         + np.arange(40)[None, None, :, None] * [1., 0.]),
-                                     plan_time_s=[0.])
-                            (episode_dir / f"seed_{seed:03d}.json").write_text(
-                                json.dumps(row), encoding="utf-8"
-                            )
 
             summary = summarize_comparison(
                 rows, methods=METHODS, scenarios=SCENARIOS,
@@ -79,19 +62,11 @@ class ComparativeReportingTests(unittest.TestCase):
                 METHODS[3]: "TransFuser-AR",
             }
             paper_dir = root / "paper_results"
-            generate_paper_outputs(summary, method_labels, SCENARIOS, 0, paper_dir)
+            generate_paper_outputs(summary, method_labels, paper_dir)
 
             expected = [
                 paper_dir / "planning_comparison_table.tex",
-                paper_dir / "figures" / "planning_comparison_trace.pdf",
-                paper_dir / "figures" / "planning_comparison_baselines.pdf",
-                paper_dir / "figures" / "fuel_economy_distribution.pdf",
-                paper_dir / "figures" / "chassis_stability_distribution.pdf",
-                paper_dir / "figures" / "safety_distribution.pdf",
-                paper_dir / "figures" / "efficiency_distribution.pdf",
-                paper_dir / "figures" / "ride_comfort_distribution.pdf",
-                paper_dir / "figures" / "expert_trajectory_deviation_distribution.pdf",
-                paper_dir / "figures" / "planning_latency_distribution.pdf",
+                *[paper_dir / "figures" / f"{name}.pdf" for name in METRIC_PANELS],
             ]
             self.assertTrue(all(path.is_file() and path.stat().st_size > 0 for path in expected))
 
